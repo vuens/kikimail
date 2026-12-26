@@ -46,6 +46,7 @@ class MainWindow(QMainWindow):
         self.current_row: dict | None = None
         self.group_mode = self._load_group_mode()
         self.acts_group: dict = {}
+        self._expanded_account: int | None = None
         self.tasks: set = set()
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
@@ -164,6 +165,8 @@ class MainWindow(QMainWindow):
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.currentItemChanged.connect(self._on_tree_select)
+        # 手风琴：展开一个账户就把别的收起来
+        self.tree.itemExpanded.connect(self._on_tree_expanded)
         lay.addWidget(self.tree, 1)
 
         bottom = QHBoxLayout()
@@ -594,6 +597,7 @@ class MainWindow(QMainWindow):
             self.tree.addTopLevelItem(top)
             rows = self.store.folders(acc["id"])
             rows = sorted(rows, key=lambda r: ROLE_ORDER.index(r["role"]) if r["role"] in ROLE_ORDER else 99)
+            inside = False
             for folder in rows:
                 unread, total = stats.get(folder["id"], (0, 0))
                 label = folder["display"] or folder["name"]
@@ -603,7 +607,19 @@ class MainWindow(QMainWindow):
                 top.addChild(item)
                 if self.current_folder_id == folder["id"]:
                     self.tree.setCurrentItem(item)
-            top.setExpanded(True)
+                    inside = True
+            # 手风琴式：同时只展开一个账户（当前选中的那个）
+            top.setExpanded(inside or self._expanded_account == acc["id"])
+
+        # 第一次打开时默认只展开第一个账户，别让列表拉成一长条
+        if accounts and self._expanded_account is None and self.current_folder_id is None:
+            self._expanded_account = accounts[0]["id"]
+            for i in range(self.tree.topLevelItemCount()):
+                top = self.tree.topLevelItem(i)
+                data = top.data(0, Qt.ItemDataRole.UserRole)
+                if data and data[0] == "account" and data[1] == accounts[0]["id"]:
+                    top.setExpanded(True)
+                    break
 
         self.tree.blockSignals(False)
         if self.current_account_id:
@@ -641,12 +657,36 @@ class MainWindow(QMainWindow):
             folder = self.store.folder(value)
             if folder is not None:
                 self.current_account_id = None
+                # 选中的文件夹所在的账户保持展开
+                self._expanded_account = folder["account_id"]
+                self.collapse_other_accounts(folder["account_id"], keep_open=True)
         elif kind == "account":
             self.current_account_id = None if self.current_account_id == value else value
+            self._expanded_account = self.current_account_id
             self.reload_sidebar()
         self.current_message_id = None
         self._rendered_id = None
         self.reload_messages()
+
+    def collapse_other_accounts(self, account_id, keep_open: bool = False):
+        """只留一个账户展开：展开 account_id，其余全部收起。"""
+        self.tree.blockSignals(True)
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            data = item.data(0, Qt.ItemDataRole.UserRole)
+            if not data or data[0] != "account":
+                continue
+            want = keep_open and data[1] == account_id
+            if item.isExpanded() != want:
+                item.setExpanded(want)
+        self.tree.blockSignals(False)
+        self._expanded_account = account_id if keep_open else None
+
+    def _on_tree_expanded(self, item: QTreeWidgetItem):
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if data and data[0] == "account":
+            self._expanded_account = data[1]
+            self.collapse_other_accounts(data[1], keep_open=True)
 
     # ------------------------------------------------------------ 列表
     def _scope_title(self) -> str:
