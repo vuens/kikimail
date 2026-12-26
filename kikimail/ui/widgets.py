@@ -41,6 +41,32 @@ def dot_icon(color: str, size: int = 14) -> QIcon:
     return QIcon(pm)
 
 
+def badge_icon(count: int, size: int = 64) -> QIcon:
+    """托盘图标：右下角叠未读数；count<=0 时返回普通图标。"""
+    base = app_icon(size).pixmap(size, size)
+    if int(count or 0) <= 0:
+        return QIcon(base)
+    pm = QPixmap(base)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    text = "99+" if count > 99 else str(int(count))
+    font = QFont("Microsoft YaHei UI")
+    font.setBold(True)
+    font.setPointSizeF(max(6.0, size * 0.3))
+    painter.setFont(font)
+    metrics = QFontMetrics(font)
+    width = max(size * 0.46, metrics.horizontalAdvance(text) + size * 0.16)
+    height = size * 0.44
+    rect = QRectF(size - width, size - height, width, height)
+    painter.setPen(QPen(QColor("#ffffff"), max(1.0, size * 0.028)))
+    painter.setBrush(QColor("#e5484d"))
+    painter.drawRoundedRect(rect, height / 2, height / 2)
+    painter.setPen(QColor("#ffffff"))
+    painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), text)
+    painter.end()
+    return QIcon(pm)
+
+
 class MessageModel(QAbstractListModel):
     def __init__(self, palette: dict, parent=None):
         super().__init__(parent)

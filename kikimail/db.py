@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS messages (
     thread_key TEXT DEFAULT '',
     labels TEXT DEFAULT '',
     to_me INTEGER DEFAULT 1,
+    snooze_until INTEGER DEFAULT 0,
     UNIQUE(account_id, folder_id, uid)
 );
 CREATE INDEX IF NOT EXISTS idx_msg_folder_date ON messages(folder_id, date_ts DESC);
@@ -92,6 +93,71 @@ _HEADER_PREFIX = re.compile(
     r"^\s*(?:(?:re|fw|fwd|aw|sv|回复|答复|转发|转)\s*[:：]\s*)+", re.IGNORECASE
 )
 
+_NOW = "CAST(strftime('%s','now') AS INTEGER)"
+_QUERY_TOKEN = re.compile(r'(from|to|subject|snippet|label|has|is):("[^"]*"|\S+)', re.IGNORECASE)
+
+
+def parse_query(text: str) -> tuple[str, list[str]]:
+    """把搜索框里的语法拆成 SQL 条件。
+
+    from:张工  to:me  subject:"环网 割接"  has:attachment  is:unread  is:starred
+    is:snoozed  label:财务，其余裸词按 主题/发件人/摘要 模糊匹配。
+    """
+    text = (text or "").strip()
+    if not text:
+        return "", []
+    where: list[str] = []
+    args: list[str] = []
+    free: list[str] = []
+    pos = 0
+    for match in _QUERY_TOKEN.finditer(text):
+        chunk = text[pos:match.start()].strip()
+        if chunk:
+            free.extend(chunk.split())
+        pos = match.end()
+        name = match.group(1).lower()
+        value = match.group(2).strip().strip('"').strip()
+        if not value:
+            continue
+        if name == "from":
+            where.append("(m.from_addr LIKE ? OR m.from_name LIKE ?)")
+            args += [f"%{value}%", f"%{value}%"]
+        elif name == "to":
+            where.append("(m.to_addrs LIKE ? OR m.cc_addrs LIKE ?)")
+            args += [f"%{value}%", f"%{value}%"]
+        elif name == "subject":
+            where.append("m.subject LIKE ?")
+            args.append(f"%{value}%")
+        elif name == "snippet":
+            where.append("m.snippet LIKE ?")
+            args.append(f"%{value}%")
+        elif name == "label":
+            where.append("m.labels LIKE ?")
+            args.append(f"%{value}%")
+        elif name == "has":
+            if value.lower() in ("attachment", "attach", "file", "附件"):
+                where.append("m.has_attachment=1")
+        elif name == "is":
+            flag = value.lower()
+            if flag in ("unread", "未读"):
+                where.append("m.seen=0")
+            elif flag in ("read", "已读"):
+                where.append("m.seen=1")
+            elif flag in ("starred", "flagged", "星标"):
+                where.append("m.flagged=1")
+            elif flag in ("snoozed", "snooze", "稍后"):
+                where.append("COALESCE(m.snooze_until,0)>" + _NOW)
+            elif flag in ("attach", "attachment", "附件"):
+                where.append("m.has_attachment=1")
+    tail = text[pos:].strip()
+    if tail:
+        free.extend(tail.split())
+    for word in free:
+        like = f"%{word}%"
+        where.append("(m.subject LIKE ? OR m.from_name LIKE ? OR m.from_addr LIKE ? OR m.snippet LIKE ?)")
+        args += [like, like, like, like]
+    return " AND ".join(f"({w})" for w in where), args
+
 
 def thread_key_of(subject: str, message_id: str = "") -> str:
     s = _HEADER_PREFIX.sub("", subject or "").strip().lower()
@@ -114,6 +180,7 @@ class Store:
         for name, ddl in (
             ("attach_names", "ALTER TABLE messages ADD COLUMN attach_names TEXT DEFAULT ''"),
             ("to_me", "ALTER TABLE messages ADD COLUMN to_me INTEGER DEFAULT 1"),
+            ("snooze_until", "ALTER TABLE messages ADD COLUMN snooze_until INTEGER DEFAULT 0"),
         ):
             if name not in cols:
                 c.execute(ddl)
@@ -298,10 +365,11 @@ class Store:
 
     # ------------------------------------------------------------ 查询
     _VIEW_SQL = {
-        "inbox_all": "f.role='inbox'",
-        "unread": "f.role='inbox' AND m.seen=0",
+        "inbox_all": "f.role='inbox' AND COALESCE(m.snooze_until,0)<=" + _NOW,
+        "unread": "f.role='inbox' AND m.seen=0 AND COALESCE(m.snooze_until,0)<=" + _NOW,
         "flagged": "m.flagged=1 AND f.role<>'trash'",
-        "attach": "f.role='inbox' AND m.has_attachment=1",
+        "attach": "f.role='inbox' AND m.has_attachment=1 AND COALESCE(m.snooze_until,0)<=" + _NOW,
+        "snoozed": "COALESCE(m.snooze_until,0)>" + _NOW + " AND f.role<>'trash'",
         "all": "f.role<>'trash'",
     }
 
@@ -319,10 +387,10 @@ class Store:
         if account_id:
             where.append("m.account_id=?")
             args.append(account_id)
-        if search.strip():
-            like = f"%{search.strip()}%"
-            where.append("(m.subject LIKE ? OR m.from_name LIKE ? OR m.from_addr LIKE ? OR m.snippet LIKE ?)")
-            args += [like, like, like, like]
+        extra, extra_args = parse_query(search)
+        if extra:
+            where.append(extra)
+            args += extra_args
         sql = (
             "SELECT m.*, f.role AS folder_role, f.display AS folder_display, "
             "a.email AS account_email, a.color AS account_color "
@@ -347,6 +415,39 @@ class Store:
             "WHERE f.role='inbox' AND m.seen=0"
         ).fetchone()
         return int(row["n"] or 0)
+
+    # ------------------------------------------------------------ 稍后处理
+    def set_snooze(self, msg_id: int, until_ts: int):
+        c = self.conn()
+        c.execute("UPDATE messages SET snooze_until=? WHERE id=?", (int(until_ts), int(msg_id)))
+        c.commit()
+
+    def due_snoozed(self, now_ts: int | None = None) -> list[int]:
+        now = int(now_ts if now_ts is not None else time.time())
+        rows = self.conn().execute(
+            "SELECT id FROM messages WHERE snooze_until>0 AND snooze_until<=?", (now,)
+        ).fetchall()
+        return [int(r["id"]) for r in rows]
+
+    def clear_snooze(self, ids) -> int:
+        ids = [int(i) for i in (ids or [])]
+        if not ids:
+            return 0
+        marks = ",".join("?" * len(ids))
+        c = self.conn()
+        c.execute(f"UPDATE messages SET snooze_until=0 WHERE id IN ({marks})", ids)
+        c.commit()
+        return len(ids)
+
+    def attachment_messages(self, limit: int = 300) -> list[dict]:
+        rows = self.conn().execute(
+            "SELECT m.id, m.subject, m.from_name, m.from_addr, m.date_ts, m.attach_names,"
+            " m.size, m.folder_id, a.email AS account_email, a.color AS account_color"
+            " FROM messages m JOIN folders f ON m.folder_id=f.id JOIN accounts a ON m.account_id=a.id"
+            " WHERE m.has_attachment=1 AND f.role<>'trash' ORDER BY m.date_ts DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     # ------------------------------------------------------------ 规则
     def rules(self) -> list[dict]:

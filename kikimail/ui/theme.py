@@ -155,6 +155,7 @@ def stylesheet(p: dict) -> str:
         selection-background-color: {p['accent']};
         selection-color: #ffffff;
     }}
+    QSpinBox {{ padding-right: 20px; }}
     QLineEdit:focus, QComboBox:focus, QSpinBox:focus,
     QPlainTextEdit:focus, QTextEdit:focus {{
         border: 1px solid {p['accent']};

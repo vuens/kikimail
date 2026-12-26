@@ -26,8 +26,33 @@ public class ComposeActivity extends Activity {
     private EditText subjectEdit;
     private EditText bodyEdit;
     private TextView status;
+    private TextView sendBtn;
     private List<Db.Account> accounts = new ArrayList<>();
     private String quoteText = "";
+
+    // 撤销发送：先倒计时，点了「撤销发送」就什么都不发
+    private final android.os.Handler handler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private Smtp.Message pendingMsg;
+    private Db.Account pendingAcc;
+    private int undoLeft;
+    private boolean sending;
+    private final Runnable undoTick = new Runnable() {
+        @Override
+        public void run() {
+            undoLeft--;
+            if (undoLeft > 0) {
+                sendBtn.setText("撤销发送（" + undoLeft + "）");
+                handler.postDelayed(this, 1000);
+                return;
+            }
+            Smtp.Message msg = pendingMsg;
+            Db.Account acc = pendingAcc;
+            pendingMsg = null;
+            pendingAcc = null;
+            reallySend(acc, msg);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -116,7 +141,14 @@ public class ComposeActivity extends Activity {
         send.setGravity(android.view.Gravity.CENTER);
         send.setBackground(Ui.bg(Ui.ACCENT, 10, this));
         send.setPadding(0, Ui.dp(this, 11), 0, Ui.dp(this, 11));
-        send.setOnClickListener(v -> send());
+        send.setOnClickListener(v -> {
+            if (pendingMsg != null) {
+                cancelPending();
+            } else if (!sending) {
+                send();
+            }
+        });
+        sendBtn = send;
         bottom.addView(send, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(bottom);
@@ -187,14 +219,54 @@ public class ComposeActivity extends Activity {
         msg.html = "<div style=\"font-family:sans-serif;font-size:15px;line-height:1.7\">"
                 + body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                 .replace("\n", "<br>") + "</div>";
+
+        int seconds = undoSeconds();
+        if (seconds > 0) {
+            pendingMsg = msg;
+            pendingAcc = acc;
+            undoLeft = seconds;
+            sendBtn.setText("撤销发送（" + undoLeft + "）");
+            sendBtn.setBackground(Ui.bg(Ui.DANGER, 10, this));
+            status.setText(seconds + " 秒后发送，这期间点上面那颗按钮就不发了");
+            handler.postDelayed(undoTick, 1000);
+            return;
+        }
+        reallySend(acc, msg);
+    }
+
+    private int undoSeconds() {
+        try {
+            int value = Integer.parseInt(db.setting("undo_send_seconds", "5"));
+            return Math.max(0, Math.min(30, value));
+        } catch (NumberFormatException e) {
+            return 5;
+        }
+    }
+
+    private void cancelPending() {
+        handler.removeCallbacks(undoTick);
+        pendingMsg = null;
+        pendingAcc = null;
+        sendBtn.setText("发送");
+        sendBtn.setBackground(Ui.bg(Ui.ACCENT, 10, this));
+        status.setText("已撤销发送，内容还在，改完再点「发送」");
+    }
+
+    private void reallySend(final Db.Account acc, final Smtp.Message msg) {
+        if (msg == null) return;
+        sending = true;
+        sendBtn.setText("发送中…");
         status.setText("正在发送…");
         App.io(() -> {
             Sync.SendResult result = Sync.send(db, acc, msg);
             App.ui(() -> {
+                sending = false;
                 if (result.ok) {
                     Ui.toast(this, "已发送");
                     finish();
                 } else {
+                    sendBtn.setText("发送");
+                    sendBtn.setBackground(Ui.bg(Ui.ACCENT, 10, this));
                     status.setText("发送失败：" + result.error);
                 }
             });
@@ -203,7 +275,17 @@ public class ComposeActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (pendingMsg != null) {
+            cancelPending();
+            return;
+        }
         super.onBackPressed();
+    }
+
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacks(undoTick);
+        super.onDestroy();
     }
 
     @Override

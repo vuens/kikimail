@@ -8,14 +8,23 @@
 
 ## 功能
 
-- **多账户聚合**：一次添加多个邮箱，侧栏「全部收件箱 / 未读 / 星标 / 有附件」跨账户聚合，也可只看某个账户。
+- **多账户聚合**：一次添加多个邮箱，侧栏「全部收件箱 / 未读 / 星标 / 有附件 / 稍后处理」跨账户聚合，也可只看某个账户。
 - **过滤规则**：按发件人、收件人、主题、摘要、是否带附件匹配（包含 / 不包含 / 等于 / 开头 / 结尾），命中后自动标为已读、加星标、打标签、移动到文件夹、进垃圾箱或删除。规则可限定某个账户。
-- **本地搜索**：主题、发件人、摘要一次搜。
+- **搜索语法**：`from:` `to:` `subject:` `snippet:` `label:` `has:attachment` `is:unread/read/starred/snoozed`，多个条件用空格 AND；不带前缀的裸词按主题 / 发件人 / 摘要模糊匹配。
 - **写信 / 回复 / 转发**：多账户切换发件人，抄送、附件、签名；发送后自动留档到「已发送」并 APPEND 回服务器。
+- **撤销发送**：点「发送」后先倒计时（默认 5 秒，可设 3～30 秒），这段时间邮件还没连服务器，点「撤销」等于没发、内容原样留着。
+- **快速回复**：阅读区底部输入框直接回「Re: 原主题」，回车即发，不带整段引用。
+- **稍后处理**：一键把邮件推到 1 小时后 / 3 小时后 / 明天 9:00 / 下周一 9:00，期间不出现在收件箱，只在侧栏「⏰ 稍后处理」里；到点自动回收件箱并托盘提示。
+- **附件中心**：跨账户列出所有带附件的邮件（附件名 / 主题 / 发件人 / 时间），双击一行跳到那封邮件。
+- **托盘**：图标右下角红底数字徽标＝未读总数（>99 显示 99+）；左键还原窗口、再次双击收回托盘；右键可写邮件 / 收取全部 / 当前邮件标为已读 / 附件中心 / 换风格 / 暂停自动收信 / 开机自动启动 / 偏好设置 / 快捷键 / 退出。
 - **正文安全**：HTML 邮件默认拦截远程图片（防追踪像素），点「显示图片」再加载。
 - **本地存储**：SQLite 单文件，密码用系统能力加密（Windows DPAPI / 安卓 AES + 设备标识派生密钥）。
 - **三种外观风格**：明亮 / 暗黑 / 跟随系统，Windows「视图 → 外观风格」、安卓顶部「风格」切换；跟随系统时 Windows 每 3 秒对一次系统深浅色开关，安卓在回到前台时判定。
 - **开机自动启动**：Windows「文件 → 开机自动启动」勾选后，登录即在托盘静默收取（不弹窗），托盘常驻，可按间隔自动收信。
+
+### 快捷键（F1 随时看）
+
+`Ctrl+N` 写邮件 · `Ctrl+R` / `Ctrl+Shift+R` 回复 / 回复全部 · `Ctrl+Shift+F` 转发 · `Ctrl+Enter` 快速回复 · `S` 星标 · `Ctrl+U` 标为未读 · `E` 归档 · `Del` 删除 · `J` / `K` 下 / 上一封 · `F5` 立即收取 · `Ctrl+,` 偏好设置 · `Ctrl+Shift+A` 附件中心 · `F1` 说明
 
 | 账户管理 | 规则编辑 |
 | --- | --- |
@@ -25,9 +34,13 @@
 | --- | --- |
 | ![写信](docs/screenshots/windows-compose.png) | ![深色](docs/screenshots/windows-main-dark.png) |
 
-| 外观风格 | 开机自动启动 |
+| 偏好设置 | 附件中心 |
 | --- | --- |
-| ![外观风格](docs/screenshots/windows-theme.png) | ![开机自动启动](docs/screenshots/windows-file-menu.png) |
+| ![偏好设置](docs/screenshots/windows-preferences.png) | ![附件中心](docs/screenshots/windows-attachments.png) |
+
+| 快捷键与搜索语法 | 外观风格 |
+| --- | --- |
+| ![快捷键](docs/screenshots/windows-shortcuts.png) | ![外观风格](docs/screenshots/windows-theme.png) |
 
 ## 支持的邮箱
 
@@ -46,7 +59,7 @@
 
 ## Windows 版
 
-**直接用**：解压 `KikiMail-1.1.0-win64.zip`，双击 `KikiMail.exe`。免安装，数据在 `%LOCALAPPDATA%\KikiMail`。
+**直接用**：解压 `KikiMail-1.2.0-win64.zip`，双击 `KikiMail.exe`。免安装，数据在 `%LOCALAPPDATA%\KikiMail`。
 
 **源码运行**：
 
@@ -76,15 +89,17 @@ pwsh -File build.ps1         # 自检 → PyInstaller 单文件 exe → release\
 
 ## 安卓版
 
-`KikiMail-1.1.0.apk`，最低 Android 8.0（API 26），只申请 `INTERNET` 权限。
+`KikiMail-1.2.0.apk`，最低 Android 8.0（API 26），只申请 `INTERNET` 权限。
 
 ```bash
-adb install -r KikiMail-1.1.0.apk
+adb install -r KikiMail-1.2.0.apk
 ```
 
 也可以把 APK 传到手机上点开安装（需允许「安装未知来源应用」）。
 
 界面：顶部是聚合视图 chip（全部 / 收件箱 / 未读 / 星标 / 附件 / 单账户），下面是搜索框和邮件列表；点开读信，长按列表项可标已读、加星、删除；底部是「写邮件 / 账户 / 规则」；顶栏「风格」里选明亮 / 暗黑 / 跟随系统。
+
+搜索框也支持 `from:` `subject:` `has:attachment` `is:unread` 这套语法（与 Windows 端同一份解析规则，`Query.java`）。写邮件点「发送」后按钮变成「撤销发送（5）」，倒计时期间点它就不发了，内容留在输入框里。
 
 **自己编译**（不用 Gradle，只要 JDK 17 + Android SDK build-tools 34）：
 
@@ -126,14 +141,16 @@ java -cp build\coretest com.kikimail.app.CoreTest
 kikimail/            Windows 端 Python 包（config / db / netmail / rules / workers / autostart / ui）
 main.py              Windows 入口，也是打包入口
 build.ps1            Windows 打包脚本
-tests/selftest.py    Windows 端自检（75 项）
-tools/               截图脚本（screenshot.py 主界面、shot_menu.py 菜单）
-android/app/src/     安卓端 Java 源码（Imap / Smtp / Mime / Db / Rules / Sync / Ui / Crypto / 三个 Activity）
+tests/selftest.py    Windows 端自检（93 项）
+tools/               截图与冒烟脚本（screenshot.py 主界面、shot_menu.py 菜单、smoke.py 行为冒烟）
+android/app/src/     安卓端 Java 源码（Imap / Smtp / Mime / Db / Query / Rules / Sync / Ui / Crypto / 三个 Activity）
 android/build.ps1    安卓打包脚本（aapt2 + javac + d8 + apksigner）
-android/test/        安卓协议层桌面自测（51 项）
+android/test/        安卓协议层桌面自测（68 项）
 docs/screenshots/    界面截图
 ```
 
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。
+
+

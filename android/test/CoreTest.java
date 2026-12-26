@@ -51,9 +51,44 @@ public class CoreTest {
         mimeTests();
         imapTests();
         smtpTests();
+        queryTests();
         System.out.println();
         System.out.println("通过 " + pass + " 项，失败 " + fail + " 项");
         if (fail > 0) System.exit(1);
+    }
+
+    // ------------------------------------------------------------ 搜索语法
+    private static void queryTests() {
+        System.out.println("▶ 搜索语法");
+
+        Query.Parsed empty = Query.parse("   ");
+        ok("空查询不出条件", empty.isEmpty() && empty.args.isEmpty());
+
+        Query.Parsed plain = Query.parse("环网");
+        contains("裸词查四个字段", plain.where, "m.subject LIKE ?");
+        contains("裸词也查摘要", plain.where, "m.snippet LIKE ?");
+        eq("裸词 4 个参数", plain.args.size(), 4);
+        eq("裸词参数原样", plain.args.get(0), "%环网%");
+
+        Query.Parsed from = Query.parse("from:张工 subject:\"环网割接\"");
+        contains("from 查地址别名", from.where, "m.from_addr LIKE ?");
+        contains("subject 条件", from.where, "m.subject LIKE ?");
+        contains("两个条件 AND", from.where, " AND ");
+        ok("带引号的值去掉引号", from.args.contains("%环网割接%"));
+
+        Query.Parsed flags = Query.parse("has:attachment is:unread is:starred");
+        contains("has:attachment", flags.where, "m.has_attachment=1");
+        contains("is:unread", flags.where, "m.seen=0");
+        contains("is:starred", flags.where, "m.flagged=1");
+        eq("纯标记查询无参数", flags.args.size(), 0);
+
+        Query.Parsed mixed = Query.parse("label:项目 报销 is:read");
+        contains("label 条件", mixed.where, "m.labels LIKE ?");
+        contains("is:read", mixed.where, "m.seen=1");
+        eq("混合查询参数数", mixed.args.size(), 5);
+
+        Query.Parsed cn = Query.parse("is:未读");
+        contains("中文标记等价", cn.where, "m.seen=0");
     }
 
     // ------------------------------------------------------------ MIME

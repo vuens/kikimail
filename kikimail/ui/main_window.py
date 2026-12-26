@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 from PyQt6.QtCore import QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QActionGroup, QColor, QFont
@@ -18,8 +19,11 @@ from ..db import group_conversations
 from ..mailparse import fmt_full_date, fmt_size
 from ..version import APP_BUILD, APP_NAME, APP_NAME_CN, APP_VERSION
 from . import theme
-from .dialogs import AboutDialog, AccountDialog, ComposeDialog, RulesDialog
-from .widgets import MailReader, MessageListView, app_icon, dot_icon
+from .dialogs import (
+    AboutDialog, AccountDialog, AttachmentsDialog, ComposeDialog, PreferencesDialog,
+    RulesDialog, ShortcutsDialog,
+)
+from .widgets import MailReader, MessageListView, app_icon, badge_icon, dot_icon
 
 _IMG_RE = re.compile(r"<img[^>]+src=[\"']?https?:", re.IGNORECASE)
 
@@ -30,6 +34,8 @@ class MainWindow(QMainWindow):
         self.store = store
         self.mode = theme.normalize(mode or store.get_setting("theme", theme.DEFAULT_MODE))
         self.p = palette or theme.resolve(self.mode)
+        self.sync_paused = store.get_setting("sync_paused", "0") == "1"
+        self._unread = 0
         self.theme_actions: dict = {}
         self.current_view: str | None = "inbox_all"
         self.current_folder_id: int | None = None
@@ -66,6 +72,12 @@ class MainWindow(QMainWindow):
         self.auto_timer = QTimer(self)
         self.auto_timer.timeout.connect(self.sync_all)
         self._reset_auto_timer()
+
+        # 稍后处理：每分钟看一次有没有到点的
+        self._snooze_timer = QTimer(self)
+        self._snooze_timer.setInterval(60_000)
+        self._snooze_timer.timeout.connect(self._check_snooze)
+        self._snooze_timer.start()
 
         if not self.store.accounts():
             QTimer.singleShot(250, self.add_account)
@@ -179,9 +191,17 @@ class MainWindow(QMainWindow):
         self.btn_toggle_conv.setObjectName("ghost")
         self.btn_toggle_conv.toggled.connect(self._on_toggle_conv)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("搜索邮件：主题 / 发件人 / 正文")
+        self.search.setPlaceholderText("搜索：from:张工  subject:环网  has:attachment  is:unread（回车立即搜）")
         self.search.setClearButtonEnabled(True)
+        self.search.setToolTip(
+            "支持语法：\n"
+            "from:某人或地址   to:某人\n"
+            "subject:关键词（可加引号）\n"
+            "has:attachment   is:unread / is:starred / is:snoozed\n"
+            "label:标签   其余词按主题/发件人/摘要模糊匹配"
+        )
         self.search.textChanged.connect(lambda *_: self._search_timer.start())
+        self.search.returnPressed.connect(self.reload_messages)
         bar_lay.addWidget(self.btn_refresh)
         bar_lay.addWidget(self.search, 1)
         bar_lay.addWidget(self.btn_toggle_conv)
@@ -206,6 +226,8 @@ class MainWindow(QMainWindow):
         self.list = MessageListView(self.p)
         self.list.mail_selected.connect(self.on_mail_selected)
         self.list.mail_activated.connect(self.on_mail_selected)
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._mail_context_menu)
         flay.addWidget(self.list)
         lay.addWidget(frame, 1)
         return panel
@@ -259,8 +281,11 @@ class MainWindow(QMainWindow):
         self.btn_delete = QPushButton("删除")
         self.btn_delete.setObjectName("ghost")
         self.btn_delete.clicked.connect(self.delete_current)
+        self.btn_snooze = QPushButton("稍后处理")
+        self.btn_snooze.setObjectName("ghost")
+        self.btn_snooze.clicked.connect(lambda: self._show_snooze_menu(self.btn_snooze))
         for b in (self.btn_images, self.btn_reply, self.btn_forward, self.btn_star,
-                  self.btn_unread, self.btn_delete):
+                  self.btn_unread, self.btn_snooze, self.btn_delete):
             actions.addWidget(b)
         actions.addStretch(1)
         head_lay.addLayout(actions)
@@ -280,6 +305,21 @@ class MainWindow(QMainWindow):
 
         self.reader = MailReader(self.p)
         lay.addWidget(self.reader, 1)
+
+        quick = QWidget()
+        quick_lay = QHBoxLayout(quick)
+        quick_lay.setContentsMargins(14, 8, 14, 10)
+        quick_lay.setSpacing(8)
+        self.quick_edit = QLineEdit()
+        self.quick_edit.setPlaceholderText("快速回复发件人，回车直接发送（不带引用）")
+        self.quick_edit.returnPressed.connect(self.quick_reply)
+        self.btn_quick = QPushButton("发送")
+        self.btn_quick.setObjectName("primary")
+        self.btn_quick.clicked.connect(self.quick_reply)
+        quick_lay.addWidget(self.quick_edit, 1)
+        quick_lay.addWidget(self.btn_quick)
+        lay.addWidget(quick)
+
         self._set_reader_enabled(False)
         return panel
 
@@ -302,15 +342,33 @@ class MainWindow(QMainWindow):
         m_mail = bar.addMenu("邮件")
         m_mail.addAction(self._action("写邮件", self.compose, "Ctrl+N"))
         m_mail.addAction(self._action("回复", lambda: self.reply(False), "Ctrl+R"))
+        m_mail.addAction(self._action("回复全部", lambda: self.reply(True), "Ctrl+Shift+R"))
         m_mail.addAction(self._action("转发", self.forward, "Ctrl+Shift+F"))
         m_mail.addSeparator()
-        m_mail.addAction(self._action("标为未读", self.mark_unread))
-        m_mail.addAction(self._action("删除", self.delete_current))
-        m_mail.addAction(self._action("添加/取消星标", self.toggle_star))
+        m_mail.addAction(self._action("标为未读", self.mark_unread, "Ctrl+U"))
+        m_mail.addAction(self._action("添加/取消星标", self.toggle_star, "S"))
+        m_mail.addAction(self._action("归档", self.archive_current, "E"))
+        m_mail.addAction(self._action("删除", self.delete_current, "Del"))
+        m_mail.addSeparator()
+        m_mail.addAction(self._action("下一封", lambda: self.jump_mail(1), "J"))
+        m_mail.addAction(self._action("上一封", lambda: self.jump_mail(-1), "K"))
+        m_mail.addSeparator()
+        m_mail.addAction(self._action("快速回复发送", self.quick_reply, "Ctrl+Enter"))
 
         m_rule = bar.addMenu("规则")
         m_rule.addAction(self._action("管理过滤规则…", self.manage_rules))
         m_rule.addAction(self._action("立即收取并应用", self.sync_all))
+
+        m_tool = bar.addMenu("工具")
+        m_tool.addAction(self._action("偏好设置…", self.show_preferences, "Ctrl+,"))
+        m_tool.addAction(self._action("附件中心…", self.show_attachments, "Ctrl+Shift+A"))
+        m_tool.addSeparator()
+        act_pause = self._action("暂停自动收信", self.toggle_sync_paused)
+        act_pause.setCheckable(True)
+        act_pause.setChecked(self.store.get_setting("sync_paused", "0") == "1")
+        self.act_pause = act_pause
+        m_tool.addAction(act_pause)
+        m_tool.addAction(self._action("立即收取", self.sync_all, "F5"))
 
         m_view = bar.addMenu("视图")
         act_conv = self._action("按会话聚合", self._toggle_conv_from_menu)
@@ -323,6 +381,7 @@ class MainWindow(QMainWindow):
         m_view.addAction(self._action("刷新列表", self.reload_messages, "F9"))
 
         m_help = bar.addMenu("帮助")
+        m_help.addAction(self._action("快捷键与搜索语法…", self.show_shortcuts, "F1"))
         m_help.addAction(self._action(f"关于 {APP_NAME}…", self.show_about))
 
     def _action(self, text: str, slot, shortcut: str | None = None) -> QAction:
@@ -337,12 +396,14 @@ class MainWindow(QMainWindow):
         self.tray = None
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        self.tray = QSystemTrayIcon(app_icon(), self)
+        self.tray = QSystemTrayIcon(badge_icon(0), self)
         self.tray.setToolTip(f"{APP_NAME} {APP_VERSION}")
         menu = QMenu()
         menu.addAction(self._action("显示主界面", self._show_from_tray))
         menu.addAction(self._action("写邮件", self.compose))
         menu.addAction(self._action("收取全部", self.sync_all))
+        menu.addAction(self._action("当前邮件标为已读", self.mark_current_read))
+        menu.addAction(self._action("附件中心…", self.show_attachments))
         menu.addSeparator()
         appearance = QMenu("外观风格", menu)
         for key, _label in theme.MODES:
@@ -350,13 +411,19 @@ class MainWindow(QMainWindow):
             if act is not None:
                 appearance.addAction(act)
         menu.addMenu(appearance)
+        if getattr(self, "act_pause", None) is not None:
+            menu.addAction(self.act_pause)
         if getattr(self, "act_autostart", None) is not None:
             menu.addAction(self.act_autostart)
+        menu.addSeparator()
+        menu.addAction(self._action("偏好设置…", self.show_preferences))
+        menu.addAction(self._action("快捷键说明…", self.show_shortcuts))
         menu.addSeparator()
         menu.addAction(self._action("退出", self._quit))
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._tray_activated)
         self.tray.show()
+        self._update_tray_badge()
 
     # ------------------------------------------------------------ 主题
     def _build_theme_menu(self, parent) -> QMenu:
@@ -456,6 +523,8 @@ class MainWindow(QMainWindow):
                 count = self.store.count_messages("flagged")
             elif key == "attach":
                 count = self.store.count_messages("attach")
+            elif key == "snoozed":
+                count = self.store.count_messages("snoozed")
             else:
                 count = self.store.count_messages("all")
             item = QTreeWidgetItem([f"{glyph}  {label}", str(count) if count else ""])
@@ -574,8 +643,238 @@ class MainWindow(QMainWindow):
         unread = self.store.unread_total()
         total = self.store.count_messages("all")
         self.count_label.setText(f"共 {total} 封 · 未读 {unread}")
+        self._unread = unread
+        self._update_tray_badge()
+
+    def _update_tray_badge(self):
+        """托盘图标右下角叠未读数，tooltip 同步。"""
+        if self.tray is None:
+            return
+        unread = getattr(self, "_unread", 0)
+        self.tray.setIcon(badge_icon(unread))
+        tips = f"{APP_NAME} {APP_VERSION} — 未读 {unread}"
+        if self.sync_paused:
+            tips += "（已暂停自动收信）"
+        self.tray.setToolTip(tips)
+
+    # ------------------------------------------------------------ 免开窗口的操作
+    def toggle_sync_paused(self):
+        """暂停 / 恢复自动收信（托盘常驻时用）。"""
+        want = not self.sync_paused
+        self.sync_paused = want
+        self.store.set_setting("sync_paused", "1" if want else "0")
+        if getattr(self, "act_pause", None) is not None:
+            self.act_pause.setChecked(want)
+        self._reset_auto_timer()
+        self._update_tray_badge()
         if self.tray is not None:
-            self.tray.setToolTip(f"{APP_NAME} {APP_VERSION} — 未读 {unread}")
+            self.tray.showMessage(
+                APP_NAME,
+                "已暂停自动收信，手动「收取全部」仍可用" if want else "已恢复自动收信",
+                QSystemTrayIcon.MessageIcon.Information, 2500,
+            )
+        self.set_status("自动收信已暂停" if want else "自动收信已恢复")
+
+    def mark_current_read(self):
+        row = self.current_row or self.list.current_row()
+        if not row:
+            self.set_status("没有选中的邮件")
+            return
+        if not int(row.get("seen") or 0):
+            self._mark_seen(row)
+        for mid in (row.get("ids") or [row["id"]]):
+            self.store.set_flags(mid, seen=1)
+        self.reload_messages_quiet()
+        self.set_status("已标为已读")
+
+    def jump_mail(self, delta: int):
+        model = self.list.model_
+        if not model.rows:
+            return
+        current = self.list.currentIndex().row()
+        if current < 0:
+            current = 0
+        target = max(0, min(len(model.rows) - 1, current + delta))
+        self.list.setCurrentIndex(model.index(target, 0))
+        self.list.scrollTo(model.index(target, 0))
+
+    def archive_current(self):
+        row = self.current_row
+        if not row:
+            return
+        archive = self.store.folder_by_role(row["account_id"], "archive")
+        if archive is None:
+            self.set_status("这个账户没有归档文件夹")
+            return
+        self.store.move_message(row["id"], archive["id"])
+        if int(row.get("uid") or 0) > 0:
+            self._track(workers.submit(workers.server_action, self.store, row["id"], "move", archive["name"]))
+        self.current_row = None
+        self.current_message_id = None
+        self._rendered_id = None
+        self.store.refresh_counts()
+        self.reload_messages()
+        self.reload_sidebar()
+        self.set_status("已归档")
+
+    # ------------------------------------------------------------ 稍后处理
+    def _show_snooze_menu(self, anchor):
+        menu = QMenu(self)
+        now = time.time()
+        presets = [
+            ("1 小时后", now + 3600),
+            ("3 小时后", now + 3 * 3600),
+            ("明天上午 9:00", self._next_morning(1)),
+            ("下周一 9:00", self._next_morning(7)),
+        ]
+        for label, ts in presets:
+            menu.addAction(self._action(label, lambda *_, t=ts: self.snooze_current(t)))
+        if self.current_row and int(self.current_row.get("snooze_until") or 0) > now:
+            menu.addSeparator()
+            menu.addAction(self._action("取消稍后处理", lambda *_: self.snooze_current(0)))
+        pos = anchor.mapToGlobal(anchor.rect().bottomLeft()) if anchor is not None else None
+        if pos is not None:
+            menu.exec(pos)
+        else:
+            menu.exec()
+
+    @staticmethod
+    def _next_morning(days: int) -> float:
+        """days 天后的上午 9 点（days=1 → 明天 9 点）。"""
+        stamp = time.localtime(time.time() + days * 86400)
+        target = time.mktime((stamp.tm_year, stamp.tm_mon, stamp.tm_mday, 9, 0, 0, 0, 0, -1))
+        return target
+
+    def snooze_current(self, until_ts: float):
+        row = self.current_row
+        if not row:
+            return
+        ids = row.get("ids") or [row["id"]]
+        for mid in ids:
+            self.store.set_snooze(int(mid), int(until_ts))
+        if until_ts <= 0:
+            self.set_status("已取消稍后处理")
+        else:
+            self.set_status("已移到「稍后处理」：" + time.strftime("%m-%d %H:%M", time.localtime(until_ts)))
+        self.current_row = None
+        self.current_message_id = None
+        self._rendered_id = None
+        self.reader.show_mail(None)
+        self.subject_label.setText("选择一封邮件")
+        self.meta_label.setText("")
+        self._set_reader_enabled(False)
+        self.reload_messages()
+        self.reload_sidebar()
+
+    def _check_snooze(self):
+        """到点的稍后邮件自动回到收件箱。"""
+        due = self.store.due_snoozed()
+        if not due:
+            return
+        self.store.clear_snooze(due)
+        self.store.refresh_counts()
+        self.reload_messages_quiet()
+        self.reload_sidebar_counts_only()
+        self.set_status(f"{len(due)} 封稍后处理的邮件已回到收件箱")
+        if self.tray is not None:
+            self.tray.showMessage("稍后处理到点", f"{len(due)} 封邮件已回到收件箱",
+                                  QSystemTrayIcon.MessageIcon.Information, 3000)
+
+    # ------------------------------------------------------------ 快速回复
+    def quick_reply(self):
+        row = self.current_row
+        if not row:
+            self.set_status("先选中一封邮件")
+            return
+        text = self.quick_edit.text().strip()
+        if not text:
+            self.quick_edit.setFocus()
+            return
+        subj = row.get("subject") or ""
+        if not re.match(r"^(re|回复)\s*[:：]", subj, re.IGNORECASE):
+            subj = "Re: " + subj
+        draft = {
+            "to": [row.get("from_addr") or ""],
+            "cc": [],
+            "subject": subj,
+            "body_text": text,
+            "body_html": f"<p>{text.replace(chr(10), '<br>')}</p>",
+            "attachments": [],
+            "in_reply_to": row.get("message_id") or "",
+            "references": row.get("message_id") or "",
+        }
+        self.btn_quick.setEnabled(False)
+        self.set_status("快速回复发送中…")
+        task = workers.submit(workers.send_mail, self.store, row["account_id"], draft)
+        self._track(task)
+        task.signals.done.connect(self._on_quick_sent)
+        task.signals.failed.connect(self._on_quick_fail)
+
+    def _on_quick_sent(self, result: dict):
+        self.btn_quick.setEnabled(True)
+        self.quick_edit.clear()
+        self.set_status(f"已快速回复 {result.get('to','')}")
+        self.reload_messages_quiet()
+
+    def _on_quick_fail(self, message: str):
+        self.btn_quick.setEnabled(True)
+        self.set_status("快速回复失败：" + message)
+
+    # ------------------------------------------------------------ 右键菜单 / 对话框
+    def _mail_context_menu(self, pos):
+        index = self.list.indexAt(pos)
+        row = self.list.model_.row_at(index)
+        if not row:
+            return
+        self.list.setCurrentIndex(index)
+        menu = QMenu(self)
+        menu.addAction(self._action("回复", lambda *_: self.reply(False)))
+        menu.addAction(self._action("转发", lambda *_: self.forward()))
+        menu.addSeparator()
+        unseen = not int(row.get("seen") or 0)
+        menu.addAction(self._action("标为已读", lambda *_: self.mark_current_read()))
+        menu.addAction(self._action("标为未读", lambda *_: self.mark_unread()))
+        menu.addAction(self._action("星标切换", lambda *_: self.toggle_star()))
+        snooze = menu.addMenu("稍后处理")
+        now = time.time()
+        for label, ts in (("1 小时后", now + 3600), ("3 小时后", now + 3 * 3600),
+                          ("明天上午 9:00", self._next_morning(1)), ("下周一 9:00", self._next_morning(7))):
+            snooze.addAction(self._action(label, lambda *_, t=ts: self.snooze_current(t)))
+        if int(row.get("snooze_until") or 0) > now:
+            snooze.addAction(self._action("取消稍后处理", lambda *_: self.snooze_current(0)))
+        menu.addAction(self._action("归档", lambda *_: self.archive_current()))
+        menu.addAction(self._action("删除", lambda *_: self.delete_current()))
+        menu.exec(self.list.viewport().mapToGlobal(pos))
+
+    def show_preferences(self):
+        dlg = PreferencesDialog(self.store, self)
+        dlg.applied.connect(self._apply_preferences)
+        dlg.exec()
+
+    def _apply_preferences(self):
+        self._reset_auto_timer()
+        self.sync_paused = self.store.get_setting("sync_paused", "0") == "1"
+        if getattr(self, "act_pause", None) is not None:
+            self.act_pause.setChecked(self.sync_paused)
+        self._update_tray_badge()
+        self.set_status("偏好设置已保存")
+
+    def show_attachments(self):
+        dlg = AttachmentsDialog(self.store, self)
+        dlg.open_message.connect(self._open_message_by_id)
+        dlg.exec()
+
+    def _open_message_by_id(self, msg_id: int):
+        model = self.list.model_
+        for i, row in enumerate(model.rows):
+            if int(row.get("id") or 0) == int(msg_id):
+                self.list.setCurrentIndex(model.index(i, 0))
+                self.list.scrollTo(model.index(i, 0))
+                return
+        self.set_status("这封邮件不在当前列表里，先在侧栏选「全部邮件」再试")
+
+    def show_shortcuts(self):
+        ShortcutsDialog(self).exec()
 
     def _on_toggle_conv(self, checked: bool):
         self.conversation_mode = checked
@@ -961,7 +1260,7 @@ class MainWindow(QMainWindow):
         if self._pending == 0:
             stamp = self.store.get_setting("last_sync", "")
             self.set_status(f"收取完成，新增 {self._new_total} 封（{stamp}）")
-            if new and self.tray is not None:
+            if new and self.tray is not None and self.store.get_setting("notify_tray", "1") == "1":
                 self.tray.showMessage("新邮件", f"收到 {self._new_total} 封新邮件",
                                       QSystemTrayIcon.MessageIcon.Information, 4000)
             self._new_total = 0
@@ -972,6 +1271,9 @@ class MainWindow(QMainWindow):
         self.set_status(f"{email} 收取失败：{message}")
 
     def _reset_auto_timer(self):
+        if getattr(self, "sync_paused", False):
+            self.auto_timer.stop()
+            return
         minutes = int(self.store.get_setting("auto_sync_min", "5") or 5)
         if minutes <= 0:
             self.auto_timer.stop()
@@ -984,16 +1286,29 @@ class MainWindow(QMainWindow):
 
     def _set_reader_enabled(self, enabled: bool):
         for btn in (self.btn_reply, self.btn_forward, self.btn_star,
-                    self.btn_unread, self.btn_delete):
+                    self.btn_unread, self.btn_snooze, self.btn_delete):
             btn.setEnabled(enabled)
+        self.quick_edit.setEnabled(enabled)
+        self.btn_quick.setEnabled(enabled)
 
     def _show_from_tray(self):
         self.showNormal()
         self.raise_()
         self.activateWindow()
 
+    def _hide_to_tray(self):
+        self.hide()
+
     def _tray_activated(self, reason):
-        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+        trigger = QSystemTrayIcon.ActivationReason.Trigger
+        double = QSystemTrayIcon.ActivationReason.DoubleClick
+        if reason == double:
+            # 双击：已经在最前面就收回托盘，否则还原并置前
+            if self.isVisible() and self.isActiveWindow():
+                self._hide_to_tray()
+            else:
+                self._show_from_tray()
+        elif reason == trigger:
             self._show_from_tray()
 
     def _quit(self):

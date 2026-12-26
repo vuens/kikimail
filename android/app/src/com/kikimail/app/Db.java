@@ -294,9 +294,11 @@ public class Db extends SQLiteOpenHelper {
             args.add(String.valueOf(accountId));
         }
         if (search != null && !search.trim().isEmpty()) {
-            sql.append(" AND (m.subject LIKE ? OR m.from_name LIKE ? OR m.from_addr LIKE ? OR m.snippet LIKE ?)");
-            String like = "%" + search.trim() + "%";
-            for (int i = 0; i < 4; i++) args.add(like);
+            Query.Parsed parsed = Query.parse(search);
+            if (!parsed.isEmpty()) {
+                sql.append(" AND (").append(parsed.where).append(")");
+                args.addAll(parsed.args);
+            }
         }
         sql.append(" ORDER BY m.date_ts DESC LIMIT ").append(limit);
         List<Mail> list = new ArrayList<>();

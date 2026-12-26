@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -251,10 +252,57 @@ def test_autostart():
     check("可执行文件存在", os.path.exists(autostart.executable()), autostart.executable())
 
 
+def test_query_syntax():
+    from kikimail.db import parse_query
+
+    sql, args = parse_query("from:张工")
+    check("from 语法", "m.from_addr LIKE ?" in sql and args == ["%张工%", "%张工%"], sql)
+    sql, args = parse_query('subject:"环网 割接"')
+    check("subject 带引号", "m.subject LIKE ?" in sql and args == ["%环网 割接%"], f"{sql} {args}")
+    sql, _ = parse_query("has:attachment")
+    check("has:attachment", "m.has_attachment=1" in sql, sql)
+    sql, _ = parse_query("is:unread")
+    check("is:unread", "m.seen=0" in sql, sql)
+    sql, _ = parse_query("is:starred")
+    check("is:starred", "m.flagged=1" in sql, sql)
+    sql, _ = parse_query("is:snoozed")
+    check("is:snoozed", "snooze_until" in sql, sql)
+    sql, args = parse_query("环网 from:王工")
+    check("裸词 + 语法混合", "m.subject LIKE ?" in sql and len(args) == 6, f"{sql} {args}")
+    check("空搜索", parse_query("  ") == ("", []))
+    check("未知语法当裸词", "m.subject LIKE ?" in parse_query("foo:bar")[0])
+
+
+def test_snooze_and_attach():
+    from kikimail.ui.dialogs import parse_attach_names
+
+    check("附件名按 | 拆", parse_attach_names("a.pdf|b.docx") == ["a.pdf", "b.docx"])
+    check("附件名空值", parse_attach_names("") == [])
+    check("附件名兼容逗号", parse_attach_names("a.pdf, b.docx") == ["a.pdf", "b.docx"])
+
+    store = Store(os.path.join(tempfile.mkdtemp(prefix="kk-snooze-"), "m.db"))
+    acc = store.save_account({"email": "a@x.com", "imap_host": "i", "smtp_host": "s"})
+    inbox = store.ensure_folder(acc, "INBOX", "收件箱", "inbox")
+    mid, _ = store.upsert_message({
+        "account_id": acc, "folder_id": inbox, "uid": 1, "subject": "稍后测试",
+        "from_addr": "b@x.com", "date_ts": int(time.time()), "seen": 0,
+    })
+    check("新邮件默认不稍后", store.query_messages("inbox_all") != [])
+    store.set_snooze(mid, int(time.time()) + 3600)
+    check("稍后后离开收件箱", store.query_messages("inbox_all") == [])
+    check("稍后视图能看到", len(store.query_messages("snoozed")) == 1)
+    check("未到点不弹回", store.due_snoozed() == [])
+    store.set_snooze(mid, int(time.time()) - 5)
+    check("到点能查到", store.due_snoozed() == [mid])
+    store.clear_snooze([mid])
+    check("取消稍后回收件箱", len(store.query_messages("inbox_all")) == 1)
+    store.close()
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
-               test_autostart):
+               test_autostart, test_query_syntax, test_snooze_and_attach):
         print(f"▶ {fn.__name__}")
         fn()
     print()

@@ -1,0 +1,168 @@
+"""新功能的行为冒烟 + 出图：托盘徽标、稍后处理、撤销发送、附件中心、偏好设置、快捷键。
+
+跑法：python tools\\smoke.py   （退出码 1 表示有断言没过）
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import sys
+import tempfile
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+os.environ["KIKIMAIL_HOME"] = tempfile.mkdtemp(prefix="kikimail-smoke-")
+
+from PyQt6.QtCore import QCoreApplication, QPoint, Qt  # noqa: E402
+from PyQt6.QtGui import QFont  # noqa: E402
+from PyQt6.QtWidgets import QApplication  # noqa: E402
+
+from kikimail import workers  # noqa: E402
+from kikimail.db import Store  # noqa: E402
+from kikimail.demo import seed  # noqa: E402
+from kikimail.ui.dialogs import (  # noqa: E402
+    AttachmentsDialog, ComposeDialog, PreferencesDialog, ShortcutsDialog,
+)
+from kikimail.ui.main_window import MainWindow  # noqa: E402
+from kikimail.ui.widgets import badge_icon  # noqa: E402
+
+OUT = ROOT / "docs" / "screenshots"
+OUT.mkdir(parents=True, exist_ok=True)
+FAILS: list[str] = []
+
+
+def check(name: str, cond: bool, extra: str = ""):
+    if cond:
+        print("  ok  ", name)
+    else:
+        print("  FAIL", name, extra)
+        FAILS.append(name)
+
+
+def pump(n=12):
+    for _ in range(n):
+        QCoreApplication.processEvents()
+
+
+def main() -> int:
+    app = QApplication(sys.argv[:1])
+    app.setFont(QFont("Microsoft YaHei UI", 9))
+
+    store = Store()
+    seed(store)
+    win = MainWindow(store, mode="light")
+    win.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    win.resize(1360, 860)
+    win.show()
+    pump(30)
+
+    print("▶ 托盘")
+    icon = badge_icon(12)
+    check("徽标图标有内容", not icon.isNull())
+    check("托盘存在", win.tray is not None)
+    if win.tray is not None:
+        win._unread = 7
+        win._update_tray_badge()
+        check("tooltip 带未读数", "未读 7" in win.tray.toolTip(), win.tray.toolTip())
+    win.toggle_sync_paused()
+    check("暂停后 auto_timer 停", not win.auto_timer.isActive())
+    check("暂停写进设置", store.get_setting("sync_paused", "0") == "1")
+    win.toggle_sync_paused()
+    check("恢复后 auto_timer 跑", win.auto_timer.isActive())
+    check("暂停状态已清", store.get_setting("sync_paused", "0") == "0")
+
+    print("▶ 列表操作")
+    model = win.list.model_
+    before = len(model.rows)
+    check("演示数据有邮件", before > 0, str(before))
+    win.jump_mail(1)
+    check("下一个能跳", win.list.currentIndex().row() == 1, str(win.list.currentIndex().row()))
+    win.jump_mail(-1)
+    check("上一个能跳", win.list.currentIndex().row() == 0)
+
+    print("▶ 稍后处理")
+    row = store.query_messages("inbox_all")[0]
+    win.current_row = row
+    win.current_message_id = int(row["id"])
+    win.snooze_current(time.time() + 3600)
+    check("稍后后不在收件箱", int(row["id"]) not in [int(r["id"]) for r in store.query_messages("inbox_all")])
+    check("稍后视图里有它", int(row["id"]) in [int(r["id"]) for r in store.query_messages("snoozed")])
+    store.set_snooze(int(row["id"]), int(time.time()) - 1)
+    win._check_snooze()
+    check("到点自动回收件箱", int(row["id"]) in [int(r["id"]) for r in store.query_messages("inbox_all")])
+
+    print("▶ 搜索语法")
+    win.search.setText("has:attachment")
+    win.reload_messages()
+    check("has:attachment 过滤生效", all(int(r.get("has_attachment") or 0) for r in model.rows), str(len(model.rows)))
+    win.search.setText("from:王工")
+    win.reload_messages()
+    check("from: 过滤生效", all("王工" in ((r.get("from_name") or "") + (r.get("from_addr") or "")) for r in model.rows),
+          str(len(model.rows)))
+    win.search.clear()
+    win.reload_messages()
+
+    print("▶ 撤销发送")
+    store.set_setting("undo_send_seconds", "5")
+    dlg = ComposeDialog(store, store.accounts()[0]["id"], parent=win)
+    dlg.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    dlg.to_edit.setText("wang.gong@example.com")
+    dlg.subject_edit.setText("撤销发送测试")
+    dlg.body.setPlainText("这条要能撤销")
+    dlg.show()
+    pump(6)
+    dlg.on_send()
+    pump(4)
+    check("倒计时期间没真发", dlg._pending is not None)
+    check("撤销按钮可见", dlg.undo_btn.isVisible() or not dlg.undo_btn.isHidden())
+    dlg.cancel_pending_send()
+    check("撤销后恢复可发送", dlg.send_btn.isEnabled() and dlg._pending is None)
+    dlg.reject()
+
+    print("▶ 对话框")
+    prefs = PreferencesDialog(store, win)
+    prefs.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    prefs.show()
+    pump(10)
+    prefs.grab().save(str(OUT / "windows-preferences.png"))
+    check("偏好设置默认 5 分钟", prefs.minutes.currentData() == 5, str(prefs.minutes.currentData()))
+    check("撤销默认 5 秒", prefs.undo.currentData() == 5, str(prefs.undo.currentData()))
+    prefs.close()
+
+    keys = ShortcutsDialog(win)
+    keys.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    keys.show()
+    pump(10)
+    keys.grab().save(str(OUT / "windows-shortcuts.png"))
+    keys.close()
+
+    atts = AttachmentsDialog(store, win)
+    atts.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    atts.show()
+    pump(10)
+    atts.grab().save(str(OUT / "windows-attachments.png"))
+    check("附件中心有行", atts.table.rowCount() > 0, str(atts.table.rowCount()))
+    atts.close()
+
+    print("▶ 右键菜单 / 主界面")
+    win.reload_sidebar()
+    pump(10)
+    win.grab().save(str(OUT / "windows-main.png"))
+    menu = win.list
+    menu.setCurrentIndex(model.index(0, 0))
+    pump(4)
+    menu = None
+
+    win.close()
+    print()
+    if FAILS:
+        print("失败：", FAILS)
+        return 1
+    print("冒烟全部通过")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

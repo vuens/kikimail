@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import os
 import re
+import time
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-    QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
+    QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem,
+    QTextEdit, QVBoxLayout, QWidget,
 )
 
 from .. import secret, workers
@@ -745,9 +747,21 @@ class ComposeDialog(QDialog):
         self.send_btn = QPushButton("发送")
         self.send_btn.setObjectName("primary")
         self.send_btn.clicked.connect(self.on_send)
+        self.undo_btn = QPushButton("撤销发送")
+        self.undo_btn.setObjectName("ghost")
+        self.undo_btn.clicked.connect(self.cancel_pending_send)
+        self.undo_btn.hide()
+        btns.addWidget(self.undo_btn)
         btns.addWidget(cancel)
         btns.addWidget(self.send_btn)
         root.addLayout(btns)
+
+        # 撤销发送：按偏好设置延迟几秒再真正连服务器
+        self._pending = None
+        self._undo_left = 0
+        self._undo_timer = QTimer(self)
+        self._undo_timer.setInterval(1000)
+        self._undo_timer.timeout.connect(self._tick_undo)
         _ = QSplitter  # 保留引用，避免 lint 报警
 
     def _fmt(self, kind: str):
@@ -831,10 +845,59 @@ class ComposeDialog(QDialog):
             "references": self.draft.get("references", ""),
         }
         self.send_btn.setEnabled(False)
+        self._draft_ready = (account_id, draft)
+        seconds = self._undo_seconds()
+        if seconds > 0:
+            self._pending = (account_id, draft)
+            self._undo_left = seconds
+            self.undo_btn.show()
+            self.undo_btn.setEnabled(True)
+            self.status.setText(f"⏳ {seconds} 秒后发送，这期间可以点「撤销发送」")
+            self._undo_timer.start()
+            return
         self.status.setText("正在发送…")
+        self._start_send(account_id, draft)
+
+    def _undo_seconds(self) -> int:
+        try:
+            return max(0, min(30, int(self.store.get_setting("undo_send_seconds", "5") or 0)))
+        except (TypeError, ValueError):
+            return 5
+
+    def _tick_undo(self):
+        self._undo_left -= 1
+        if self._undo_left > 0:
+            self.status.setText(f"⏳ {self._undo_left} 秒后发送，这期间可以点「撤销发送」")
+            return
+        self._undo_timer.stop()
+        self.undo_btn.hide()
+        if self._pending is None:
+            return
+        account_id, draft = self._pending
+        self._pending = None
+        self.status.setText("正在发送…")
+        self._start_send(account_id, draft)
+
+    def cancel_pending_send(self):
+        """撤销：不发了，内容留在窗口里，可以改完再发。"""
+        if self._pending is None:
+            return
+        self._undo_timer.stop()
+        self._pending = None
+        self.undo_btn.hide()
+        self.send_btn.setEnabled(True)
+        self.status.setText("已撤销发送，内容还在，改完可以再点「发送」")
+
+    def _start_send(self, account_id, draft):
         self._task = workers.submit(workers.send_mail, self.store, account_id, draft)
         self._task.signals.done.connect(self._on_sent)
         self._task.signals.failed.connect(self._on_fail)
+
+    def reject(self):  # noqa: N802
+        if self._pending is not None:
+            self.status.setText("还在等待发送，先点「撤销发送」或等它发出去")
+            return
+        super().reject()
 
     @staticmethod
     def _with_signature(html: str, signature: str) -> str:
@@ -852,6 +915,230 @@ class ComposeDialog(QDialog):
     def _on_fail(self, message: str):
         self.send_btn.setEnabled(True)
         self.status.setText("❌ " + message)
+
+
+# ------------------------------------------------------------------ 偏好设置
+class PreferencesDialog(QDialog):
+    applied = pyqtSignal()
+
+    def __init__(self, store, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.setWindowTitle("偏好设置 · " + APP_NAME)
+        self.setMinimumWidth(460)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(10)
+
+        form = QFormLayout()
+        form.setSpacing(10)
+
+        self.minutes = self._combo(
+            [(0, "不自动收"), (1, "1 分钟"), (3, "3 分钟"), (5, "5 分钟"), (10, "10 分钟"),
+             (15, "15 分钟"), (30, "30 分钟"), (60, "1 小时"), (120, "2 小时")],
+            self._int("auto_sync_min", 5))
+        form.addRow("自动收信间隔", self.minutes)
+
+        self.undo = self._combo(
+            [(0, "不延迟，点了就发"), (3, "3 秒"), (5, "5 秒"), (10, "10 秒"),
+             (15, "15 秒"), (30, "30 秒")],
+            self._int("undo_send_seconds", 5))
+        form.addRow("撤销发送窗口", self.undo)
+
+        self.notify = QCheckBox("收到新邮件时弹托盘气泡")
+        self.notify.setChecked(self.store.get_setting("notify_tray", "1") == "1")
+        form.addRow("通知", self.notify)
+
+        self.paused = QCheckBox("暂停自动收信（手动收取不受影响）")
+        self.paused.setChecked(self.store.get_setting("sync_paused", "0") == "1")
+        form.addRow("暂停", self.paused)
+
+        self.sync_start = QCheckBox("启动后立即收取一次")
+        self.sync_start.setChecked(self.store.get_setting("sync_on_start", "0") == "1")
+        form.addRow("启动", self.sync_start)
+
+        root.addLayout(form)
+        tip = QLabel("提示：撤销发送只在本机生效——延迟期间邮件还没连服务器，点「撤销」等于没发。")
+        tip.setObjectName("sub")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton("保存")
+        ok.setObjectName("primary")
+        ok.clicked.connect(self.on_save)
+        btns.addWidget(cancel)
+        btns.addWidget(ok)
+        root.addLayout(btns)
+
+    def _int(self, key: str, default: int) -> int:
+        try:
+            return int(self.store.get_setting(key, str(default)) or default)
+        except (TypeError, ValueError):
+            return default
+
+    @staticmethod
+    def _combo(options, current: int) -> QComboBox:
+        box = QComboBox()
+        for value, label in options:
+            box.addItem(label, value)
+        index = box.findData(current)
+        if index < 0:
+            index = min(range(box.count()), key=lambda i: abs(box.itemData(i) - current))
+        box.setCurrentIndex(index)
+        return box
+
+    def on_save(self):
+        self.store.set_setting("auto_sync_min", str(self.minutes.currentData()))
+        self.store.set_setting("undo_send_seconds", str(self.undo.currentData()))
+        self.store.set_setting("notify_tray", "1" if self.notify.isChecked() else "0")
+        self.store.set_setting("sync_paused", "1" if self.paused.isChecked() else "0")
+        self.store.set_setting("sync_on_start", "1" if self.sync_start.isChecked() else "0")
+        self.applied.emit()
+        self.accept()
+
+
+# ------------------------------------------------------------------ 快捷键
+SHORTCUT_ROWS = [
+    ("Ctrl+N", "写邮件"),
+    ("Ctrl+R / Ctrl+Shift+R", "回复 / 回复全部"),
+    ("Ctrl+Shift+F", "转发"),
+    ("Ctrl+Enter", "快速回复选中邮件（光标在快速回复框）"),
+    ("S", "星标切换"),
+    ("Ctrl+U", "标为未读"),
+    ("E", "归档"),
+    ("Del", "删除（先移「已删除」）"),
+    ("J / K", "下一封 / 上一封"),
+    ("F5", "立即收取"),
+    ("Ctrl+,", "偏好设置"),
+    ("Ctrl+Shift+A", "附件中心"),
+    ("F1", "本快捷键说明"),
+]
+
+SEARCH_ROWS = [
+    ("from:张工", "发件人姓名或地址包含"),
+    ("to:me@x.com", "收件人 / 抄送包含"),
+    ("subject:\"环网 割接\"", "主题包含（带引号可含空格）"),
+    ("has:attachment", "只看带附件"),
+    ("is:unread / is:read", "只看未读 / 已读"),
+    ("is:starred", "只看星标"),
+    ("is:snoozed", "只看稍后处理中的"),
+    ("label:财务", "按标签过滤"),
+]
+
+
+class ShortcutsDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("快捷键与搜索语法 · " + APP_NAME)
+        self.setMinimumSize(560, 620)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(8)
+
+        head = QLabel("快捷键")
+        f = QFont(head.font())
+        f.setBold(True)
+        head.setFont(f)
+        root.addWidget(head)
+        table = QTableWidget(len(SHORTCUT_ROWS), 2)
+        table.setHorizontalHeaderLabels(["按键", "动作"])
+        table.verticalHeader().setVisible(False)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        table.horizontalHeader().setStretchLastSection(True)
+        for i, (key, text) in enumerate(SHORTCUT_ROWS):
+            table.setItem(i, 0, QTableWidgetItem(key))
+            table.setItem(i, 1, QTableWidgetItem(text))
+        table.resizeColumnsToContents()
+        root.addWidget(table, 1)
+
+        head2 = QLabel("搜索语法（输入框里可以直接用）")
+        head2.setFont(f)
+        root.addWidget(head2)
+        table2 = QTableWidget(len(SEARCH_ROWS), 2)
+        table2.setHorizontalHeaderLabels(["写法", "含义"])
+        table2.verticalHeader().setVisible(False)
+        table2.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table2.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        table2.horizontalHeader().setStretchLastSection(True)
+        for i, (key, text) in enumerate(SEARCH_ROWS):
+            table2.setItem(i, 0, QTableWidgetItem(key))
+            table2.setItem(i, 1, QTableWidgetItem(text))
+        table2.resizeColumnsToContents()
+        root.addWidget(table2, 1)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        ok = QPushButton("知道了")
+        ok.setObjectName("primary")
+        ok.clicked.connect(self.accept)
+        btns.addWidget(ok)
+        root.addLayout(btns)
+
+
+# ------------------------------------------------------------------ 附件中心
+class AttachmentsDialog(QDialog):
+    open_message = pyqtSignal(int)
+
+    def __init__(self, store, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.rows = store.attachment_messages()
+        self.setWindowTitle("附件中心 · " + APP_NAME)
+        self.setMinimumSize(760, 520)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(8)
+
+        total = sum(len(parse_attach_names(r.get("attach_names"))) for r in self.rows)
+        tip = QLabel(f"共 {len(self.rows)} 封带附件邮件、{total} 个附件；双击一行跳到那封邮件。")
+        tip.setObjectName("sub")
+        root.addWidget(tip)
+
+        self.table = QTableWidget(len(self.rows), 4)
+        self.table.setHorizontalHeaderLabels(["附件", "主题", "发件人", "时间"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setWordWrap(False)
+        for i, row in enumerate(self.rows):
+            names = parse_attach_names(row.get("attach_names")) or ["（未知附件）"]
+            self.table.setItem(i, 0, QTableWidgetItem("、".join(names)))
+            self.table.setItem(i, 1, QTableWidgetItem(row.get("subject") or "（无主题）"))
+            who = row.get("from_name") or row.get("from_addr") or ""
+            self.table.setItem(i, 2, QTableWidgetItem(who))
+            self.table.setItem(i, 3, QTableWidgetItem(
+                time.strftime("%Y-%m-%d %H:%M", time.localtime(int(row.get("date_ts") or 0)))))
+        self.table.cellDoubleClicked.connect(self._on_open)
+        root.addWidget(self.table, 1)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        close = QPushButton("关闭")
+        close.clicked.connect(self.accept)
+        btns.addWidget(close)
+        root.addLayout(btns)
+
+    def _on_open(self, row_index: int, _col: int):
+        if 0 <= row_index < len(self.rows):
+            self.open_message.emit(int(self.rows[row_index]["id"]))
+            self.accept()
+
+
+def parse_attach_names(value) -> list[str]:
+    """attach_names 用 | 分隔存的（也兼容换行/逗号），拆成文件名列表。"""
+    text = (value or "").strip()
+    if not text:
+        return []
+    parts = re.split(r"[|\n,;]+", text)
+    return [x.strip() for x in parts if x.strip()]
 
 
 # ------------------------------------------------------------------ 关于

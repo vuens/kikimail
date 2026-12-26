@@ -104,7 +104,7 @@ public class MainActivity extends Activity {
         scroller.addView(chipRow);
         root.addView(scroller);
 
-        search = Ui.input(this, "搜索邮件：主题 / 发件人 / 正文");
+        search = Ui.input(this, "搜索：from:张工 subject:环网 has:attachment is:unread");
         LinearLayout searchBox = Ui.column(this);
         searchBox.setPadding(Ui.dp(this, 10), Ui.dp(this, 2), Ui.dp(this, 10), Ui.dp(this, 4));
         searchBox.addView(search);
