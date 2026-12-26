@@ -10,7 +10,8 @@
 
 - **多账户聚合**：一次添加多个邮箱，侧栏「全部收件箱 / 未读 / 星标 / 有附件 / 稍后处理」跨账户聚合，也可只看某个账户。
 - **授权登录（Gmail / Outlook）**：和网易邮箱大师一样，点「授权登录」弹浏览器登录授权，不用再折腾应用专用密码；令牌加密存在本机，过期自动刷新。详见 [授权登录](#授权登录gmail--outlook)。
-- **过滤规则**：按发件人、收件人、主题、摘要、是否带附件匹配（包含 / 不包含 / 等于 / 开头 / 结尾），命中后自动标为已读、加星标、打标签、移动到文件夹、进垃圾箱或删除。规则可限定某个账户。
+- **过滤规则**：按发件人、收件人、主题、摘要、是否带附件匹配（包含 / 不包含 / 等于 / 开头 / 结尾 / 正则），命中后自动标为已读、加星标、打标签、移动到文件夹、进垃圾箱或删除。规则可限定某个账户。
+- **规则包（自动更新）**：垃圾与诈骗、营销推广、账单票据、订阅通知与验证码四套现成规则，从仓库 `rules/*.json` 拉取，默认每 3 天自动检查更新，也可手动「检查更新」，还能整包停用。
 - **搜索语法**：`from:` `to:` `subject:` `snippet:` `label:` `has:attachment` `is:unread/read/starred/snoozed`，多个条件用空格 AND；不带前缀的裸词按主题 / 发件人 / 摘要模糊匹配。
 - **写信 / 回复 / 转发**：多账户切换发件人，抄送、附件、签名；发送后自动留档到「已发送」并 APPEND 回服务器。
 - **撤销发送**：点「发送」后先倒计时（默认 5 秒，可设 3～30 秒），这段时间邮件还没连服务器，点「撤销」等于没发、内容原样留着。
@@ -81,9 +82,28 @@ Gmail 和 Outlook 系列可以完全不碰密码：填好邮箱地址后点「�
 
 IMAP/SMTP 侧用的是标准 `XOAUTH2`：IMAP `AUTHENTICATE XOAUTH2`、SMTP `AUTH XOAUTH2`，access_token 过期前 2 分钟自动用 refresh_token 换新的。
 
+### 过滤规则包
+
+规则内容不写死在程序里，放在本仓库的 `rules/` 目录：`packs.json` 是索引，每个包一个 JSON（条件 + 动作，跟手工建规则同一套字段）。客户端拉索引、逐包下载、装进本地规则表（`source` 记成 `pack:<id>`），之后跟普通规则一样在收信时执行。
+
+![规则包](docs/screenshots/windows-rulepacks.png)
+
+| 包 | 内容 | 动作 |
+| --- | --- | --- |
+| `spam-cn` 垃圾与诈骗邮件 | 代开发票、贷款刷单、博彩私彩、钓鱼解冻、成人广告 | 进垃圾箱 |
+| `promo` 营销推广 | 优惠券、限时特惠、大促、满减这类主题词，退订+营销词组合 | 打「推广」标签、标为已读 |
+| `bills` 账单与票据 | 发票、账单、对账单、订单、行程单、缴费提醒 | 打「账单」标签 |
+| `digest` 订阅通知与验证码 | noreply 发件、日报周刊；验证码与登录提醒反向处理 | 打「订阅」标签并标读 / 给验证码加星 |
+
+- Windows：菜单「规则 → 规则包…」；安卓：「规则 → 顶部「规则包…」卡片」。
+- 自动更新默认开启（每 3 天一次，启动后在后台跑，失败静默）；对话框里可关掉。
+- 停用是整包停用；包里的单条规则不能改也不能删，避免下次更新被覆盖。
+- 拉取用 GitHub raw，失败自动换 Gitee raw；两边都不通就继续用本地已装的规则，收发信不受影响。
+- 想加规则不用等发版：改 `rules/*.json`、把 `packs.json` 里的 `version` 改一下推上去，客户端下次检查就更新。
+
 ## Windows 版
 
-**直接用**：解压 `KikiMail-1.2.0-win64.zip`，双击 `KikiMail.exe`。免安装，数据在 `%LOCALAPPDATA%\KikiMail`。
+**直接用**：解压 `KikiMail-1.4.0-win64.zip`，双击 `KikiMail.exe`。免安装，数据在 `%LOCALAPPDATA%\KikiMail`。
 
 **源码运行**：
 
@@ -156,8 +176,9 @@ pwsh -File build.ps1 -JavaHome D:\jdk -SdkRoot D:\android-sdk
 
 ```powershell
 cd android
-javac -encoding UTF-8 -d build\coretest app\src\com\kikimail\app\{Mime,Imap,Smtp,Query,OAuthCore}.java test\CoreTest.java
-java -cp build\coretest com.kikimail.app.CoreTest
+javac -encoding UTF-8 -cp C:\path\to\json.jar -d build\coretest ^
+  app\src\com\kikimail\app\{Mime,Imap,Smtp,Query,OAuthCore,RulePackCore}.java test\CoreTest.java
+java -cp "build\coretest;C:\path\to\json.jar" com.kikimail.app.CoreTest
 ```
 
 ## 数据与安全
@@ -171,6 +192,7 @@ java -cp build\coretest com.kikimail.app.CoreTest
 
 - Gmail / Outlook 的授权登录要先自己注册应用凭据（一次性），程序不自带任何第三方 client_id；不填就只能走应用专用密码。
 - 安卓端是「打开即收 + 手动下拉/点刷新」，没有后台常驻推送和通知栏提醒；Windows 端可按间隔自动收信。
+- 规则包更新要联网；离线时继续用已装的规则，不会清空。规则包只做关键词级过滤，不是贝叶斯/ML 判别。
 - 不支持 Exchange / 企业 IMAP 的特殊扩展（如 Gmail 的 All Mail 归并）。
 - 附件可下载到本机（Windows），安卓端目前只显示附件名与正文，不带附件发送。
 - 安卓切外观风格会重建界面（列表回到顶部）；「跟随系统」只在打开 / 回到前台时判定，没有后台监听。
@@ -179,14 +201,15 @@ java -cp build\coretest com.kikimail.app.CoreTest
 ## 目录
 
 ```
-kikimail/            Windows 端 Python 包（config / db / netmail / oauth / rules / workers / autostart / ui）
+kikimail/            Windows 端 Python 包（config / db / netmail / oauth / rules / rulepack / workers / autostart / ui）
 main.py              Windows 入口，也是打包入口
 build.ps1            Windows 打包脚本
-tests/selftest.py    Windows 端自检（137 项，含 OAuth URL/PKCE/回调/XOAUTH2）
+rules/               过滤规则包（packs.json 索引 + 每个包一个 JSON），改完推送客户端自动更新
+tests/selftest.py    Windows 端自检（168 项，含 OAuth / 规则包解析与安装）
 tools/               截图与冒烟脚本（screenshot.py 主界面、shot_menu.py 菜单、smoke.py 行为冒烟）
-android/app/src/     安卓端 Java 源码（Imap / Smtp / Mime / OAuth / OAuthCore / Db / Query / Rules / Sync / Ui / Crypto / 三个 Activity）
+android/app/src/     安卓端 Java 源码（Imap / Smtp / Mime / OAuth / OAuthCore / Db / Query / Rules / RulePackCore / RulePacks / Sync / Ui / Crypto / 三个 Activity）
 android/build.ps1    安卓打包脚本（aapt2 + javac + d8 + apksigner）
-android/test/        安卓协议层桌面自测（121 项）
+android/test/        安卓协议层桌面自测（147 项）
 docs/screenshots/    界面截图
 ```
 

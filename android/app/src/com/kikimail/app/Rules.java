@@ -11,8 +11,8 @@ public class Rules {
 
     public static final String[] FIELD_LABELS = {"发件人", "收件人", "主题", "正文摘要", "带附件"};
     public static final String[] FIELD_KEYS = {"from", "to", "subject", "snippet", "has_attachment"};
-    public static final String[] OP_LABELS = {"包含", "不包含", "等于", "开头是", "结尾是"};
-    public static final String[] OP_KEYS = {"contains", "not_contains", "equals", "startswith", "endswith"};
+    public static final String[] OP_LABELS = {"包含", "不包含", "等于", "开头是", "结尾是", "正则匹配"};
+    public static final String[] OP_KEYS = {"contains", "not_contains", "equals", "startswith", "endswith", "regex"};
     public static final String[] ACTION_LABELS = {"标为已读", "加星标", "加标签", "移动到文件夹", "标记垃圾邮件", "删除"};
     public static final String[] ACTION_KEYS = {"mark_read", "star", "label", "move", "junk", "delete"};
 
@@ -57,22 +57,8 @@ public class Rules {
             boolean want = "1".equals(value) || "true".equalsIgnoreCase(value);
             return (mail.hasAttachment == 1) == want;
         }
-        String text = fieldValue(mail, field).toLowerCase(Locale.US);
-        String needle = value.toLowerCase(Locale.US);
-        switch (op) {
-            case "contains":
-                return text.contains(needle);
-            case "not_contains":
-                return !text.contains(needle);
-            case "equals":
-                return text.trim().equals(needle.trim());
-            case "startswith":
-                return text.trim().startsWith(needle);
-            case "endswith":
-                return text.trim().endsWith(needle);
-            default:
-                return false;
-        }
+        String text = fieldValue(mail, field);
+        return RulePackCore.textMatch(op, text, value);
     }
 
     public static String describe(Db.Rule rule) {

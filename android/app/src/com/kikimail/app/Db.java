@@ -14,7 +14,7 @@ import java.util.Locale;
 public class Db extends SQLiteOpenHelper {
 
     public static final String DB_NAME = "kikimail.db";
-    public static final int DB_VERSION = 2;
+    public static final int DB_VERSION = 3;
 
     public static class Account {
         public long id;
@@ -53,6 +53,7 @@ public class Db extends SQLiteOpenHelper {
         public int enabled = 1, priority = 100, matchAll = 1;
         public Long accountId;
         public String conditions = "[]", actions = "[]";
+        public String source = "";
     }
 
     public Db(Context context) {
@@ -75,7 +76,8 @@ public class Db extends SQLiteOpenHelper {
                 + " UNIQUE(account_id, folder_id, uid))");
         db.execSQL("CREATE INDEX idx_msg_folder ON messages(folder_id, date_ts DESC)");
         db.execSQL("CREATE TABLE rules (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, enabled INTEGER,"
-                + " priority INTEGER, match_all INTEGER, account_id INTEGER, conditions TEXT, actions TEXT)");
+                + " priority INTEGER, match_all INTEGER, account_id INTEGER, conditions TEXT, actions TEXT,"
+                + " source TEXT)");
         db.execSQL("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)");
     }
 
@@ -89,6 +91,13 @@ public class Db extends SQLiteOpenHelper {
             }
             try {
                 db.execSQL("ALTER TABLE accounts ADD COLUMN oauth_secret TEXT");
+            } catch (Exception ignored) {
+            }
+        }
+        if (oldVersion < 3) {
+            // 老库补上 rules.source（规则包用）
+            try {
+                db.execSQL("ALTER TABLE rules ADD COLUMN source TEXT");
             } catch (Exception ignored) {
             }
         }
@@ -408,6 +417,7 @@ public class Db extends SQLiteOpenHelper {
             r.accountId = c.isNull(ai) ? null : c.getLong(ai);
             r.conditions = str(c, "conditions");
             r.actions = str(c, "actions");
+            r.source = str(c, "source");
             list.add(r);
         }
         c.close();
@@ -424,11 +434,24 @@ public class Db extends SQLiteOpenHelper {
         else v.put("account_id", r.accountId);
         v.put("conditions", r.conditions);
         v.put("actions", r.actions);
+        v.put("source", r.source == null ? "" : r.source);
         if (r.id > 0) {
             getWritableDatabase().update("rules", v, "id=?", new String[]{String.valueOf(r.id)});
             return r.id;
         }
         return getWritableDatabase().insert("rules", null, v);
+    }
+
+    public java.util.List<Rule> rules(String source) {
+        java.util.List<Rule> list = new ArrayList<>();
+        for (Rule r : rules()) {
+            if (source == null || source.equals(r.source)) list.add(r);
+        }
+        return list;
+    }
+
+    public void deleteRulesOf(String source) {
+        getWritableDatabase().delete("rules", "source=?", new String[]{source});
     }
 
     public void deleteRule(long id) {

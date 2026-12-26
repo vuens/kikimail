@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QTextEdit, QVBoxLayout, QWidget,
 )
 
-from .. import oauth, secret, workers
+from .. import oauth, rulepack, secret, workers
 from ..config import DEFAULT_COLORS, PROVIDERS, guess_provider
 from ..mailparse import fmt_full_date
 from ..netmail import ROLE_LABEL
@@ -739,6 +739,10 @@ class RulesDialog(QDialog):
             b = QPushButton(text)
             b.clicked.connect(slot)
             row.addWidget(b)
+        packs_btn = QPushButton("规则包…")
+        packs_btn.setObjectName("ghost")
+        packs_btn.clicked.connect(self.open_packs)
+        row.addWidget(packs_btn)
         row.addStretch(1)
         apply_btn = QPushButton("立即应用到收件箱")
         apply_btn.clicked.connect(self.apply_existing)
@@ -759,12 +763,20 @@ class RulesDialog(QDialog):
             return
         for i, rule in enumerate(rules, 1):
             state = "" if rule.get("enabled") else "  （已停用）"
-            text = f"{i}. {rule.get('name')}{state}\n      {describe_rule(rule)}"
+            src = rule.get("source") or ""
+            tag = f"  [{src.split(':', 1)[-1]}]" if src.startswith("pack:") else ""
+            text = f"{i}. {rule.get('name')}{tag}{state}\n      {describe_rule(rule)}"
             item = QListWidgetItem(text)
             item.setData(Qt.ItemDataRole.UserRole, rule["id"])
             item.setForeground(QColor("#1e2430"))
             item.setFont(QFont("Microsoft YaHei UI", 10))
             self.list.addItem(item)
+
+    def open_packs(self):
+        dlg = RulePacksDialog(self.store, self)
+        dlg.changed.connect(self.reload)
+        dlg.exec()
+        self.reload()
 
     def _current_rule(self) -> dict | None:
         item = self.list.currentItem()
@@ -785,6 +797,11 @@ class RulesDialog(QDialog):
         rule = self._current_rule()
         if not rule:
             return
+        if (rule.get("source") or "").startswith("pack:"):
+            QMessageBox.information(self, "规则包里的规则",
+                                    "这条来自规则包，改动会在下次更新时被覆盖。\n"
+                                    "要调整请先「规则包…」里把整个包停用，再自己新建规则。")
+            return
         dlg = RuleEditDialog(self.store, rule, self)
         if dlg.exec():
             self.reload()
@@ -792,6 +809,10 @@ class RulesDialog(QDialog):
     def remove(self):
         rule = self._current_rule()
         if not rule:
+            return
+        if (rule.get("source") or "").startswith("pack:"):
+            QMessageBox.information(self, "规则包里的规则",
+                                    "这条来自规则包，请在「规则包…」里停用整个包，或等下次更新。")
             return
         if QMessageBox.question(self, "删除规则", f"确定删除「{rule['name']}」？") == QMessageBox.StandardButton.Yes:
             self.store.delete_rule(rule["id"])
@@ -846,6 +867,179 @@ class RulesDialog(QDialog):
         self.store.refresh_counts()
         self.applied.emit()
         QMessageBox.information(self, "执行完成", f"已对 {hit} 封邮件命中规则并执行动作。")
+
+
+# ------------------------------------------------------------------ 规则包
+class RulePacksDialog(QDialog):
+    """规则包：内容来自仓库 rules/*.json，可一键更新、可整体停用。"""
+
+    changed = pyqtSignal()
+
+    def __init__(self, store, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self._task = None
+        self.setWindowTitle("规则包")
+        self.setMinimumSize(680, 420)
+        self._build()
+        self.reload()
+
+    def _build(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(10)
+        title = QLabel("规则包")
+        title.setObjectName("h1")
+        root.addWidget(title)
+        tip = QLabel("规则内容放在仓库的 rules 目录，程序按需下载后装进本地规则表；"
+                     "装了就是普通规则，收新信时照常执行。停用某个包只会关掉它带来的那些规则。")
+        tip.setObjectName("sub")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["规则包", "版本", "规则条数", "状态"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        head = self.table.horizontalHeader()
+        head.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        head.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        head.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        head.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(1, 104)
+        self.table.setColumnWidth(2, 84)
+        self.table.setColumnWidth(3, 104)
+        root.addWidget(self.table, 1)
+
+        self.hint = QLabel("")
+        self.hint.setObjectName("sub")
+        self.hint.setWordWrap(True)
+        root.addWidget(self.hint)
+
+        row = QHBoxLayout()
+        self.auto_box = QCheckBox("每 3 天自动检查一次更新")
+        self.auto_box.stateChanged.connect(self._on_auto_changed)
+        row.addWidget(self.auto_box)
+        row.addStretch(1)
+        self.toggle_btn = QPushButton("停用选中包")
+        self.toggle_btn.clicked.connect(self.toggle_pack)
+        self.update_btn = QPushButton("检查更新")
+        self.update_btn.clicked.connect(self.check_updates)
+        close = QPushButton("关闭")
+        close.setObjectName("primary")
+        close.clicked.connect(self.accept)
+        row.addWidget(self.toggle_btn)
+        row.addWidget(self.update_btn)
+        row.addWidget(close)
+        root.addLayout(row)
+
+    # ---------------------------------------------------------- 展示
+    def _packs(self) -> list[dict]:
+        cache = rulepack.load_cache()
+        packs = list((cache.get("index") or {}).get("packs") or [])
+        if packs:
+            return packs
+        meta = rulepack.meta(self.store)
+        return [{"id": pid, "name": pid, "version": info.get("version", ""), "desc": ""}
+                for pid, info in meta.items()]
+
+    def reload(self):
+        self.auto_box.blockSignals(True)
+        self.auto_box.setChecked(rulepack.auto_enabled(self.store))
+        self.auto_box.blockSignals(False)
+
+        packs = self._packs()
+        meta = rulepack.meta(self.store)
+        self.table.setRowCount(len(packs))
+        for i, item in enumerate(packs):
+            pid = item["id"]
+            state = rulepack.pack_state(self.store, pid)
+            info = meta.get(pid) or {}
+            self.table.setItem(i, 0, QTableWidgetItem(f"{item.get('name')}（{pid}）"))
+            self.table.setItem(i, 1, QTableWidgetItem(info.get("version") or item.get("version") or "—"))
+            self.table.setItem(i, 2, QTableWidgetItem(str(state["count"]) if state["count"] else "未安装"))
+            if not state["count"]:
+                text = "未安装"
+            elif state["enabled"] == state["count"]:
+                text = "已启用"
+            elif state["enabled"] == 0:
+                text = "已停用"
+            else:
+                text = f"部分启用（{state['enabled']}/{state['count']}）"
+            self.table.setItem(i, 3, QTableWidgetItem(text))
+        self.table.resizeRowsToContents()
+
+        last = rulepack.last_check(self.store)
+        if last:
+            self.hint.setText(f"上次检查：{time.strftime('%Y-%m-%d %H:%M', time.localtime(last))}")
+        elif packs:
+            self.hint.setText("还没检查过更新，点「检查更新」从仓库拉一次。")
+        else:
+            self.hint.setText("还没有任何规则包。点「检查更新」从仓库（GitHub / Gitee）下载。")
+
+    def _selected_pid(self) -> str:
+        row = self.table.currentRow()
+        if row < 0 or row >= len(self._packs()):
+            return ""
+        return self._packs()[row]["id"]
+
+    # ---------------------------------------------------------- 动作
+    def _on_auto_changed(self, flag):
+        self.store.set_setting(rulepack.AUTO_KEY, "1" if flag else "0")
+
+    def toggle_pack(self):
+        pid = self._selected_pid()
+        if not pid:
+            QMessageBox.information(self, "先选一个规则包", "在上面的表里点一行。")
+            return
+        rows = rulepack.installed(self.store, pid)
+        if not rows:
+            QMessageBox.information(self, "还没装", "这个包还没下载，先点「检查更新」。")
+            return
+        enable = 0 if any(r.get("enabled") for r in rows) else 1
+        for rule in rows:
+            rule["enabled"] = enable
+            self.store.save_rule(rule)
+        self.reload()
+        self.changed.emit()
+        self.hint.setText(("已启用" if enable else "已停用") + f"「{pid}」的 {len(rows)} 条规则。")
+
+    def check_updates(self):
+        if self._task is not None:
+            return
+        self.update_btn.setEnabled(False)
+        self.toggle_btn.setEnabled(False)
+        self.hint.setText("正在从仓库拉取规则包…")
+        self._task = workers.submit(workers.rulepack_sync, self.store)
+        self._task.signals.done.connect(self._on_synced)
+        self._task.signals.failed.connect(self._on_sync_failed)
+
+    def _on_synced(self, result: dict):
+        self._task = None
+        self.update_btn.setEnabled(True)
+        self.toggle_btn.setEnabled(True)
+        self.reload()
+        self.changed.emit()
+        if not result.get("ok"):
+            QMessageBox.warning(self, "没拉到规则包",
+                                f"{result.get('error') or '网络不可用'}\n\n"
+                                "已装的规则不受影响，过会儿再试。")
+            return
+        total = sum(int(p.get("count") or 0) for p in result.get("packs") or [])
+        bad = [p for p in result.get("packs") or [] if not p.get("ok")]
+        msg = f"已更新 {len(result.get('packs') or [])} 个规则包，共 {total} 条规则。"
+        if bad:
+            msg += "\n失败：" + "、".join(p["id"] for p in bad)
+        self.hint.setText(msg)
+
+    def _on_sync_failed(self, text: str):
+        self._task = None
+        self.update_btn.setEnabled(True)
+        self.toggle_btn.setEnabled(True)
+        QMessageBox.warning(self, "更新失败", text)
+        self.reload()
 
 
 # ------------------------------------------------------------------ 写信

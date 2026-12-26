@@ -1,0 +1,52 @@
+{
+  "id": "digest",
+  "name": "订阅通知与验证码",
+  "version": "2026.12.27",
+  "updated": "2026-12-27",
+  "note": "通知类打「订阅」并标读；验证码和安全提醒反向加星，避免漏看。",
+  "rules": [
+    {
+      "name": "系统通知（noreply 发件）",
+      "match_all": 0,
+      "conditions": [
+        {"field": "from", "op": "contains", "value": "noreply"},
+        {"field": "from", "op": "contains", "value": "no-reply"},
+        {"field": "from", "op": "contains", "value": "donotreply"},
+        {"field": "from", "op": "contains", "value": "notification"},
+        {"field": "from", "op": "contains", "value": "newsletter"}
+      ],
+      "actions": [
+        {"type": "label", "value": "订阅"},
+        {"type": "mark_read"}
+      ]
+    },
+    {
+      "name": "日报 / 周刊 / 精选",
+      "match_all": 0,
+      "conditions": [
+        {"field": "subject", "op": "contains", "value": "周刊"},
+        {"field": "subject", "op": "contains", "value": "日报"},
+        {"field": "subject", "op": "contains", "value": "周报"},
+        {"field": "subject", "op": "contains", "value": "精选"},
+        {"field": "subject", "op": "contains", "value": "订阅"}
+      ],
+      "actions": [
+        {"type": "label", "value": "订阅"},
+        {"type": "mark_read"}
+      ]
+    },
+    {
+      "name": "验证码 / 安全提醒（加星）",
+      "match_all": 0,
+      "conditions": [
+        {"field": "subject", "op": "contains", "value": "验证码"},
+        {"field": "subject", "op": "contains", "value": "校验码"},
+        {"field": "subject", "op": "contains", "value": "动态码"},
+        {"field": "subject", "op": "contains", "value": "安全提醒"},
+        {"field": "subject", "op": "contains", "value": "登录提醒"},
+        {"field": "subject", "op": "contains", "value": "新设备登录"}
+      ],
+      "actions": [{"type": "star"}]
+    }
+  ]
+}

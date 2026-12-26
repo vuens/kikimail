@@ -311,3 +311,12 @@ def oauth_wait(flow, progress=None) -> dict:
     if progress:
         progress("等待浏览器授权…")
     return flow.wait()
+
+
+def rulepack_sync(store, progress=None) -> dict:
+    """后台拉规则包并装进本地规则表。"""
+    from . import rulepack
+
+    if progress:
+        progress("正在更新规则包…")
+    return rulepack.sync(store)

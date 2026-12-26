@@ -19,7 +19,9 @@ from PyQt6.QtWidgets import QApplication  # noqa: E402
 from kikimail.db import Store  # noqa: E402
 from kikimail.demo import seed  # noqa: E402
 from kikimail.ui import theme  # noqa: E402
-from kikimail.ui.dialogs import AccountDialog, ComposeDialog, OAuthClientsDialog, RulesDialog  # noqa: E402
+from kikimail.ui.dialogs import (  # noqa: E402
+    AccountDialog, ComposeDialog, OAuthClientsDialog, RulePacksDialog, RulesDialog,
+)
 from kikimail.ui.main_window import MainWindow  # noqa: E402
 
 OUT = ROOT / "docs" / "screenshots"
@@ -87,6 +89,31 @@ def main():
     rules_dlg.grab().save(str(OUT / "windows-rules.png"))
     print("saved", OUT / "windows-rules.png")
     rules_dlg.close()
+
+    # 规则包：先把仓库里的包装进演示库，再截「规则包」对话框
+    import json
+    import time
+
+    from kikimail import rulepack
+
+    packs_dir = ROOT / "rules"
+    index = rulepack.parse_index((packs_dir / "packs.json").read_text("utf-8"))
+    fetched = {}
+    for item in index["packs"]:
+        pack = rulepack.parse_pack((packs_dir / item["file"]).read_text("utf-8"), item["id"])
+        n = rulepack.install(store, pack)
+        fetched[item["id"]] = {"version": pack["version"], "updated": pack["updated"],
+                               "count": n, "file": item["file"]}
+    rulepack.save_cache({"index": index, "packs": fetched, "at": int(time.time())})
+    store.set_setting("rulepack_meta", json.dumps(fetched, ensure_ascii=False))
+    store.set_setting(rulepack.LAST_KEY, str(int(time.time())))
+    packs_dlg = RulePacksDialog(store, win)
+    packs_dlg.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    packs_dlg.show()
+    pump(15)
+    packs_dlg.grab().save(str(OUT / "windows-rulepacks.png"))
+    print("saved", OUT / "windows-rulepacks.png")
+    packs_dlg.close()
 
     accounts = store.accounts()
     compose = ComposeDialog(store, accounts[0]["id"], parent=win)

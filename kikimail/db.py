@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS rules (
     account_id INTEGER,
     conditions TEXT DEFAULT '[]',
     actions TEXT DEFAULT '[]',
+    source TEXT DEFAULT '',
     created_at TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS settings (
@@ -193,6 +194,9 @@ class Store:
         ):
             if name not in acc_cols:
                 c.execute(ddl)
+        rule_cols = {r[1] for r in c.execute("PRAGMA table_info(rules)").fetchall()}
+        if "source" not in rule_cols:
+            c.execute("ALTER TABLE rules ADD COLUMN source TEXT DEFAULT ''")
 
     # ------------------------------------------------------------ 连接
     def conn(self) -> sqlite3.Connection:
@@ -459,11 +463,13 @@ class Store:
         return [dict(r) for r in rows]
 
     # ------------------------------------------------------------ 规则
-    def rules(self) -> list[dict]:
+    def rules(self, source: str | None = None) -> list[dict]:
         rows = self.conn().execute("SELECT * FROM rules ORDER BY priority, id").fetchall()
         out = []
         for r in rows:
             d = dict(r)
+            if source is not None and (d.get("source") or "") != source:
+                continue
             d["conditions"] = json.loads(d.get("conditions") or "[]")
             d["actions"] = json.loads(d.get("actions") or "[]")
             out.append(d)
@@ -473,19 +479,20 @@ class Store:
         c = self.conn()
         cond = json.dumps(rule.get("conditions") or [], ensure_ascii=False)
         acts = json.dumps(rule.get("actions") or [], ensure_ascii=False)
+        src = rule.get("source") or ""
         rid = rule.get("id")
         if rid:
             c.execute(
-                "UPDATE rules SET name=?, enabled=?, priority=?, match_all=?, account_id=?, conditions=?, actions=? WHERE id=?",
+                "UPDATE rules SET name=?, enabled=?, priority=?, match_all=?, account_id=?, conditions=?, actions=?, source=? WHERE id=?",
                 (rule.get("name"), int(rule.get("enabled", 1)), int(rule.get("priority", 100)),
-                 int(rule.get("match_all", 1)), rule.get("account_id"), cond, acts, rid),
+                 int(rule.get("match_all", 1)), rule.get("account_id"), cond, acts, src, rid),
             )
         else:
             cur = c.execute(
-                "INSERT INTO rules (name, enabled, priority, match_all, account_id, conditions, actions, created_at) "
-                "VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO rules (name, enabled, priority, match_all, account_id, conditions, actions, source, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
                 (rule.get("name"), int(rule.get("enabled", 1)), int(rule.get("priority", 100)),
-                 int(rule.get("match_all", 1)), rule.get("account_id"), cond, acts,
+                 int(rule.get("match_all", 1)), rule.get("account_id"), cond, acts, src,
                  time.strftime("%Y-%m-%d %H:%M:%S")),
             )
             rid = cur.lastrowid

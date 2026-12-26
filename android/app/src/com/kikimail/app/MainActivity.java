@@ -54,6 +54,7 @@ public class MainActivity extends Activity {
         db = App.I.db;
         buildUi();
         reload();
+        autoUpdateRulePacks();
         if (db.accounts().isEmpty()) {
             showAccountDialog(null);
         } else {
@@ -617,6 +618,31 @@ public class MainActivity extends Activity {
         List<Db.Rule> rules = db.rules();
         LinearLayout box = Ui.column(this);
         box.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+        LinearLayout packRow = Ui.column(this);
+        packRow.setBackground(Ui.bordered(Ui.CARD, 8, Ui.BORDER, this));
+        packRow.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
+        int packCount = 0;
+        int packRules = 0;
+        for (org.json.JSONObject p : RulePacks.cachedPacks(this)) {
+            String pid = p.optString("id");
+            int n = RulePacks.count(db, pid);
+            if (n > 0) {
+                packCount++;
+                packRules += n;
+            }
+        }
+        packRow.addView(Ui.text(this, "规则包…", 14, Ui.TEXT, true));
+        packRow.addView(Ui.text(this,
+                packCount > 0
+                        ? "已装 " + packCount + " 个包 / " + packRules + " 条规则，可检查更新或整包停用"
+                        : "从仓库下载现成的过滤规则（垃圾邮件、推广、账单、订阅通知）",
+                11.5f, Ui.TEXT_SUB, false));
+        packRow.setOnClickListener(v -> showRulePacks());
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.bottomMargin = Ui.dp(this, 8);
+        box.addView(packRow, plp);
+
         if (rules.isEmpty()) {
             box.addView(Ui.text(this, "还没有规则。规则会在收取新邮件时自动执行。", 13, Ui.TEXT_SUB, false));
         }
@@ -624,9 +650,15 @@ public class MainActivity extends Activity {
             LinearLayout item = Ui.column(this);
             item.setBackground(Ui.bordered(Ui.CARD, 8, Ui.BORDER, this));
             item.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
-            item.addView(Ui.text(this, rule.name + (rule.enabled == 1 ? "" : "（已停用）"), 14, Ui.TEXT, true));
+            String tag = rule.source != null && rule.source.startsWith("pack:")
+                    ? "  [" + rule.source.substring(5) + "]" : "";
+            item.addView(Ui.text(this, rule.name + tag + (rule.enabled == 1 ? "" : "（已停用）"), 14, Ui.TEXT, true));
             item.addView(Ui.text(this, Rules.describe(rule), 11.5f, Ui.TEXT_SUB, false));
             item.setOnLongClickListener(v -> {
+                if (rule.source != null && rule.source.startsWith("pack:")) {
+                    Ui.toast(this, "这条来自规则包，请在「规则包」里停用整个包");
+                    return true;
+                }
                 new AlertDialog.Builder(this).setTitle("删除规则")
                         .setMessage("确定删除「" + rule.name + "」？")
                         .setPositiveButton("删除", (d, w) -> {
@@ -652,6 +684,94 @@ public class MainActivity extends Activity {
                 .create();
         dialog.show();
         decorate(dialog);
+    }
+
+    /** 规则包管理：列已装包、检查更新、整包停用、自动更新开关。 */
+    private void showRulePacks() {
+        java.util.List<org.json.JSONObject> packs = RulePacks.cachedPacks(this);
+        LinearLayout box = Ui.column(this);
+        box.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+        long last = RulePacks.lastCheck(this);
+        box.addView(Ui.text(this, last > 0
+                ? "上次检查：" + android.text.format.DateFormat.format("MM-dd HH:mm", last * 1000)
+                : "还没检查过更新", 12, Ui.TEXT_SUB, false));
+        box.addView(Ui.text(this, "规则来自仓库的 rules 目录，装了就是普通规则；停用只关掉这个包带来的那些。",
+                12, Ui.TEXT_SUB, false));
+        if (packs.isEmpty()) {
+            box.addView(Ui.text(this, "还没有下载过规则包，点「检查更新」拉一次。", 13, Ui.TEXT_SUB, false));
+        }
+        org.json.JSONObject meta = RulePacks.meta(this);
+        for (org.json.JSONObject p : packs) {
+            final String pid = p.optString("id");
+            int total = RulePacks.count(db, pid);
+            int on = RulePacks.enabledCount(db, pid);
+            String state = total == 0 ? "未安装"
+                    : (on == total ? "已启用" : (on == 0 ? "已停用" : "部分启用 " + on + "/" + total));
+            LinearLayout item = Ui.column(this);
+            item.setBackground(Ui.bordered(Ui.CARD, 8, Ui.BORDER, this));
+            item.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
+            String ver = meta.optJSONObject(pid) != null
+                    ? meta.optJSONObject(pid).optString("version", p.optString("version"))
+                    : p.optString("version");
+            item.addView(Ui.text(this, p.optString("name", pid) + "  " + ver, 14, Ui.TEXT, true));
+            item.addView(Ui.text(this, p.optString("desc", "") + "\n已装 " + total + " 条 · " + state,
+                    11.5f, Ui.TEXT_SUB, false));
+            item.setOnClickListener(v -> {
+                if (RulePacks.count(db, pid) == 0) {
+                    Ui.toast(this, "这个包还没下载，先检查更新");
+                    return;
+                }
+                int next = RulePacks.toggle(db, pid);
+                Ui.toast(this, next == 1 ? "已启用这个包" : "已停用这个包");
+                showRulePacks();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = Ui.dp(this, 8);
+            box.addView(item, lp);
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("规则包")
+                .setView(scroll)
+                .setPositiveButton("检查更新", (d, w) -> checkRulePacks())
+                .setNeutralButton(RulePacks.autoEnabled(this) ? "自动更新：开" : "自动更新：关", (d, w) -> {
+                    RulePacks.setAuto(this, !RulePacks.autoEnabled(this));
+                    Ui.toast(this, RulePacks.autoEnabled(this) ? "已开启，每 3 天查一次" : "已关闭自动更新");
+                    showRulePacks();
+                })
+                .setNegativeButton("关闭", null)
+                .create();
+        dialog.show();
+        decorate(dialog);
+    }
+
+    private void checkRulePacks() {
+        Ui.toast(this, "正在从仓库拉规则包…");
+        App.io(() -> {
+            RulePacks.Result r = RulePacks.sync(this, db);
+            App.ui(() -> {
+                if (!r.ok) {
+                    Ui.toast(this, "没拉到：" + (r.error.isEmpty() ? "网络不可用" : r.error));
+                } else {
+                    Ui.toast(this, "已更新 " + r.packs + " 个包 / " + r.rules + " 条规则"
+                            + (r.detail.isEmpty() ? "" : "（" + r.detail + "）"));
+                }
+                showRulePacks();
+            });
+        });
+    }
+
+    /** 启动时按间隔静默更新一次（默认每 3 天），失败不打扰。 */
+    private void autoUpdateRulePacks() {
+        if (!RulePacks.due(this)) return;
+        App.io(() -> {
+            RulePacks.Result r = RulePacks.sync(this, db);
+            if (r.ok && r.rules > 0) {
+                App.ui(() -> Ui.toast(this, "规则包已更新：" + r.rules + " 条规则"));
+            }
+        });
     }
 
     private void showRuleEditor() {

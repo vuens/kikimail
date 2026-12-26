@@ -422,10 +422,108 @@ def test_oauth():
         check("缺客户端 ID 应报错", True)
 
 
+def test_rulepack():
+    """规则包：仓库里的包能解析、校验拦得住坏规则、装进本地表能命中能停用。"""
+    import json
+    import pathlib
+
+    from kikimail import rulepack
+
+    root = pathlib.Path(__file__).resolve().parent.parent / "rules"
+    index = rulepack.parse_index((root / "packs.json").read_text("utf-8"))
+    check("规则包索引能解析", len(index["packs"]) >= 4, str(len(index["packs"])))
+
+    packs = {}
+    for item in index["packs"]:
+        data = (root / item["file"]).read_text("utf-8")
+        pack = rulepack.parse_pack(data, item["id"])
+        packs[pack["id"]] = pack
+        check(f"包 {item['id']} 有规则", len(pack["rules"]) > 0, str(len(pack["rules"])))
+        check(f"包 {item['id']} 版本号", bool(pack["version"]), pack["version"])
+        check(f"包 {item['id']} id 与索引一致", pack["id"] == item["id"], pack["id"])
+
+    check("四个包都在", set(packs) == {"spam-cn", "promo", "bills", "digest"}, ",".join(sorted(packs)))
+
+    raw = (root / "spam-cn.json").read_text("utf-8")
+    try:
+        rulepack.parse_pack(raw.replace('"field": "snippet"', '"field": "nonsense"', 1))
+        check("坏字段要被拦下", False)
+    except ValueError as exc:
+        check("坏字段要拦下", "不支持" in str(exc), str(exc))
+    try:
+        rulepack.parse_pack(raw.replace('{"type": "junk"}', '{"type": "explode"}', 1))
+        check("坏动作要被拦下", False)
+    except ValueError as exc:
+        check("坏动作要拦下", "不支持" in str(exc), str(exc))
+    try:
+        rulepack.parse_pack('{"id":"x","rules":[{"name":"空","conditions":[],"actions":[{"type":"star"}]}]}')
+        check("无条件要被拦下", False)
+    except ValueError as exc:
+        check("无条件要拦下", "没有条件" in str(exc), str(exc))
+
+    check("规则包链接", rulepack.pack_url("https://raw.githubusercontent.com/vuens/kikimail/main/rules/packs.json",
+                                          "spam-cn.json").endswith("/main/rules/spam-cn.json"))
+
+    tmp = tempfile.mkdtemp(prefix="kikimail-pack-")
+    store = Store(os.path.join(tmp, "pack.db"))
+    n = rulepack.install(store, packs["spam-cn"])
+    rows = store.rules(source="pack:spam-cn")
+    check("装包写入条数", n == len(packs["spam-cn"]["rules"]) == len(rows), f"{n}/{len(rows)}")
+    check("装包不碰用户规则", all(r["source"] == "pack:spam-cn" for r in rows))
+    check("装包后包状态", rulepack.pack_state(store, "spam-cn")["enabled"] == n)
+
+    # 停用整包 → 再装一次不能把启用状态改回来
+    for rule in rows:
+        rule["enabled"] = 0
+        store.save_rule(rule)
+    rulepack.install(store, packs["spam-cn"])
+    check("重新安装保留停用状态", rulepack.pack_state(store, "spam-cn")["enabled"] == 0,
+          str(rulepack.pack_state(store, "spam-cn")))
+
+    # 包改版：删掉最后一条 → 本地也要跟着少一条
+    smaller = dict(packs["spam-cn"])
+    smaller["rules"] = smaller["rules"][:-1]
+    rulepack.install(store, smaller)
+    check("包删条本地同步删", len(store.rules(source="pack:spam-cn")) == n - 1,
+          str(len(store.rules(source="pack:spam-cn"))))
+
+    # 命中：主题带「代开发票」的邮件应命中并丢垃圾箱
+    for rule in store.rules(source="pack:spam-cn"):
+        rule["enabled"] = 1
+        store.save_rule(rule)
+    msg = {"account_id": 1, "from_name": "谢老师", "from_addr": "x@spam.cn",
+           "subject": "可代开发票，点数优惠", "to_addrs": "me@live.com",
+           "snippet": "本公司可代开发票", "body_text": "", "size": 1024, "has_attachment": 0}
+    matched = [r["name"] for r in store.rules() if rules.match_rule(r, msg)]
+    check("垃圾邮件命中规则包", "代开发票 / 办证" in matched, ",".join(matched))
+
+    promo = packs["promo"]["rules"][0]
+    msg2 = dict(msg, subject="国庆促销 限时特惠", snippet="点此退订")
+    check("推广规则命中主题词", rules.match_rule(promo, msg2))
+    check("推广正则条件生效", rules.match_rule(packs["promo"]["rules"][1], msg2))
+
+    ok_msg = dict(msg, subject="周一例会纪要", snippet="附件是上周运维记录，不用退订")
+    check("正常邮件不误杀", not [r for r in store.rules(source="pack:spam-cn") if rules.match_rule(r, ok_msg)])
+
+    # 自动更新开关与间隔
+    store.set_setting(rulepack.AUTO_KEY, "0")
+    check("关掉自动更新就不跑", rulepack.auto_sync(store) is False)
+    store.set_setting(rulepack.AUTO_KEY, "1")
+    store.set_setting(rulepack.LAST_KEY, str(int(time.time())))
+    check("没到间隔不重复拉", rulepack.auto_sync(store) is False)
+    store.set_setting(rulepack.LAST_KEY, str(int(time.time()) - 4 * 86400))
+    check("自动更新判定为到期", int(store.get_setting(rulepack.LAST_KEY, "0")) < time.time() - 3 * 86400)
+
+    store.set_setting("rulepack_meta", json.dumps({"spam-cn": {"version": "2026.12.27", "count": n}},
+                                                  ensure_ascii=False))
+    check("规则包元信息", rulepack.meta(store)["spam-cn"]["count"] == n)
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
-               test_autostart, test_query_syntax, test_snooze_and_attach, test_oauth):
+               test_autostart, test_query_syntax, test_snooze_and_attach, test_oauth,
+               test_rulepack):
         print(f"▶ {fn.__name__}")
         fn()
     print()

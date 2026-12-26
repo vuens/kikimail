@@ -53,9 +53,76 @@ public class CoreTest {
         smtpTests();
         queryTests();
         oauthTests();
+        rulePackTests();
         System.out.println();
         System.out.println("通过 " + pass + " 项，失败 " + fail + " 项");
         if (fail > 0) System.exit(1);
+    }
+
+    // ------------------------------------------------------------ 规则包
+    private static void rulePackTests() {
+        System.out.println("▶ 规则包");
+        try {
+            java.nio.file.Path root = java.nio.file.Paths.get("..", "rules");
+            String indexText = new String(java.nio.file.Files.readAllBytes(root.resolve("packs.json")),
+                    StandardCharsets.UTF_8);
+            org.json.JSONObject index = RulePackCore.parseIndex(indexText);
+            List<org.json.JSONObject> packs = RulePackCore.packs(index);
+            ok("索引能解析", packs.size() >= 4);
+            java.util.Set<String> ids = new java.util.HashSet<>();
+            for (org.json.JSONObject item : packs) {
+                String pid = item.optString("id");
+                ids.add(pid);
+                String text = new String(java.nio.file.Files.readAllBytes(root.resolve(item.optString("file"))),
+                        StandardCharsets.UTF_8);
+                org.json.JSONObject pack = RulePackCore.parsePack(text, pid);
+                ok("包 " + pid + " 有规则", pack.getJSONArray("rules").length() > 0);
+                ok("包 " + pid + " id 一致", pid.equals(pack.optString("id")));
+                ok("包 " + pid + " 有版本", !pack.optString("version").isEmpty());
+            }
+            ok("四个包齐全", ids.contains("spam-cn") && ids.contains("promo")
+                    && ids.contains("bills") && ids.contains("digest"));
+
+            // 坏规则必须被拦下
+            String spam = new String(java.nio.file.Files.readAllBytes(root.resolve("spam-cn.json")),
+                    StandardCharsets.UTF_8);
+            String badField = spam.replace("\"field\":\"snippet\"", "\"field\":\"nonsense\"");
+            if (badField.equals(spam)) badField = spam.replace("\"field\": \"snippet\"", "\"field\": \"nonsense\"");
+            String e1 = "";
+            try {
+                RulePackCore.parsePack(badField, "spam-cn");
+            } catch (Exception e) {
+                e1 = String.valueOf(e.getMessage());
+            }
+            ok("坏字段被拦下", e1.contains("不支持"));
+
+            String e2 = "";
+            try {
+                RulePackCore.parsePack("{\"id\":\"x\",\"rules\":[{\"name\":\"空\","
+                        + "\"conditions\":[],\"actions\":[{\"type\":\"star\"}]}]}", "x");
+            } catch (Exception e) {
+                e2 = String.valueOf(e.getMessage());
+            }
+            ok("无条件被拦下", e2.contains("没有条件"));
+
+            ok("规则包链接拼接", RulePackCore.packUrl(
+                    "https://raw.githubusercontent.com/vuens/kikimail/main/rules/packs.json",
+                    "spam-cn.json").endsWith("/main/rules/spam-cn.json"));
+            ok("版本号比较", RulePackCore.compareVersion("2026.12.27", "2026.12.26") > 0
+                    && RulePackCore.compareVersion("2026.12.27", "2026.12.27") == 0);
+            ok("source 生成", "pack:spam-cn".equals(RulePackCore.sourceOf("spam-cn")));
+
+            // 条件判定：垃圾邮件要命中，正常邮件不能误杀
+            ok("代开发票判为垃圾", RulePackCore.textMatch("contains", "可代开发票 点数优惠", "代开发票"));
+            ok("正则匹配促销词", RulePackCore.textMatch("regex", "国庆促销 限时特惠", "促销|特价|折扣"));
+            ok("正则大小写不敏感", RulePackCore.textMatch("regex", "MEGA SALE", "sale"));
+            ok("正常邮件不命中", !RulePackCore.textMatch("contains", "周一例会纪要", "代开发票"));
+            ok("坏正则不抛异常", !RulePackCore.textMatch("regex", "abc", "[unclosed"));
+            ok("结尾匹配", RulePackCore.textMatch("endswith", "noreply@shop.cn", "@shop.cn"));
+            ok("等于匹配带空白", RulePackCore.textMatch("equals", " a@b.com ", "a@b.com"));
+        } catch (Exception e) {
+            ok("规则包用例跑完：" + e, false);
+        }
     }
 
     // ------------------------------------------------------------ 搜索语法

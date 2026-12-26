@@ -21,7 +21,7 @@ from ..version import APP_BUILD, APP_NAME, APP_NAME_CN, APP_VERSION
 from . import theme
 from .dialogs import (
     AboutDialog, AccountDialog, AttachmentsDialog, ComposeDialog, OAuthClientsDialog, PreferencesDialog,
-    RulesDialog, ShortcutsDialog,
+    RulePacksDialog, RulesDialog, ShortcutsDialog,
 )
 from .widgets import MailReader, MessageListView, app_icon, badge_icon, dot_icon
 
@@ -81,6 +81,8 @@ class MainWindow(QMainWindow):
 
         if not self.store.accounts():
             QTimer.singleShot(250, self.add_account)
+        # 规则包：到点就在后台静默更新一次（默认每 3 天）
+        QTimer.singleShot(4000, self.auto_rulepacks)
 
     # ------------------------------------------------------------ 构建
     def _build_ui(self):
@@ -358,6 +360,7 @@ class MainWindow(QMainWindow):
 
         m_rule = bar.addMenu("规则")
         m_rule.addAction(self._action("管理过滤规则…", self.manage_rules))
+        m_rule.addAction(self._action("规则包…", self.manage_rulepacks))
         m_rule.addAction(self._action("立即收取并应用", self.sync_all))
 
         m_tool = bar.addMenu("工具")
@@ -1212,6 +1215,29 @@ class MainWindow(QMainWindow):
         dlg.applied.connect(self.reload_messages)
         dlg.exec()
         self.reload_messages()
+
+    def manage_rulepacks(self):
+        dlg = RulePacksDialog(self.store, self)
+        dlg.changed.connect(self.reload_messages)
+        dlg.exec()
+        self.reload_messages()
+
+    def auto_rulepacks(self):
+        """启动后按间隔静默更新规则包；失败不打扰用户。"""
+        from .. import rulepack
+
+        if not rulepack.auto_enabled(self.store):
+            return
+        if not self.store.accounts():
+            return
+        task = workers.submit(workers.rulepack_sync, self.store)
+        task.signals.done.connect(self._on_rulepacks_done)
+        task.signals.failed.connect(lambda _t: None)
+
+    def _on_rulepacks_done(self, result: dict):
+        if result.get("ok"):
+            total = sum(int(p.get("count") or 0) for p in result.get("packs") or [])
+            self.status_label.setText(f"规则包已更新（{total} 条）")
 
     def show_about(self):
         AboutDialog(self).exec()

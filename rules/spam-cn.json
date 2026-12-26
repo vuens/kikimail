@@ -1,0 +1,77 @@
+{
+  "id": "spam-cn",
+  "name": "垃圾与诈骗邮件",
+  "version": "2026.12.27",
+  "updated": "2026-12-27",
+  "note": "只放强特征词，宁可漏判也不误杀；命中一律进垃圾箱，不删除。",
+  "rules": [
+    {
+      "name": "代开发票 / 办证",
+      "match_all": 0,
+      "conditions": [
+        {"field": "subject", "op": "contains", "value": "代开发票"},
+        {"field": "subject", "op": "contains", "value": "发票代开"},
+        {"field": "snippet", "op": "contains", "value": "代开发票"},
+        {"field": "snippet", "op": "contains", "value": "开正规发票"},
+        {"field": "snippet", "op": "contains", "value": "发票抵扣"},
+        {"field": "snippet", "op": "contains", "value": "办证刻章"},
+        {"field": "snippet", "op": "contains", "value": "证件办理 免考"}
+      ],
+      "actions": [{"type": "junk"}]
+    },
+    {
+      "name": "贷款 / 刷单 / 网赚",
+      "match_all": 0,
+      "conditions": [
+        {"field": "snippet", "op": "contains", "value": "无抵押贷款"},
+        {"field": "snippet", "op": "contains", "value": "贷款秒批"},
+        {"field": "snippet", "op": "contains", "value": "刷单"},
+        {"field": "snippet", "op": "contains", "value": "兼职日结"},
+        {"field": "snippet", "op": "contains", "value": "日赚"},
+        {"field": "snippet", "op": "contains", "value": "网赚"},
+        {"field": "snippet", "op": "contains", "value": "躺赚"},
+        {"field": "snippet", "op": "contains", "value": "带你赚钱"}
+      ],
+      "actions": [{"type": "junk"}]
+    },
+    {
+      "name": "博彩 / 私彩",
+      "match_all": 0,
+      "conditions": [
+        {"field": "snippet", "op": "contains", "value": "六合彩"},
+        {"field": "snippet", "op": "contains", "value": "百家乐"},
+        {"field": "snippet", "op": "contains", "value": "真人视讯"},
+        {"field": "snippet", "op": "contains", "value": "棋牌充值"},
+        {"field": "snippet", "op": "contains", "value": "博彩"},
+        {"field": "snippet", "op": "contains", "value": "下注"},
+        {"field": "snippet", "op": "contains", "value": "私彩"}
+      ],
+      "actions": [{"type": "junk"}]
+    },
+    {
+      "name": "钓鱼 / 解冻 / 理赔",
+      "match_all": 0,
+      "conditions": [
+        {"field": "snippet", "op": "contains", "value": "账户已冻结"},
+        {"field": "snippet", "op": "contains", "value": "解冻账户"},
+        {"field": "snippet", "op": "contains", "value": "银行卡异常"},
+        {"field": "snippet", "op": "contains", "value": "快递理赔"},
+        {"field": "snippet", "op": "contains", "value": "包裹丢失赔付"},
+        {"field": "snippet", "op": "contains", "value": "点击链接领取奖励"},
+        {"field": "snippet", "op": "contains", "value": "恭喜中奖"}
+      ],
+      "actions": [{"type": "junk"}]
+    },
+    {
+      "name": "成人广告",
+      "match_all": 0,
+      "conditions": [
+        {"field": "snippet", "op": "contains", "value": "约炮"},
+        {"field": "snippet", "op": "contains", "value": "一夜情"},
+        {"field": "snippet", "op": "contains", "value": "成人视频"},
+        {"field": "snippet", "op": "contains", "value": "同城交友"}
+      ],
+      "actions": [{"type": "junk"}]
+    }
+  ]
+}
