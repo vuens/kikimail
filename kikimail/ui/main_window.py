@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from html import escape
 
 from PyQt6.QtCore import QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QActionGroup, QColor, QFont
@@ -14,8 +15,8 @@ from PyQt6.QtWidgets import (
 )
 
 from .. import autostart, workers
-from ..config import VIEWS, ROLE_ORDER
-from ..db import group_conversations
+from ..config import DEFAULT_GROUP_MODE, GROUP_MODE_KEYS, GROUP_MODE_LABELS, ROLE_ORDER, VIEWS
+from ..db import group_conversations, group_senders
 from ..mailparse import fmt_full_date, fmt_size
 from ..version import APP_BUILD, APP_NAME, APP_NAME_CN, APP_VERSION
 from . import theme
@@ -43,7 +44,8 @@ class MainWindow(QMainWindow):
         self.current_message_id: int | None = None
         self._rendered_id: int | None = None
         self.current_row: dict | None = None
-        self.conversation_mode = self.store.get_setting("conversation_mode", "1") == "1"
+        self.group_mode = self._load_group_mode()
+        self.acts_group: dict = {}
         self.tasks: set = set()
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
@@ -80,7 +82,9 @@ class MainWindow(QMainWindow):
         self._snooze_timer.start()
 
         if not self.store.accounts():
-            QTimer.singleShot(250, self.add_account)
+            # 没账户只在状态栏提示，不自动弹「添加账户」——以前自动收信的定时器
+            # 每隔几分钟就调一次 sync_all，会把这个对话框反复弹出来
+            QTimer.singleShot(300, self._no_account_hint)
         # 规则包：到点就在后台静默更新一次（默认每 3 天）
         QTimer.singleShot(4000, self.auto_rulepacks)
         # 应用内提示卡片（自绘，跟随配色）
@@ -189,11 +193,12 @@ class MainWindow(QMainWindow):
 
         self.btn_refresh = QPushButton("⟳ 收取")
         self.btn_refresh.clicked.connect(self.sync_all)
-        self.btn_toggle_conv = QPushButton("会话聚合")
-        self.btn_toggle_conv.setCheckable(True)
-        self.btn_toggle_conv.setChecked(self.conversation_mode)
+        self.btn_toggle_conv = QPushButton("聚合：" + GROUP_MODE_LABELS[self.group_mode].replace("不聚合", "关"))
+        self.btn_toggle_conv.setCheckable(False)
         self.btn_toggle_conv.setObjectName("ghost")
-        self.btn_toggle_conv.toggled.connect(self._on_toggle_conv)
+        self.btn_toggle_conv.setToolTip("列表聚合方式（点一下切换）：" + " → ".join(
+            GROUP_MODE_LABELS[k] for k in GROUP_MODE_KEYS))
+        self.btn_toggle_conv.clicked.connect(self.cycle_group_mode)
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索：from:张工  subject:环网  has:attachment  is:unread（回车立即搜）")
         self.search.setClearButtonEnabled(True)
@@ -377,11 +382,17 @@ class MainWindow(QMainWindow):
         m_tool.addAction(self._action("立即收取", self.sync_all, "F5"))
 
         m_view = bar.addMenu("视图")
-        act_conv = self._action("按会话聚合", self._toggle_conv_from_menu)
-        act_conv.setCheckable(True)
-        act_conv.setChecked(self.conversation_mode)
-        self.act_conv = act_conv
-        m_view.addAction(act_conv)
+        m_group = m_view.addMenu("聚合方式")
+        group_kinds = QActionGroup(self)
+        group_kinds.setExclusive(True)
+        for key in GROUP_MODE_KEYS:
+            act = self._action(GROUP_MODE_LABELS[key], lambda *_, k=key: self.set_group_mode(k))
+            act.setCheckable(True)
+            act.setChecked(self.group_mode == key)
+            group_kinds.addAction(act)
+            m_group.addAction(act)
+            self.acts_group[key] = act
+        self.act_conv = self.acts_group.get("thread")
         m_view.addMenu(self._build_theme_menu(m_view))
         m_view.addSeparator()
         m_view.addAction(self._action("刷新列表", self.reload_messages, "F9"))
@@ -502,6 +513,46 @@ class MainWindow(QMainWindow):
         if not ok and self.tray is not None:
             self.notify(APP_NAME, message, 4000)
 
+    # ------------------------------------------------------------ 聚合方式
+    def _load_group_mode(self) -> str:
+        mode = (self.store.get_setting("mail_group", "") or "").strip()
+        if mode in GROUP_MODE_KEYS:
+            return mode
+        # 老版本只有开/关「会话聚合」，迁移过来
+        return DEFAULT_GROUP_MODE if self.store.get_setting("conversation_mode", "1") == "1" else "none"
+
+    @property
+    def conversation_mode(self) -> bool:
+        return self.group_mode == "thread"
+
+    def _apply_group(self, rows: list[dict]) -> list[dict]:
+        if self.group_mode == "thread":
+            return group_conversations(rows)
+        if self.group_mode == "sender":
+            return group_senders(rows)
+        return rows
+
+    def set_group_mode(self, mode: str):
+        if mode not in GROUP_MODE_KEYS:
+            mode = DEFAULT_GROUP_MODE
+        self.group_mode = mode
+        self.store.set_setting("mail_group", mode)
+        self.store.set_setting("conversation_mode", "0" if mode == "none" else "1")
+        btn = getattr(self, "btn_toggle_conv", None)
+        if btn is not None:
+            btn.setText("聚合：" + GROUP_MODE_LABELS[mode].replace("不聚合", "关"))
+            btn.setToolTip("列表聚合方式（点一下切换）：" + " → ".join(
+                GROUP_MODE_LABELS[k] for k in GROUP_MODE_KEYS))
+        for key, act in self.acts_group.items():
+            act.setChecked(key == mode)
+        self.reload_messages()
+
+    def cycle_group_mode(self):
+        order = list(GROUP_MODE_KEYS)
+        index = order.index(self.group_mode) if self.group_mode in order else 0
+        self.set_group_mode(order[(index + 1) % len(order)])
+        self.set_status("列表聚合：" + GROUP_MODE_LABELS[self.group_mode])
+
     # ------------------------------------------------------------ 侧栏
     def reload_sidebar(self):
         self.tree.blockSignals(True)
@@ -520,18 +571,9 @@ class MainWindow(QMainWindow):
 
         for key, label, glyph in VIEWS:
             if key == "inbox_all":
-                unread = self.store.unread_total()
-                count = unread
-            elif key == "unread":
-                count = self.store.count_messages("unread")
-            elif key == "flagged":
-                count = self.store.count_messages("flagged")
-            elif key == "attach":
-                count = self.store.count_messages("attach")
-            elif key == "snoozed":
-                count = self.store.count_messages("snoozed")
+                count = self.store.unread_total()
             else:
-                count = self.store.count_messages("all")
+                count = self.store.count_messages(key)
             item = QTreeWidgetItem([f"{glyph}  {label}", str(count) if count else ""])
             item.setData(0, Qt.ItemDataRole.UserRole, ("view", key))
             self._style_count(item, count)
@@ -631,8 +673,8 @@ class MainWindow(QMainWindow):
             search=self.search.text().strip(),
             limit=800,
         )
-        if self.conversation_mode:
-            rows = group_conversations(rows)
+        if self.group_mode != "none":
+            rows = self._apply_group(rows)
         self.list.set_rows(rows, keep_id=self.current_message_id)
         self.list_title.setText(self._scope_title())
         self.list_sub.setText(f"{len(rows)} 条" if rows else "")
@@ -883,15 +925,6 @@ class MainWindow(QMainWindow):
     def show_shortcuts(self):
         ShortcutsDialog(self).exec()
 
-    def _on_toggle_conv(self, checked: bool):
-        self.conversation_mode = checked
-        self.store.set_setting("conversation_mode", "1" if checked else "0")
-        self.act_conv.setChecked(checked)
-        self.reload_messages()
-
-    def _toggle_conv_from_menu(self):
-        self.btn_toggle_conv.setChecked(not self.conversation_mode)
-
     # ------------------------------------------------------------ 选中
     def on_mail_selected(self, row: dict):
         if not row:
@@ -907,21 +940,65 @@ class MainWindow(QMainWindow):
         was_unread = not int(row.get("seen") or 0)
         if was_unread:
             self._mark_seen(row)
-        html = row.get("body_html") or ""
-        text = row.get("body_text") or ""
-        if html or text:
-            self.reader.allow_remote = False
-            self.reader.show_mail(row, html, text)
-            self.blocked = bool(_IMG_RE.search(html))
-            self.btn_images.setVisible(self.blocked)
-        else:
+        ids = row.get("ids") or [row["id"]]
+        if self.group_mode == "thread" and len(ids) > 1:
+            self._render_thread(ids)
             self.blocked = False
             self.btn_images.setVisible(False)
-            self.reader.show_mail(row, loading=True)
-            self._fetch_body(int(row["id"]))
+        else:
+            html = row.get("body_html") or ""
+            text = row.get("body_text") or ""
+            if html or text:
+                self.reader.allow_remote = False
+                self.reader.show_mail(row, html, text)
+                self.blocked = bool(_IMG_RE.search(html))
+                self.btn_images.setVisible(self.blocked)
+            else:
+                self.blocked = False
+                self.btn_images.setVisible(False)
+                self.reader.show_mail(row, loading=True)
+                self._fetch_body(int(row["id"]))
         if was_unread:
             self.reload_messages_quiet()
             self.reload_sidebar()
+
+    def _render_thread(self, ids: list) -> int:
+        """同一个会话的多封邮件按时间顺序排在一页里，老邮件在上。"""
+        rows = []
+        for mid in ids:
+            item = self.store.message(int(mid))
+            if item:
+                rows.append(dict(item))
+        rows.sort(key=lambda r: int(r.get("date_ts") or 0))
+        if not rows:
+            return 0
+        title = rows[-1].get("subject") or "（无主题）"
+        head = (
+            f"<div style='color:{self.p['text_sub']}; font-size:12px; margin:0 0 10px 0;'>"
+            f"本会话共 {len(rows)} 封，按时间从早到晚</div>"
+        )
+        blocks = [head]
+        for r in rows:
+            when = fmt_full_date(int(r.get("date_ts") or 0))
+            who = r.get("from_name") or r.get("from_addr") or "（未知发件人）"
+            blocks.append(
+                f"<div style='border-top:1px solid {self.p['border']}; margin:14px 0 6px; padding-top:8px;'>"
+                f"<span style='color:{self.p['text']}; font-weight:600;'>{escape(who)}</span>"
+                f"<span style='color:{self.p['text_sub']}; font-size:12px;'>　{escape(when)}</span></div>"
+            )
+            html = r.get("body_html") or ""
+            text = r.get("body_text") or ""
+            if html.strip():
+                blocks.append(html)
+            elif text.strip():
+                blocks.append(f"<pre style='white-space:pre-wrap;'>{escape(text)}</pre>")
+            else:
+                blocks.append(
+                    f"<div style='color:{self.p['text_sub']}'>（这封的正文还没下载，单独点开会拉取）</div>"
+                )
+        self.reader.allow_remote = False
+        self.reader.show_mail({"subject": title}, "".join(blocks))
+        return len(rows)
 
     def render_header(self, row: dict):
         subject = row.get("subject") or "（无主题）"
@@ -1014,8 +1091,8 @@ class MainWindow(QMainWindow):
             view=self.current_view, folder_id=self.current_folder_id,
             account_id=self.current_account_id, search=self.search.text().strip(), limit=800,
         )
-        if self.conversation_mode:
-            rows = group_conversations(rows)
+        if self.group_mode != "none":
+            rows = self._apply_group(rows)
         self.list.set_rows(rows, keep_id=self.current_message_id)
         self.list_sub.setText(f"{len(rows)} 条" if rows else "")
         self._update_counts()
@@ -1125,7 +1202,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ 写信 / 回复
     def compose(self):
         if not self.store.accounts():
-            self.add_account()
+            self._no_account_hint()
             return
         dlg = ComposeDialog(self.store, self.current_account_id, parent=self)
         dlg.sent.connect(self._after_send)
@@ -1188,6 +1265,14 @@ class MainWindow(QMainWindow):
         self.reload_messages()
 
     # ------------------------------------------------------------ 账户 / 规则
+    def _no_account_hint(self):
+        """没有账户时只提示，不弹窗（弹窗只在用户主动点「添加账户」时出现）。"""
+        if self.store.accounts():
+            return
+        self.set_status("还没有邮箱账户：点左侧「＋ 添加账户」或菜单「文件 → 添加账户…」")
+        if getattr(self, "list_sub", None) is not None:
+            self.list_sub.setText("尚未添加账户")
+
     def add_account(self):
         dlg = AccountDialog(self.store, None, self)
         if dlg.exec():
@@ -1266,7 +1351,7 @@ class MainWindow(QMainWindow):
     def sync_all(self):
         accounts = self.store.accounts()
         if not accounts:
-            self.add_account()
+            self._no_account_hint()
             return
         self.btn_refresh.setEnabled(False)
         self.set_status(f"正在收取 {len(accounts)} 个账户…")

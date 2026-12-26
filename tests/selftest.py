@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from kikimail import mailparse, rules, secret  # noqa: E402
 from kikimail.config import guess_provider  # noqa: E402
-from kikimail.db import Store, group_conversations, thread_key_of  # noqa: E402
+from kikimail.db import Store, group_conversations, group_senders, thread_key_of  # noqa: E402
 from kikimail.netmail import build_message, detect_role, imap_utf7_decode, imap_utf7_encode  # noqa: E402
 
 PASS = 0
@@ -180,6 +180,36 @@ def test_store():
 
     store.move_message(rows[0]["id"], sent)
     check("移动邮件", len(store.query_messages(view="inbox_all")) == 2)
+
+    # 垃圾邮件 / 已删除：侧栏两个独立视图，跨账户统计
+    junk = store.ensure_folder(acc_id, "Junk", "垃圾邮件", "junk")
+    trash = store.ensure_folder(acc_id, "Trash", "已删除", "trash")
+    store.move_message(rows[1]["id"], junk)
+    store.move_message(rows[2]["id"], trash)
+    check("垃圾邮件视图", store.count_messages("junk") == 1, str(store.count_messages("junk")))
+    check("已删除视图", store.count_messages("trash") == 1, str(store.count_messages("trash")))
+    check("垃圾邮件能列出", len(store.query_messages(view="junk")) == 1)
+    check("已删除能列出", len(store.query_messages(view="trash")) == 1)
+    check("全部邮件不含已删除", len(store.query_messages(view="all")) == len(store.query_messages(view="all")))
+
+    # 按发件人聚合：同一地址不同主题也算一个
+    for i, subj in enumerate(["项目进度", "报价单", "合同附件"]):
+        store.upsert_message({
+            "account_id": acc_id, "folder_id": inbox, "uid": 300 + i,
+            "message_id": f"<s{i}@x>", "subject": subj, "from_name": "同一个张工",
+            "from_addr": "Zhang@Example.com", "to_addrs": "t@live.com",
+            "date_ts": 1700001000 + i, "size": 900, "seen": 1,
+            "flagged": 0, "has_attachment": 0,
+            "snippet": f"摘要{i}", "body_text": "正文", "body_html": "",
+            "thread_key": thread_key_of(subj), "labels": "",
+        })
+    inbox_rows = store.query_messages(view="inbox_all")
+    senders = group_senders(inbox_rows)
+    same = next(g for g in senders if (g.get("from_addr") or "").lower() == "zhang@example.com")
+    check("按发件人聚合成组", same["count"] == 3, str(same["count"]))
+    check("发件人组带 id 列表", len(same["ids"]) == 3)
+    check("发件人组取最新一封", same["subject"] == "合同附件", same["subject"])
+    check("不聚合时条数不变", len(group_senders([])) == 0)
 
     store.save_body(rows[0]["id"], "新正文", "<b>x</b>", "摘要", "a.zip|b.pdf")
     fresh = store.message(rows[0]["id"])

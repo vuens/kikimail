@@ -384,6 +384,8 @@ class Store:
         "attach": "f.role='inbox' AND m.has_attachment=1 AND COALESCE(m.snooze_until,0)<=" + _NOW,
         "snoozed": "COALESCE(m.snooze_until,0)>" + _NOW + " AND f.role<>'trash'",
         "all": "f.role<>'trash'",
+        "junk": "f.role='junk'",
+        "trash": "f.role='trash'",
     }
 
     def query_messages(self, view: str | None = None, folder_id: int | None = None,
@@ -517,6 +519,31 @@ class Store:
             (key, value),
         )
         c.commit()
+
+
+def group_senders(rows: list[dict]) -> list[dict]:
+    """按发件人聚合（同一人不同主题也算一起），保留最新一封作代表。"""
+    seen: dict[str, dict] = {}
+    order: list[str] = []
+    for r in rows:
+        addr = (r.get("from_addr") or "").strip().lower()
+        key = addr or (r.get("from_name") or "").strip() or f"id:{r['id']}"
+        if key in seen:
+            group = seen[key]
+            group["count"] += 1
+            if not r.get("seen"):
+                group["unseen"] += 1
+            group["ids"].append(r["id"])
+            if not group.get("seen"):
+                group["snippet"] = r.get("snippet") or group.get("snippet") or ""
+        else:
+            item = dict(r)
+            item["count"] = 1
+            item["unseen"] = 0 if r.get("seen") else 1
+            item["ids"] = [r["id"]]
+            seen[key] = item
+            order.append(key)
+    return [seen[k] for k in order]
 
 
 def group_conversations(rows: list[dict]) -> list[dict]:

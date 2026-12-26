@@ -27,6 +27,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 
 /** 主界面：聚合收件箱 + 账户/规则管理。 */
@@ -43,8 +44,11 @@ public class MainActivity extends Activity {
     private Long accountFilter = null;
     private boolean syncing = false;
 
-    private static final String[] VIEW_KEYS = {"inbox", "unread", "flagged", "attach"};
-    private static final String[] VIEW_LABELS = {"收件箱", "未读", "星标", "附件"};
+    private static final String[] VIEW_KEYS = {"inbox", "unread", "flagged", "attach", "junk", "trash"};
+    private static final String[] VIEW_LABELS = {"收件箱", "未读", "星标", "附件", "垃圾邮件", "已删除"};
+    private static final String PREFS_UI = "kikimail_ui";
+    /** 列表聚合方式：thread 同主题会话 / sender 同一发件人 / none 不聚合。 */
+    private String groupMode = "thread";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -52,13 +56,15 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         Ui.statusBar(this);
         db = App.I.db;
+        groupMode = getSharedPreferences(PREFS_UI, MODE_PRIVATE).getString("mail_group", "thread");
         buildUi();
         reload();
         autoUpdateRulePacks();
-        if (db.accounts().isEmpty()) {
-            showAccountDialog(null);
-        } else {
+        // 没账户时不再自动弹「添加账户」：切主题、回前台会 recreate，一弹就是好多次
+        if (!db.accounts().isEmpty()) {
             syncAll(false);
+        } else if (status != null) {
+            status.setText("还没有邮箱账户，点右上角「账户」添加");
         }
     }
 
@@ -190,6 +196,9 @@ public class MainActivity extends Activity {
             refreshChips();
             reload();
         }));
+        chipRow.addView(chip("聚合：" + groupLabel(), "thread".equals(groupMode) || "sender".equals(groupMode), v -> {
+            cycleGroupMode();
+        }));
         for (Db.Account a : db.accounts()) {
             final long id = a.id;
             chipRow.addView(chip(a.email, accountFilter != null && accountFilter == id, v -> {
@@ -213,10 +222,51 @@ public class MainActivity extends Activity {
     }
 
     // ------------------------------------------------------------ 数据
+    private String groupLabel() {
+        if ("sender".equals(groupMode)) return "发件人";
+        if ("none".equals(groupMode)) return "关";
+        return "会话";
+    }
+
+    private void cycleGroupMode() {
+        groupMode = "thread".equals(groupMode) ? "sender" : ("sender".equals(groupMode) ? "none" : "thread");
+        getSharedPreferences(PREFS_UI, MODE_PRIVATE).edit().putString("mail_group", groupMode).apply();
+        refreshChips();
+        reload();
+        if (status != null) {
+            status.setText("列表聚合：" + ("thread".equals(groupMode) ? "按会话"
+                    : "sender".equals(groupMode) ? "按发件人" : "不聚合"));
+        }
+    }
+
+    /** 按会话键或发件人合并，保留最新一封做代表，计数写在 groupCount。 */
+    private List<Db.Mail> group(List<Db.Mail> src) {
+        if ("none".equals(groupMode)) return src;
+        LinkedHashMap<String, Db.Mail> map = new LinkedHashMap<>();
+        for (Db.Mail m : src) {
+            String key;
+            if ("sender".equals(groupMode)) {
+                key = m.fromAddr == null || m.fromAddr.isEmpty() ? m.fromName : m.fromAddr.toLowerCase();
+            } else {
+                key = m.threadKey == null || m.threadKey.isEmpty() ? m.messageId : m.threadKey;
+            }
+            if (key == null || key.isEmpty()) key = "id:" + m.id;
+            Db.Mail head = map.get(key);
+            if (head == null) {
+                m.groupCount = 1;
+                map.put(key, m);
+            } else {
+                head.groupCount++;
+            }
+        }
+        return new ArrayList<>(map.values());
+    }
+
     private void reload() {
         rows.clear();
-        rows.addAll(db.query(view == null ? "all" : view, accountFilter,
-                search == null ? "" : search.getText().toString(), 300));
+        List<Db.Mail> raw = db.query(view == null ? "all" : view, accountFilter,
+                search == null ? "" : search.getText().toString(), 300);
+        rows.addAll(group(raw));
         adapter.notifyDataSetChanged();
         if (status != null) {
             status.setText(rows.size() + " 封邮件 · 未读 " + db.unreadTotal()
@@ -227,7 +277,7 @@ public class MainActivity extends Activity {
 
     private void refreshChipsIfAccountsChanged() {
         int chips = chipRow.getChildCount();
-        int expected = 1 + VIEW_KEYS.length + 1 + db.accounts().size();
+        int expected = 1 + VIEW_KEYS.length + 2 + db.accounts().size();
         if (chips != expected) refreshChips();
     }
 
@@ -917,6 +967,7 @@ public class MainActivity extends Activity {
             box.addView(line1);
 
             String subject = m.subject;
+            if (m.groupCount > 1) subject = "(" + m.groupCount + " 封) " + subject;
             if (m.hasAttachment == 1) subject = subject + "   [附]";
             if (!m.labels.isEmpty()) subject = subject + "   #" + m.labels.split(",")[0];
             box.addView(Ui.text(c, subject, 13.5f, unseen ? Ui.TEXT : Ui.TEXT_MID, unseen));

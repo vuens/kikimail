@@ -245,7 +245,19 @@ VIEWS = [
     ("attach", "附件邮件", "📎"),
     ("snoozed", "稍后处理", "⏰"),
     ("all", "全部邮件", "▤"),
+    ("junk", "垃圾邮件", "🚫"),
+    ("trash", "已删除", "🗑"),
 ]
+
+# 列表聚合方式：不聚合 / 同主题会话 / 同一发件人
+GROUP_MODES = (
+    ("thread", "按会话"),
+    ("sender", "按发件人"),
+    ("none", "不聚合"),
+)
+GROUP_MODE_KEYS = tuple(key for key, _ in GROUP_MODES)
+GROUP_MODE_LABELS = dict(GROUP_MODES)
+DEFAULT_GROUP_MODE = "thread"
 
 ROLE_DISPLAY = {
     "inbox": "收件箱",

@@ -45,6 +45,8 @@ public class Db extends SQLiteOpenHelper {
         public String accountEmail = "", accountColor = "#2f6fed";
         public long dateTs;
         public int size, seen, flagged, hasAttachment;
+        /** 列表聚合时这一行代表了几封（1 = 没合并）。 */
+        public int groupCount = 1;
     }
 
     public static class Rule {
@@ -311,6 +313,10 @@ public class Db extends SQLiteOpenHelper {
             sql.append("m.flagged=1");
         } else if ("attach".equals(view)) {
             sql.append("f.role='inbox' AND m.has_attachment=1");
+        } else if ("junk".equals(view)) {
+            sql.append("f.role='junk'");
+        } else if ("trash".equals(view)) {
+            sql.append("f.role='trash'");
         } else {
             sql.append("f.role<>'trash'");
         }

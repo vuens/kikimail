@@ -19,6 +19,8 @@
 - **稍后处理**：一键把邮件推到 1 小时后 / 3 小时后 / 明天 9:00 / 下周一 9:00，期间不出现在收件箱，只在侧栏「⏰ 稍后处理」里；到点自动回收件箱并托盘提示。
 - **附件中心**：跨账户列出所有带附件的邮件（附件名 / 主题 / 发件人 / 时间），双击一行跳到那封邮件。
 - **托盘**：图标右下角红底数字徽标＝未读总数（>99 显示 99+）；左键还原窗口、再次双击收回托盘；右键可写邮件 / 收取全部 / 当前邮件标为已读 / 附件中心 / 换风格 / 暂停自动收信 / 开机自动启动 / 偏好设置 / 快捷键 / 退出。
+- **列表聚合**：三档「按会话（同主题往来）/ 按发件人（同一人不同主题也算一起）/ 不聚合」，工具栏右上角按钮点一下切换，菜单「视图 → 聚合方式」里直选；聚合行右侧带条数徽标，按会话聚合时点开是把整串按时间排在一页里读。
+- **垃圾邮件 / 已删除**：聚合视图里独立两栏（跨账户合并），账户下面也各有自己的「垃圾邮件 / 已删除」。
 - **应用内提示**：新邮件、稍后处理到点、收回托盘这些提示改成自己画的小卡片，配色跟着明亮 / 暗黑走——原来那套系统托盘气泡只认 Windows 主题，程序里选了暗黑它照样白底。
 - **正文安全**：HTML 邮件默认拦截远程图片（防追踪像素），点「显示图片」再加载。
 - **本地存储**：SQLite 单文件，密码用系统能力加密（Windows DPAPI / 安卓 AES + 设备标识派生密钥）。
@@ -111,7 +113,7 @@ IMAP/SMTP 侧用的是标准 `XOAUTH2`：IMAP `AUTHENTICATE XOAUTH2`、SMTP `AUT
 
 ## Windows 版
 
-**直接用**：解压 `KikiMail-1.4.2-win64.zip`，双击 `KikiMail.exe`。免安装，数据在 `%LOCALAPPDATA%\KikiMail`。
+**直接用**：解压 `KikiMail-1.4.3-win64.zip`，双击 `KikiMail.exe`。免安装，数据在 `%LOCALAPPDATA%\KikiMail`。
 
 **源码运行**：
 
@@ -200,6 +202,7 @@ java -cp "build\coretest;C:\path\to\json.jar" com.kikimail.app.CoreTest
 
 - Gmail / Outlook 的授权登录要先自己注册应用凭据（一次性），程序不自带任何第三方 client_id；不填就只能走应用专用密码。
 - 安卓端是「打开即收 + 手动下拉/点刷新」，没有后台常驻推送和通知栏提醒；Windows 端可按间隔自动收信。
+- 安卓端列表聚合只合并条目并在主题前标「(N 封)」，点开看的是最新一封；整串会话一起读在 Windows 端。
 - 规则包更新要联网；离线时继续用已装的规则，不会清空。规则包只做关键词级过滤，不是贝叶斯/ML 判别。
 - 不支持 Exchange / 企业 IMAP 的特殊扩展（如 Gmail 的 All Mail 归并）。
 - 附件可下载到本机（Windows），安卓端目前只显示附件名与正文，不带附件发送。
@@ -213,7 +216,7 @@ kikimail/            Windows 端 Python 包（config / db / netmail / oauth / ru
 main.py              Windows 入口，也是打包入口
 build.ps1            Windows 打包脚本
 rules/               过滤规则包（packs.json 索引 + 每个包一个 JSON），改完推送客户端自动更新
-tests/selftest.py    Windows 端自检（172 项，含 OAuth / 规则包解析与安装）
+tests/selftest.py    Windows 端自检（181 项，含 OAuth / 规则包解析与安装）
 tools/               截图与冒烟脚本（screenshot.py 主界面、shot_menu.py 菜单、smoke.py 行为冒烟）
 android/app/src/     安卓端 Java 源码（Imap / Smtp / Mime / OAuth / OAuthCore / Db / Query / Rules / RulePackCore / RulePacks / Sync / Ui / Crypto / 三个 Activity）
 android/build.ps1    安卓打包脚本（aapt2 + javac + d8 + apksigner）
