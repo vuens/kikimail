@@ -218,6 +218,15 @@ DEFAULT_COLORS = [
 ]
 
 
+def pick_account_color(used=()) -> str:
+    """按顺序挑一个还没被别的账户占用的颜色，账户多了就循环用。"""
+    taken = {str(c).lower() for c in used if c}
+    for color in DEFAULT_COLORS:
+        if color.lower() not in taken:
+            return color
+    return DEFAULT_COLORS[len(taken) % len(DEFAULT_COLORS)]
+
+
 def guess_provider(email: str) -> dict:
     domain = (email or "").split("@")[-1].strip().lower()
     preset = PROVIDERS.get(domain)

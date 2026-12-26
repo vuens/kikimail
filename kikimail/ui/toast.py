@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -66,6 +67,15 @@ class Toast(QWidget):
         col.addWidget(self.body_label)
         row.addLayout(col, 1)
 
+        self.btn_copy = QPushButton("复制", self.card)
+        self.btn_copy.setObjectName("toastCopy")
+        self.btn_copy.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_copy.setVisible(False)
+        self.btn_copy.clicked.connect(self._copy)
+        row.addWidget(self.btn_copy, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._action_text = ""
+        self._action_done = None
+
         shadow = QGraphicsDropShadowEffect(self)
         shadow.setBlurRadius(28)
         shadow.setOffset(0, 6)
@@ -107,14 +117,40 @@ class Toast(QWidget):
                 color: {p['text_mid']};
                 font-size: 12px;
             }}
+            QPushButton#toastCopy {{
+                color: #ffffff;
+                background: {p['accent']};
+                border: none;
+                border-radius: 7px;
+                padding: 5px 12px;
+                font-size: 12px;
+                font-weight: 700;
+            }}
+            QPushButton#toastCopy:hover {{
+                background: {p['accent_dark']};
+            }}
+            QPushButton#toastCopy:disabled {{
+                background: {p['panel']};
+                color: {p['text_sub']};
+            }}
             """
         )
 
     # ---------------------------------------------------------------- 显示
-    def show_message(self, title: str, body: str, ms: int = 3000):
+    def show_message(self, title: str, body: str, ms: int = 3000,
+                     copy_text: str = "", copy_label: str = "复制", on_copy=None):
         self.title_label.setText(str(title))
         self.body_label.setText(str(body))
         self.body_label.setVisible(bool(str(body).strip()))
+        self._action_text = copy_text or ""
+        self._action_done = on_copy
+        if self._action_text:
+            self.btn_copy.setEnabled(True)
+            self.btn_copy.setText(f"{copy_label} {self._action_text}" if copy_label == "复制"
+                                  else copy_label)
+            self.btn_copy.setVisible(True)
+        else:
+            self.btn_copy.setVisible(False)
         self._place()
         self._timer.stop()
         self._hiding = False
@@ -127,6 +163,20 @@ class Toast(QWidget):
         self._anim.start()
         if ms > 0:
             self._timer.start(max(800, int(ms)))
+
+    def _copy(self):
+        text = self._action_text
+        if not text:
+            return
+        QGuiApplication.clipboard().setText(text)
+        self.btn_copy.setText("已复制 ✓")
+        self.btn_copy.setEnabled(False)
+        if callable(self._action_done):
+            try:
+                self._action_done(text)
+            except Exception:
+                pass
+        self._timer.start(1600)
 
     def _place(self):
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
@@ -157,12 +207,13 @@ class Toast(QWidget):
         super().mousePressEvent(event)
 
 
-def notify(parent, palette: dict, title: str, body: str, ms: int = 3000) -> "Toast | None":
+def notify(parent, palette: dict, title: str, body: str, ms: int = 3000,
+           copy_text: str = "", on_copy=None) -> "Toast | None":
     """在 owner（主窗口）上挂一张提示卡片，返回卡片本身方便测试。"""
     toast = getattr(parent, "_toast", None)
     if toast is None:
         toast = Toast()
         setattr(parent, "_toast", toast)
     toast.apply_palette(palette)
-    toast.show_message(title, body, ms)
+    toast.show_message(title, body, ms, copy_text=copy_text, on_copy=on_copy)
     return toast

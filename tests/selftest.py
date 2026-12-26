@@ -587,11 +587,54 @@ def test_rulepack():
         rulepack.fetch_text = real_fetch
 
 
+def test_otp():
+    from kikimail.otp import extract_code
+
+    check("验证码-中文", extract_code("【Certd】您的验证码是 482913，5 分钟内有效") == "482913",
+          extract_code("【Certd】您的验证码是 482913，5 分钟内有效"))
+    check("验证码-英文", extract_code("Your verification code: 774211") == "774211")
+    check("验证码-分组空格", extract_code("验证码 913 220") == "913220")
+    check("验证码-纯主题兜底", extract_code("G-884213 是您的登录码") == "884213")
+    check("验证码-不吃年份", extract_code("订单 2026 年发货") == "")
+    check("验证码-不吃全同数字", extract_code("验证码 000000") == "")
+    check("验证码-没有就空", extract_code("本周项目周报见附件") == "")
+
+    # 1.4.5：imaplib 把字面量单独返回后拼回来没有换行，之前解析不到任何 header
+    from kikimail.netmail import ImapSession
+
+    meta = b'12 (UID 3329 FLAGS (\\Seen) RFC822.SIZE 3089 BODY[HEADER.FIELDS ("FROM")] {42}'
+    literal = b"From: a@b.com\r\nSubject: hello world test\r\n"
+    items = ImapSession._split_items(meta + literal)
+    check("字面量无换行也能切出来", len(items) == 1, str(len(items)))
+    check("字面量内容完整", items and items[0][1] == literal, "literal 不匹配")
+    meta2 = b"13 (UID 3 FLAGS () {5}\r\n"
+    items2 = ImapSession._split_items(meta2 + b"hello")
+    check("带换行的老格式依然可用", len(items2) == 1 and items2[0][1] == b"hello")
+
+    # 账户颜色：重新分配后互不相同
+    from kikimail.config import DEFAULT_COLORS, pick_account_color
+
+    check("首选未被占用的颜色", pick_account_color([DEFAULT_COLORS[0]]) == DEFAULT_COLORS[1])
+    check("占满后循环取色", pick_account_color(DEFAULT_COLORS) in DEFAULT_COLORS)
+    store = Store(os.path.join(tempfile.mkdtemp(prefix="kk-otp-"), "m.db"))
+    for addr in ("a@x.com", "b@x.com", "c@x.com"):
+        store.save_account({"email": addr, "display_name": addr, "provider": "x.com",
+                            "imap_host": "imap.x.com", "imap_port": 993, "smtp_host": "smtp.x.com",
+                            "smtp_port": 465, "smtp_ssl": 1, "starttls": 0, "username": addr,
+                            "secret": "", "color": DEFAULT_COLORS[0], "signature": "",
+                            "sync_days": 30, "created_at": "2026-12-27 00:00:00"})
+    changed = store.normalize_account_colors()
+    colors = [a["color"].lower() for a in store.accounts()]
+    check("重复颜色被重新分配", changed == 2, str(changed))
+    check("三个账户三种颜色", len(set(colors)) == 3, str(colors))
+    store.close()
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
                test_autostart, test_query_syntax, test_snooze_and_attach, test_oauth,
-               test_rulepack):
+               test_rulepack, test_otp):
         print(f"▶ {fn.__name__}")
         fn()
     print()

@@ -245,6 +245,27 @@ class Store:
     def account(self, acc_id: int):
         return self.conn().execute("SELECT * FROM accounts WHERE id=?", (acc_id,)).fetchone()
 
+    def normalize_account_colors(self) -> int:
+        """让每个账户的圆点色互不相同：重复的按调色板顺序重新分配，返回改动条数。"""
+        from .config import pick_account_color
+
+        rows = self.accounts()
+        seen: list[str] = []
+        changed = 0
+        c = self.conn()
+        for row in rows:
+            color = (row["color"] or "").strip().lower()
+            if color and color not in [s.lower() for s in seen]:
+                seen.append(color)
+                continue
+            fresh = pick_account_color(seen)
+            seen.append(fresh)
+            c.execute("UPDATE accounts SET color=? WHERE id=?", (fresh, row["id"]))
+            changed += 1
+        if changed:
+            c.commit()
+        return changed
+
     def delete_account(self, acc_id: int):
         c = self.conn()
         c.execute("DELETE FROM messages WHERE account_id=?", (acc_id,))

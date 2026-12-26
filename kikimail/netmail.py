@@ -20,7 +20,9 @@ from .version import APP_VERSION
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-_LITERAL = re.compile(rb"\{(\d+)\}\r?\n")
+# imaplib 已把字面量单独返回成 tuple 时，拼回来的是「...{415}」紧接正文，后面没有换行；
+# 有的服务器则给「{415}\r\n」再接正文，所以换行是可选的（1.4.5 修 Seznam 收不到信）。
+_LITERAL = re.compile(rb"\{(\d+)\}\r?\n?")
 _UID = re.compile(rb"\bUID (\d+)")
 _FLAGS = re.compile(rb"\bFLAGS \(([^)]*)\)")
 _SIZE = re.compile(rb"RFC822\.SIZE (\d+)")
@@ -320,7 +322,7 @@ class ImapSession:
                     "has_attachment": 1 if has_att else 0,
                 })
             if progress:
-                progress(min(i + chunk, len(uids)), len(uids))
+                progress(len(out), len(uids))
         return out
 
     def fetch_raw(self, uid: int) -> bytes:

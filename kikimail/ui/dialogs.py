@@ -7,7 +7,7 @@ import re
 import time
 
 from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon
+from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPalette
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
     QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .. import oauth, rulepack, secret, workers
-from ..config import DEFAULT_COLORS, PROVIDERS, guess_provider
+from ..config import DEFAULT_COLORS, PROVIDERS, guess_provider, pick_account_color
 from ..mailparse import fmt_full_date
 from ..netmail import ROLE_LABEL
 from ..rules import ACTIONS, FIELDS, OPS, describe_rule
@@ -203,6 +203,30 @@ class AccountDialog(QDialog):
         form.addRow("SMTP 服务器", self._wrap(smtp_row))
         form.addRow("发信加密", self._wrap(mode_row))
         form.addRow("签名", self.signature)
+
+        # 账户颜色：每个账户一个圆点色，默认自动挑没被占用的
+        used = [
+            (a["color"] or "")
+            for a in self.store.accounts()
+            if not self.account or a["id"] != self.account.get("id")
+        ]
+        self.color_value = (self.account or {}).get("color") or pick_account_color(used)
+        self.color_btns: dict[str, QPushButton] = {}
+        color_row = QHBoxLayout()
+        color_row.setSpacing(6)
+        color_row.setContentsMargins(0, 0, 0, 0)
+        for color in DEFAULT_COLORS:
+            btn = QPushButton()
+            btn.setCheckable(True)
+            btn.setFixedSize(20, 20)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(color)
+            btn.clicked.connect(lambda _=False, c=color: self._set_color(c))
+            color_row.addWidget(btn)
+            self.color_btns[color] = btn
+        color_row.addStretch(1)
+        form.addRow("账户颜色", self._wrap(color_row))
+        self._set_color(self.color_value)
         root.addLayout(form)
 
         self.status = QLabel("")
@@ -227,6 +251,15 @@ class AccountDialog(QDialog):
         self.email.editingFinished.connect(self._fill_provider)
         self.email.editingFinished.connect(self._refresh_oauth_label)
         self._refresh_oauth_label()
+
+    def _set_color(self, color: str):
+        self.color_value = color
+        edge = self.palette().color(QPalette.ColorRole.WindowText).name()
+        for c, btn in self.color_btns.items():
+            checked = c.lower() == str(color).lower()
+            btn.setChecked(checked)
+            border = f"2px solid {edge}" if checked else "2px solid transparent"
+            btn.setStyleSheet(f"QPushButton{{background:{c};border:{border};border-radius:10px}}")
 
     @staticmethod
     def _wrap(layout) -> QWidget:
@@ -357,7 +390,7 @@ class AccountDialog(QDialog):
             "smtp_ssl": 0 if self.smtp_mode.currentIndex() == 1 else 1,
             "starttls": 1 if self.smtp_mode.currentIndex() == 1 else 0,
             "username": email,
-            "color": (self.account or {}).get("color") or DEFAULT_COLORS[0],
+            "color": self.color_value or DEFAULT_COLORS[0],
             "signature": self.signature.toPlainText().strip(),
             "sync_days": self.sync_days.value(),
         }

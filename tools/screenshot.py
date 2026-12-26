@@ -140,6 +140,18 @@ def main():
     combo.save(str(OUT / "windows-toast.png"))
     print("saved", OUT / "windows-toast.png")
 
+    # 验证码卡片：带一键复制按钮
+    for pal, name in ((theme.DARK, "windows-toast-code.png"), (theme.LIGHT, "windows-toast-code-light.png")):
+        t = Toast()
+        t.apply_palette(pal)
+        t.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        t.show()
+        t.show_message("验证码 482913", "Certd：证书申请成功，请用验证码完成验证", 0, copy_text="482913")
+        pump(12)
+        t.grab().save(str(OUT / name))
+        print("saved", OUT / name)
+        t.close()
+
     accounts = store.accounts()
     compose = ComposeDialog(store, accounts[0]["id"], parent=win)
     compose.to_edit.setText("wang.gong@example.com")

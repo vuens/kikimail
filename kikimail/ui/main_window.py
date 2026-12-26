@@ -47,6 +47,7 @@ class MainWindow(QMainWindow):
         self.group_mode = self._load_group_mode()
         self.acts_group: dict = {}
         self._expanded_account: int | None = None
+        self._codes: list = []
         self.tasks: set = set()
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
@@ -1383,6 +1384,8 @@ class MainWindow(QMainWindow):
             return
         task = workers.submit(workers.sync_account, self.store, account_id)
         self._track(task)
+        self._new_total = 0
+        self._codes = []
         self.set_status(f"正在收取 {acc['email']} …")
         task.signals.progress.connect(self.set_status)
         task.signals.done.connect(self._on_sync_done)
@@ -1397,6 +1400,7 @@ class MainWindow(QMainWindow):
         self.set_status(f"正在收取 {len(accounts)} 个账户…")
         self._pending = len(accounts)
         self._new_total = 0
+        self._codes = []
         for acc in accounts:
             task = workers.submit(workers.sync_account, self.store, acc["id"])
             self._track(task)
@@ -1407,6 +1411,8 @@ class MainWindow(QMainWindow):
     def _on_sync_done(self, result: dict):
         new = int(result.get("new") or 0)
         self._new_total = getattr(self, "_new_total", 0) + new
+        for rec in result.get("codes") or []:
+            self._codes.append(rec)
         self._pending = max(0, getattr(self, "_pending", 1) - 1)
         self.store.refresh_counts()
         self.reload_sidebar()
@@ -1415,9 +1421,25 @@ class MainWindow(QMainWindow):
         if self._pending == 0:
             stamp = self.store.get_setting("last_sync", "")
             self.set_status(f"收取完成，新增 {self._new_total} 封（{stamp}）")
-            if new and self.tray is not None and self.store.get_setting("notify_tray", "1") == "1":
-                self.notify("新邮件", f"收到 {self._new_total} 封新邮件", 4000)
+            if self.tray is not None and self.store.get_setting("notify_tray", "1") == "1":
+                if self._codes:
+                    self._notify_code()
+                elif new:
+                    self.notify("新邮件", f"收到 {self._new_total} 封新邮件", 4000)
             self._new_total = 0
+
+    def _notify_code(self):
+        """验证码邮件：右下角卡片直接把码亮出来，带一键复制。"""
+        rec = self._codes[0]
+        self._codes = []
+        title = "验证码 " + rec["code"]
+        sender = rec.get("from_name") or rec.get("from_addr") or ""
+        body = rec.get("subject") or ""
+        if sender:
+            body = f"{sender}：{body}" if body else sender
+        if (self._new_total or 0) > 1:
+            body += f"（本次共 {self._new_total} 封新邮件）"
+        self.notify(title, body, 15000, copy_text=rec["code"])
 
     def _on_sync_fail(self, email: str, message: str):
         self._pending = max(0, getattr(self, "_pending", 1) - 1)
@@ -1435,7 +1457,7 @@ class MainWindow(QMainWindow):
             self.auto_timer.start(minutes * 60 * 1000)
 
     # ------------------------------------------------------------ 杂项
-    def notify(self, title: str, body: str, ms: int = 3000):
+    def notify(self, title: str, body: str, ms: int = 3000, copy_text: str = ""):
         """应用内提示卡片：跟随当前配色，暗黑模式下不会再冒白底。"""
         try:
             if self._toast is None:
@@ -1443,7 +1465,7 @@ class MainWindow(QMainWindow):
 
                 self._toast = Toast()
             self._toast.apply_palette(self.p)
-            self._toast.show_message(title, body, ms)
+            self._toast.show_message(title, body, ms, copy_text=copy_text)
         except Exception:  # 自绘卡片出问题还能退回系统气泡
             if self.tray is not None:
                 self.tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information, ms)

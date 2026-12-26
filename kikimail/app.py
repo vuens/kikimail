@@ -75,6 +75,7 @@ def main(argv=None) -> int:
         seed(store)
 
     mode = args.theme or store.get_setting("theme", theme.DEFAULT_MODE)
+    store.normalize_account_colors()
     window = MainWindow(store, mode=mode)
     if args.minimized and window.tray is not None:
         # 开机自启：不弹窗，托盘里常驻收信

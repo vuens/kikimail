@@ -10,8 +10,8 @@ import traceback
 
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 
-from . import secret
-from .mailparse import parse_header_block, parse_mail, snippet_of
+from . import otp, secret
+from .mailparse import html_to_text, parse_header_block, parse_mail, snippet_of
 from .netmail import ImapSession, MailError, SmtpSession, build_message, test_account
 from .rules import run_rules
 
@@ -65,7 +65,9 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
 
     say(f"正在连接 {acc['email']} …")
     sess = ImapSession(acc).open()
-    result = {"account_id": account_id, "new": 0, "moved": 0, "folders": 0, "email": acc["email"]}
+    result = {"account_id": account_id, "new": 0, "moved": 0, "folders": 0, "email": acc["email"],
+              "codes": []}
+    otp_budget = 3  # 一次同步最多为几封新邮件去抓正文找验证码
     try:
         folders = sess.list_folders()
         known: dict[str, dict] = {}
@@ -114,6 +116,26 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
                 mid, is_new = store.upsert_message(rec)
                 if is_new:
                     result["new"] += 1
+                    if info["role"] == "inbox":
+                        code = otp.extract_code(meta["subject"])
+                        if not code and otp_budget > 0 and int(h["size"] or 0) < 3 << 20:
+                            otp_budget -= 1
+                            try:
+                                parsed = parse_mail(sess.fetch_raw(int(h["uid"])))
+                                code = otp.extract_code(
+                                    parsed["body_text"] or html_to_text(parsed["body_html"] or "")
+                                )
+                            except Exception:  # 抓正文失败不影响收信
+                                code = ""
+                        if code:
+                            result["codes"].append({
+                                "id": mid,
+                                "code": code,
+                                "subject": rec["subject"],
+                                "from_addr": rec["from_addr"],
+                                "from_name": rec["from_name"],
+                                "account_email": acc["email"],
+                            })
                 if not (is_new and info["role"] == "inbox" and rules):
                     continue
                 msg = dict(rec)
