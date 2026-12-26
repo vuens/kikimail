@@ -211,19 +211,38 @@ if (-not $SkipRelease) {
     if ($geToken) {
         $geHeaders = @{ Authorization = "token $geToken" }
         Step "Gitee Release"
+        $geApi = "https://gitee.com/api/v5/repos/$geOwner/$geRepo/releases"
         try {
-            $grel = Invoke-RestMethod -Uri "https://gitee.com/api/v5/repos/$geOwner/$geRepo/releases/tags/$tag" -Headers $geHeaders -ErrorAction Stop
+            $grel = Invoke-RestMethod -Uri "$geApi/tags/$tag" -Headers $geHeaders -ErrorAction Stop
             Info "已存在（id=$($grel.id)），跳过创建"
         } catch {
-            $grel = Invoke-RestMethod -Method Post -Uri "https://gitee.com/api/v5/repos/$geOwner/$geRepo/releases" -Headers $geHeaders -Body @{ tag_name = $tag; name = "KikiMail $appVersion"; body = $note; prerelease = "false"; target_commitish = "main" } -ContentType "application/x-www-form-urlencoded; charset=utf-8"
+            # Gitee 建 Release 必须发 JSON（表单会 400 且返回里没有 id）
+            $payload = @{ tag_name = $tag; name = "KikiMail $appVersion"; body = $note; prerelease = $false; target_commitish = "main" } | ConvertTo-Json -Compress
+            $grel = Invoke-RestMethod -Method Post -Uri $geApi -Headers $geHeaders -Body ([Text.Encoding]::UTF8.GetBytes($payload)) -ContentType "application/json; charset=utf-8"
             Info "已创建 id=$($grel.id)"
+        }
+        if (-not $grel.id) {
+            # 兜底：拿不到 id 就再按 tag 查一次，别带着空 id 去传附件
+            Start-Sleep -Seconds 2
+            $grel = Invoke-RestMethod -Uri "$geApi/tags/$tag" -Headers $geHeaders -ErrorAction Stop
+            Info "重新取到 id=$($grel.id)"
         }
         foreach ($f in $assets) {
             if ($grel.assets | Where-Object { $_.name -eq $f.Name }) { Info "附件已存在：$($f.Name)"; continue }
-            try {
-                $up = Invoke-RestMethod -Method Post -Uri "https://gitee.com/api/v5/repos/$geOwner/$geRepo/releases/$($grel.id)/attach_files" -Headers $geHeaders -Form @{ file = $f } -ErrorAction Stop
-                Info "上传 $($up.name)"
-            } catch { Write-Host "    ! Gitee 附件失败 $($f.Name)：$($_.Exception.Message)" -ForegroundColor Yellow }
+            $uploaded = $false
+            foreach ($attempt in 1..3) {
+                try {
+                    $up = Invoke-RestMethod -Method Post -Uri "$geApi/$($grel.id)/attach_files" -Headers $geHeaders -Form @{ file = $f } -ErrorAction Stop
+                    Info "上传 $($up.name)"
+                    $uploaded = $true
+                    break
+                } catch {
+                    # Gitee 附件接口偶发 500，等两秒重试
+                    if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+                    else { Write-Host "    ! Gitee 附件失败 $($f.Name)：$($_.Exception.Message)" -ForegroundColor Yellow }
+                }
+            }
+            if (-not $uploaded) { Write-Host "    ! $($f.Name) 没传成功，请手动补传" -ForegroundColor Yellow }
         }
     }
 }
