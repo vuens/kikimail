@@ -87,11 +87,28 @@ KikiMail.exe --remove-autostart    # 取消
 实现方式：优先建「登录时运行」的计划任务 `KikiMail-Autostart`（延迟 10 秒）；没有管理员权限时自动退到当前用户的启动项 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `KikiMail` 值，两种都不需要管理员。
 图形程序无法注册成 Windows 系统服务（session 0 没有桌面，窗口起不来），所以走登录自启 + 托盘常驻，效果上等价于后台常驻收信。
 
-**自己打包**：
+**自己打包 / 发布**：
 
 ```powershell
 pwsh -File build.ps1         # 自检 → PyInstaller 单文件 exe → release\KikiMail-<版本>-win64.zip
 ```
+
+### 一键双端发布
+
+`publish-both.ps1` 把一次迭代的活儿串成一条命令：改版本号 → 两端自检 → 打包 Windows + 安卓 → 部署到指定的安装目录 → 提交 → 推 GitHub 与 Gitee（同一 commit，推完用 `ls-remote` 核对两边 HEAD 相等才继续）→ 两边各建 tag 与 Release、上传 zip 与 apk。
+
+```powershell
+# 日常迭代
+pwsh -File publish-both.ps1 -Version 1.2.1 -Message "修托盘徽标在 150% 缩放下偏移" -DeployDir "D:\Apps\KikiMail"
+
+# 只发代码，不打包不建 Release
+pwsh -File publish-both.ps1 -Message "文档补充" -SkipBuild -SkipRelease
+
+# 只演练
+pwsh -File publish-both.ps1 -DryRun
+```
+
+凭据只从环境变量读（`GITHUB_TOKEN`、`GITEE_USER`/`GITEE_TOKEN`），Gitee 的 git 令牌交给 Windows 凭据管理器，命令行里不出现令牌；`-DeployDir` 不填就不部署，所以脚本本身不含任何本机路径。
 
 ## 安卓版
 
@@ -158,6 +175,8 @@ docs/screenshots/    界面截图
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。
+
+
 
 
 
