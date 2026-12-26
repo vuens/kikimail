@@ -9,6 +9,7 @@
 ## 功能
 
 - **多账户聚合**：一次添加多个邮箱，侧栏「全部收件箱 / 未读 / 星标 / 有附件 / 稍后处理」跨账户聚合，也可只看某个账户。
+- **授权登录（Gmail / Outlook）**：和网易邮箱大师一样，点「授权登录」弹浏览器登录授权，不用再折腾应用专用密码；令牌加密存在本机，过期自动刷新。详见 [授权登录](#授权登录gmail--outlook)。
 - **过滤规则**：按发件人、收件人、主题、摘要、是否带附件匹配（包含 / 不包含 / 等于 / 开头 / 结尾），命中后自动标为已读、加星标、打标签、移动到文件夹、进垃圾箱或删除。规则可限定某个账户。
 - **搜索语法**：`from:` `to:` `subject:` `snippet:` `label:` `has:attachment` `is:unread/read/starred/snoozed`，多个条件用空格 AND；不带前缀的裸词按主题 / 发件人 / 摘要模糊匹配。
 - **写信 / 回复 / 转发**：多账户切换发件人，抄送、附件、签名；发送后自动留档到「已发送」并 APPEND 回服务器。
@@ -52,8 +53,8 @@
 
 | 邮箱 | IMAP | SMTP | 密码怎么填 |
 | --- | --- | --- | --- |
-| Gmail | imap.gmail.com:993 | smtp.gmail.com:465 | 需开两步验证后用**应用专用密码**（普通密码会被拒） |
-| Outlook / Live / Hotmail / MSN | outlook.office365.com:993 | smtp-mail.outlook.com:587 STARTTLS | 需**应用密码**（微软已停用基本认证） |
+| Gmail | imap.gmail.com:993 | smtp.gmail.com:465 | 推荐**授权登录**；用密码则需两步验证 + 应用专用密码 |
+| Outlook / Live / Hotmail / MSN | outlook.office365.com:993 | smtp-mail.outlook.com:587 STARTTLS | 推荐**授权登录**（微软个人账户基本认证已停用） |
 | QQ 邮箱 | imap.qq.com:993 | smtp.qq.com:465 | 设置里开 IMAP 后用**授权码** |
 | 163 / 126 / yeah | imap.163.com:993 | smtp.163.com:465 | 开 IMAP/SMTP 后用**客户端授权密码** |
 | iCloud | imap.mail.me.com:993 | smtp.mail.me.com:587 STARTTLS | **App 专用密码** |
@@ -62,6 +63,23 @@
 添加账户时只要先填邮箱地址，服务器和端口会按域名自动带出来，再补密码即可（Windows「账户 → 添加」，安卓「账户 → 添加账户」）。
 
 > 老邮箱如果开了「客户端授权码」，密码框里要填授权码而不是登录密码。
+
+### 授权登录（Gmail / Outlook）
+
+Gmail 和 Outlook 系列可以完全不碰密码：填好邮箱地址后点「授权登录」，程序用**系统默认浏览器**打开官方登录页，登录并同意授权后浏览器跳回本机 `http://127.0.0.1:随机端口/callback`，程序接到授权码换令牌，账号里只保存加密后的 refresh_token。
+
+![授权应用设置](docs/screenshots/windows-oauth-clients.png)
+
+为什么不是内嵌网页：Google 明确拒绝内嵌 WebView（报 `disallowed_useragent`），只能走系统浏览器 + 回环回调；两端都是这么实现的（安卓也是 `127.0.0.1` 回环，所以能共用同一个「桌面应用」类型的客户端 ID）。
+
+**只需做一次：填自己的应用凭据**（Windows「文件 → 授权登录设置…」，安卓「账户 → 授权设置」）：
+
+1. **Google**：console.cloud.google.com 建项目 →「OAuth 同意屏幕」选外部、填应用名、把要登录的 Gmail 加进测试用户 →「凭据 → 创建凭据 → OAuth 客户端 ID → 桌面应用」，把客户端 ID 和密钥填进来。只给自己用不用送审，测试模式最多 100 个账号。
+2. **Microsoft**：portal.azure.com →「应用注册 → 新注册」→ 账户类型选「任何组织目录中的账户和个人 Microsoft 账户」→ 重定向 URI 选「公共客户端/本机」填 `http://127.0.0.1` →「身份验证」里打开「允许公共客户端流」，把应用程序(客户端) ID 填进来（密钥可留空）。
+
+填完回去点「授权登录」，浏览器登录一次就行。令牌存在本机：Windows 在 `%LOCALAPPDATA%\KikiMail` 的账户表里（DPAPI 加密），安卓在 `mail.db`（AES 加密）；客户端 ID 在 Windows 是 `oauth_clients.json`、安卓是应用私有 SharedPreferences。授权被撤销或换密码后，点「重新授权」重来一次即可。
+
+IMAP/SMTP 侧用的是标准 `XOAUTH2`：IMAP `AUTHENTICATE XOAUTH2`、SMTP `AUTH XOAUTH2`，access_token 过期前 2 分钟自动用 refresh_token 换新的。
 
 ## Windows 版
 
@@ -138,7 +156,7 @@ pwsh -File build.ps1 -JavaHome D:\jdk -SdkRoot D:\android-sdk
 
 ```powershell
 cd android
-javac -encoding UTF-8 -d build\coretest app\src\com\kikimail\app\{Mime,Imap,Smtp}.java test\CoreTest.java
+javac -encoding UTF-8 -d build\coretest app\src\com\kikimail\app\{Mime,Imap,Smtp,Query,OAuthCore}.java test\CoreTest.java
 java -cp build\coretest com.kikimail.app.CoreTest
 ```
 
@@ -151,7 +169,7 @@ java -cp build\coretest com.kikimail.app.CoreTest
 
 ## 已知限制
 
-- 不支持 OAuth2 登录，Gmail / Outlook 需用应用专用密码（免费版也支持）。
+- Gmail / Outlook 的授权登录要先自己注册应用凭据（一次性），程序不自带任何第三方 client_id；不填就只能走应用专用密码。
 - 安卓端是「打开即收 + 手动下拉/点刷新」，没有后台常驻推送和通知栏提醒；Windows 端可按间隔自动收信。
 - 不支持 Exchange / 企业 IMAP 的特殊扩展（如 Gmail 的 All Mail 归并）。
 - 附件可下载到本机（Windows），安卓端目前只显示附件名与正文，不带附件发送。
@@ -161,14 +179,14 @@ java -cp build\coretest com.kikimail.app.CoreTest
 ## 目录
 
 ```
-kikimail/            Windows 端 Python 包（config / db / netmail / rules / workers / autostart / ui）
+kikimail/            Windows 端 Python 包（config / db / netmail / oauth / rules / workers / autostart / ui）
 main.py              Windows 入口，也是打包入口
 build.ps1            Windows 打包脚本
-tests/selftest.py    Windows 端自检（93 项）
+tests/selftest.py    Windows 端自检（137 项，含 OAuth URL/PKCE/回调/XOAUTH2）
 tools/               截图与冒烟脚本（screenshot.py 主界面、shot_menu.py 菜单、smoke.py 行为冒烟）
-android/app/src/     安卓端 Java 源码（Imap / Smtp / Mime / Db / Query / Rules / Sync / Ui / Crypto / 三个 Activity）
+android/app/src/     安卓端 Java 源码（Imap / Smtp / Mime / OAuth / OAuthCore / Db / Query / Rules / Sync / Ui / Crypto / 三个 Activity）
 android/build.ps1    安卓打包脚本（aapt2 + javac + d8 + apksigner）
-android/test/        安卓协议层桌面自测（68 项）
+android/test/        安卓协议层桌面自测（121 项）
 docs/screenshots/    界面截图
 ```
 

@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     starttls INTEGER DEFAULT 0,
     username TEXT DEFAULT '',
     secret TEXT DEFAULT '',
+    oauth TEXT DEFAULT '',
+    oauth_secret TEXT DEFAULT '',
     color TEXT DEFAULT '#2f6fed',
     signature TEXT DEFAULT '',
     sync_days INTEGER DEFAULT 30,
@@ -184,6 +186,13 @@ class Store:
         ):
             if name not in cols:
                 c.execute(ddl)
+        acc_cols = {r[1] for r in c.execute("PRAGMA table_info(accounts)").fetchall()}
+        for name, ddl in (
+            ("oauth", "ALTER TABLE accounts ADD COLUMN oauth TEXT DEFAULT ''"),
+            ("oauth_secret", "ALTER TABLE accounts ADD COLUMN oauth_secret TEXT DEFAULT ''"),
+        ):
+            if name not in acc_cols:
+                c.execute(ddl)
 
     # ------------------------------------------------------------ 连接
     def conn(self) -> sqlite3.Connection:
@@ -209,7 +218,7 @@ class Store:
         fields = [
             "email", "display_name", "provider", "imap_host", "imap_port",
             "smtp_host", "smtp_port", "smtp_ssl", "starttls", "username",
-            "secret", "color", "signature", "sync_days",
+            "secret", "oauth", "oauth_secret", "color", "signature", "sync_days",
         ]
         data = {k: acc.get(k) for k in fields}
         data = {k: (v if v is not None else "") for k, v in data.items()}

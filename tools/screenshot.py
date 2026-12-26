@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import QApplication  # noqa: E402
 from kikimail.db import Store  # noqa: E402
 from kikimail.demo import seed  # noqa: E402
 from kikimail.ui import theme  # noqa: E402
-from kikimail.ui.dialogs import AccountDialog, ComposeDialog, RulesDialog  # noqa: E402
+from kikimail.ui.dialogs import AccountDialog, ComposeDialog, OAuthClientsDialog, RulesDialog  # noqa: E402
 from kikimail.ui.main_window import MainWindow  # noqa: E402
 
 OUT = ROOT / "docs" / "screenshots"
@@ -62,12 +62,23 @@ def main():
     pump(10)
 
     acc = AccountDialog(store, None, win)
+    acc.email.setText("demo@example.com")
+    acc._fill_provider()
+    acc._refresh_oauth_label()
     acc.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
     acc.show()
     pump(15)
     acc.grab().save(str(OUT / "windows-account.png"))
     print("saved", OUT / "windows-account.png")
     acc.close()
+
+    clients = OAuthClientsDialog(win)
+    clients.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    clients.show()
+    pump(15)
+    clients.grab().save(str(OUT / "windows-oauth-clients.png"))
+    print("saved", OUT / "windows-oauth-clients.png")
+    clients.close()
 
     rules_dlg = RulesDialog(store, win)
     rules_dlg.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)

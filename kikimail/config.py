@@ -38,7 +38,7 @@ PROVIDERS: dict[str, dict] = {
         "smtp_host": "smtp.gmail.com",
         "smtp_port": 465,
         "color": "#d93025",
-        "hint": "需先开启两步验证，再用「应用专用密码」登录（普通密码会被拒绝）。",
+        "hint": "点「用 Google 登录」走浏览器授权最省事；一定要用密码的话，得先开两步验证再生成「应用专用密码」。",
     },
     "googlemail.com": {
         "label": "Gmail",
@@ -47,7 +47,7 @@ PROVIDERS: dict[str, dict] = {
         "smtp_host": "smtp.gmail.com",
         "smtp_port": 465,
         "color": "#d93025",
-        "hint": "需先开启两步验证，再用「应用专用密码」登录。",
+        "hint": "点「用 Google 登录」走浏览器授权最省事；用密码需两步验证 + 应用专用密码。",
     },
     "outlook.com": {
         "label": "Outlook",
@@ -58,7 +58,7 @@ PROVIDERS: dict[str, dict] = {
         "smtp_ssl": 0,
         "starttls": 1,
         "color": "#0f6cbd",
-        "hint": "微软已停用「基本认证」，请到账户安全里开启两步验证并生成「应用密码」。",
+        "hint": "微软已停用基本认证，点「用 Microsoft 登录」走浏览器授权（应用密码多数账户也已失效）。",
     },
     "live.com": {
         "label": "Outlook / Live",
@@ -69,7 +69,7 @@ PROVIDERS: dict[str, dict] = {
         "smtp_ssl": 0,
         "starttls": 1,
         "color": "#0f6cbd",
-        "hint": "微软已停用「基本认证」，请到账户安全里开启两步验证并生成「应用密码」。",
+        "hint": "微软已停用基本认证，点「用 Microsoft 登录」走浏览器授权（应用密码多数账户也已失效）。",
     },
     "hotmail.com": {
         "label": "Outlook / Hotmail",
@@ -80,7 +80,7 @@ PROVIDERS: dict[str, dict] = {
         "smtp_ssl": 0,
         "starttls": 1,
         "color": "#0f6cbd",
-        "hint": "微软已停用「基本认证」，请到账户安全里开启两步验证并生成「应用密码」。",
+        "hint": "微软已停用基本认证，点「用 Microsoft 登录」走浏览器授权（应用密码多数账户也已失效）。",
     },
     "msn.com": {
         "label": "Outlook / MSN",
@@ -91,7 +91,7 @@ PROVIDERS: dict[str, dict] = {
         "smtp_ssl": 0,
         "starttls": 1,
         "color": "#0f6cbd",
-        "hint": "微软已停用「基本认证」，请用「应用密码」。",
+        "hint": "微软已停用基本认证，直接用「用 Microsoft 登录」授权。",
     },
     "qq.com": {
         "label": "QQ 邮箱",

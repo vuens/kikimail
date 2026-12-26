@@ -168,6 +168,39 @@ public class Imap implements AutoCloseable {
         return r;
     }
 
+    /** 授权登录：AUTHENTICATE XOAUTH2，SASL 初始响应随命令一起发。 */
+    public Reply authXoauth2(String user, String token) throws IOException {
+        String tag = "A" + (tagSeq++);
+        out.write((tag + " AUTHENTICATE XOAUTH2 " + OAuthCore.xoauth2Base64(user, token) + "\r\n")
+                .getBytes(StandardCharsets.UTF_8));
+        out.flush();
+        Reply reply = new Reply();
+        while (true) {
+            String line = readLine();
+            if (line == null) break;
+            Line ln = new Line();
+            ln.text = line;
+            reply.lines.add(ln);
+            if (line.startsWith("+")) {
+                // 服务器要我们再说一遍：给个空行收尾（认证已失败，别卡住连接）
+                out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                Reply tail = readReply(tag);
+                reply.lines.addAll(tail.lines);
+                reply.ok = tail.ok;
+                reply.text = tail.text;
+                break;
+            }
+            if (line.startsWith(tag + " ")) {
+                reply.ok = line.substring(tag.length()).trim().toUpperCase(Locale.US).startsWith("OK");
+                reply.text = line;
+                break;
+            }
+        }
+        if (reply.ok) sendId();
+        return reply;
+    }
+
     /** QQ / 网易邮箱需要客户端先报 ID，否则回 Unsafe Login。 */
     private void sendId() {
         try {

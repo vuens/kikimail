@@ -14,12 +14,13 @@ import java.util.Locale;
 public class Db extends SQLiteOpenHelper {
 
     public static final String DB_NAME = "kikimail.db";
-    public static final int DB_VERSION = 1;
+    public static final int DB_VERSION = 2;
 
     public static class Account {
         public long id;
         public String email = "", displayName = "", imapHost = "", smtpHost = "";
         public String username = "", secret = "", color = "#2f6fed", signature = "";
+        public String oauth = "", oauthSecret = "";
         public int imapPort = 993, smtpPort = 465, starttls = 0, syncDays = 30;
 
         public String label() {
@@ -63,7 +64,7 @@ public class Db extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE,"
                 + " display_name TEXT, imap_host TEXT, imap_port INTEGER, smtp_host TEXT,"
                 + " smtp_port INTEGER, starttls INTEGER, username TEXT, secret TEXT, color TEXT,"
-                + " signature TEXT, sync_days INTEGER, created_at TEXT)");
+                + " signature TEXT, sync_days INTEGER, oauth TEXT, oauth_secret TEXT, created_at TEXT)");
         db.execSQL("CREATE TABLE folders (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER,"
                 + " name TEXT, display TEXT, role TEXT, UNIQUE(account_id, name))");
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER,"
@@ -80,6 +81,17 @@ public class Db extends SQLiteOpenHelper {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion < 2) {
+            // 老库补上 OAuth 两列（授权登录用）
+            try {
+                db.execSQL("ALTER TABLE accounts ADD COLUMN oauth TEXT");
+            } catch (Exception ignored) {
+            }
+            try {
+                db.execSQL("ALTER TABLE accounts ADD COLUMN oauth_secret TEXT");
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     // ------------------------------------------------------------ 账户
@@ -97,6 +109,8 @@ public class Db extends SQLiteOpenHelper {
         v.put("color", a.color);
         v.put("signature", a.signature);
         v.put("sync_days", a.syncDays);
+        v.put("oauth", a.oauth == null ? "" : a.oauth);
+        v.put("oauth_secret", a.oauthSecret == null ? "" : a.oauthSecret);
         v.put("created_at", String.valueOf(System.currentTimeMillis()));
         SQLiteDatabase db = getWritableDatabase();
         if (a.id > 0) {
@@ -124,6 +138,8 @@ public class Db extends SQLiteOpenHelper {
             a.color = str(c, "color");
             a.signature = str(c, "signature");
             a.syncDays = c.getInt(c.getColumnIndexOrThrow("sync_days"));
+            a.oauth = str(c, "oauth");
+            a.oauthSecret = str(c, "oauth_secret");
             list.add(a);
         }
         c.close();

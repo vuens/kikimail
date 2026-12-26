@@ -6,8 +6,8 @@ import os
 import re
 import time
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QIcon
+from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
     QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QTextEdit, QVBoxLayout, QWidget,
 )
 
-from .. import secret, workers
+from .. import oauth, secret, workers
 from ..config import DEFAULT_COLORS, PROVIDERS, guess_provider
 from ..mailparse import fmt_full_date
 from ..netmail import ROLE_LABEL
@@ -24,6 +24,91 @@ from ..version import APP_NAME, APP_NAME_CN, APP_BUILD, APP_VERSION
 
 
 # ------------------------------------------------------------------ 账户
+class OAuthClientsDialog(QDialog):
+    """填 Google / Microsoft 的 OAuth 客户端 ID。只填一次，全机账户共用。"""
+
+    def __init__(self, parent=None, focus: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle("授权应用设置 · " + APP_NAME)
+        self.setMinimumWidth(620)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 20, 22, 18)
+        root.setSpacing(10)
+
+        title = QLabel("授权登录用的应用凭据")
+        title.setObjectName("h1")
+        root.addWidget(title)
+        tip = QLabel("KikiMail 走的是你自己的 OAuth 应用：Google 和 Microsoft 各注册一个，"
+                     "把客户端 ID 填进来，之后每个账户点「授权登录」就能弹浏览器授权。"
+                     "这里的内容只存在本机配置文件里。")
+        tip.setObjectName("sub")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+
+        clients = oauth.load_clients()
+        self.fields: dict[str, tuple[QLineEdit, QLineEdit]] = {}
+        for name, meta in oauth.PROVIDERS.items():
+            cfg = clients.get(name) or {}
+            box = QFrame()
+            lay = QVBoxLayout(box)
+            lay.setContentsMargins(0, 6, 0, 6)
+            lay.setSpacing(6)
+
+            head = QHBoxLayout()
+            label = QLabel(meta["label"])
+            label.setObjectName("h2")
+            head.addWidget(label)
+            head.addStretch(1)
+            console = QPushButton("打开控制台")
+            console.clicked.connect(lambda _=False, url=meta["console"]: QDesktopServices.openUrl(QUrl(url)))
+            head.addWidget(console)
+            lay.addLayout(head)
+
+            form = QFormLayout()
+            form.setHorizontalSpacing(12)
+            form.setVerticalSpacing(6)
+            cid = QLineEdit(cfg.get("client_id") or "")
+            cid.setPlaceholderText("客户端 ID")
+            csec = QLineEdit(cfg.get("client_secret") or "")
+            csec.setEchoMode(QLineEdit.EchoMode.Password)
+            csec.setPlaceholderText("客户端密钥（可留空）" if not meta.get("need_secret") else "客户端密钥")
+            form.addRow("客户端 ID", cid)
+            form.addRow("客户端密钥", csec)
+            lay.addLayout(form)
+
+            steps = QLabel(meta["help"])
+            steps.setObjectName("sub")
+            steps.setWordWrap(True)
+            lay.addWidget(steps)
+
+            root.addWidget(box)
+            self.fields[name] = (cid, csec)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton("保存")
+        ok.setObjectName("primary")
+        ok.clicked.connect(self.on_save)
+        btns.addWidget(cancel)
+        btns.addWidget(ok)
+        root.addLayout(btns)
+
+        if focus in self.fields:
+            self.fields[focus][0].setFocus()
+
+    def on_save(self):
+        data = oauth.load_clients()
+        for name, (cid, csec) in self.fields.items():
+            data[name] = {
+                "client_id": cid.text().strip(),
+                "client_secret": csec.text().strip(),
+            }
+        oauth.save_clients(data)
+        self.accept()
+
+
 class AccountDialog(QDialog):
     def __init__(self, store, account: dict | None = None, parent=None):
         super().__init__(parent)
@@ -31,6 +116,8 @@ class AccountDialog(QDialog):
         self.account = dict(account) if account else None
         self._manual = bool(account)
         self._task = None
+        self._flow = None
+        self._oauth = None
         self.setWindowTitle(("编辑账户" if account else "添加邮箱账户") + f" · {APP_NAME}")
         self.setMinimumWidth(560)
         self._build()
@@ -45,8 +132,9 @@ class AccountDialog(QDialog):
         title = QLabel("编辑邮箱账户" if self.account else "添加邮箱账户")
         title.setObjectName("h1")
         root.addWidget(title)
-        tip = QLabel("支持 Gmail、Outlook / Live / Hotmail、QQ、163、126、iCloud、自定义 IMAP 等，"
-                     "同一账号的密码只用本机加密保存。")
+        tip = QLabel("支持 Gmail、Outlook / Live / Hotmail、QQ、163、126、iCloud、自定义 IMAP 等。"
+                     "Gmail 与 Outlook 系列可以直接点「授权登录」弹浏览器授权，不用密码；"
+                     "密码只在本机加密保存。")
         tip.setObjectName("sub")
         tip.setWordWrap(True)
         root.addWidget(tip)
@@ -66,6 +154,13 @@ class AccountDialog(QDialog):
         self.provider_hint = QLabel("")
         self.provider_hint.setObjectName("sub")
         self.provider_hint.setWordWrap(True)
+
+        self.oauth_btn = QPushButton("授权登录")
+        self.oauth_btn.setToolTip("Gmail / Outlook 可免密码，直接在浏览器里授权")
+        self.oauth_btn.clicked.connect(self.on_oauth_login)
+        self.oauth_state = QLabel("Gmail / Outlook 建议用「授权登录」，不必再折腾应用专用密码")
+        self.oauth_state.setObjectName("sub")
+        self.oauth_state.setWordWrap(True)
 
         self.imap_host = QLineEdit()
         self.imap_port = QSpinBox()
@@ -99,6 +194,10 @@ class AccountDialog(QDialog):
         form.addRow("邮箱地址", self.email)
         form.addRow("显示名称", self.display)
         form.addRow("密码/授权码", self.password)
+        oauth_row = QHBoxLayout()
+        oauth_row.addWidget(self.oauth_btn)
+        oauth_row.addWidget(self.oauth_state, 1)
+        form.addRow("授权登录", self._wrap(oauth_row))
         form.addRow("", self.provider_hint)
         form.addRow("IMAP 服务器", self._wrap(imap_row))
         form.addRow("SMTP 服务器", self._wrap(smtp_row))
@@ -126,6 +225,8 @@ class AccountDialog(QDialog):
         root.addLayout(buttons)
 
         self.email.editingFinished.connect(self._fill_provider)
+        self.email.editingFinished.connect(self._refresh_oauth_label)
+        self._refresh_oauth_label()
 
     @staticmethod
     def _wrap(layout) -> QWidget:
@@ -163,6 +264,83 @@ class AccountDialog(QDialog):
         self.sync_days.setValue(int(acc.get("sync_days") or 30))
         self.signature.setPlainText(acc.get("signature") or "")
         self.email.setReadOnly(False)
+        prov = (acc.get("oauth") or "").strip()
+        if prov:
+            label = oauth.PROVIDERS.get(prov, {}).get("label", prov)
+            self._oauth = {"provider": prov, "secret": acc.get("oauth_secret") or ""}
+            self.password.setEnabled(False)
+            self.password.setPlaceholderText(f"已通过 {label} 授权，不需要密码")
+            self.oauth_btn.setText(f"重新授权（{label}）")
+            info = oauth.load_token(acc.get("oauth_secret") or "")
+            who = (info or {}).get("email") or acc.get("email") or ""
+            self.oauth_state.setText(f"✅ 已授权：{who}")
+
+    # --- 授权登录
+    def _refresh_oauth_label(self):
+        email = self.email.text().strip()
+        prov = oauth.provider_for_email(email)
+        if prov:
+            label = oauth.PROVIDERS[prov]["label"]
+            if not (self._oauth or {}).get("provider"):
+                self.oauth_btn.setText(f"用 {label} 登录")
+            self.oauth_btn.setEnabled(True)
+        else:
+            if not (self._oauth or {}).get("provider"):
+                self.oauth_btn.setText("授权登录")
+                self.oauth_btn.setEnabled(bool(email))
+
+    def on_oauth_login(self):
+        email = self.email.text().strip()
+        prov = oauth.provider_for_email(email)
+        if not prov:
+            self.oauth_state.setText("⚠ 先在上面填一个 Gmail / Outlook / Hotmail / Live 地址，才能用授权登录")
+            return
+        label = oauth.PROVIDERS[prov]["label"]
+        client_id, client_secret = oauth.client_of(prov)
+        if not client_id:
+            self.oauth_state.setText(f"还没有配置 {label} 的客户端 ID，先填一下（只需一次）")
+            if OAuthClientsDialog(self, focus=prov).exec() != QDialog.DialogCode.Accepted:
+                return
+            client_id, client_secret = oauth.client_of(prov)
+            if not client_id:
+                self.oauth_state.setText("⚠ 没有客户端 ID，无法授权；可改用应用专用密码登录")
+                return
+        try:
+            self._flow = oauth.LoginFlow(prov, client_id, client_secret)
+            url = self._flow.start()
+        except oauth.OAuthError as exc:
+            self._flow = None
+            self.oauth_state.setText("⚠ " + str(exc))
+            return
+        QDesktopServices.openUrl(QUrl(url))
+        self.oauth_btn.setEnabled(False)
+        self.oauth_state.setText(f"已在浏览器打开 {label} 授权页：登录并点「允许」后这里会自动继续…"
+                                 f"（浏览器没弹出来就再点一次按钮）")
+        self._task = workers.submit(workers.oauth_wait, self._flow)
+        self._task.signals.done.connect(self._on_oauth_ok)
+        self._task.signals.failed.connect(self._on_oauth_fail)
+
+    def _on_oauth_ok(self, info: dict):
+        prov = self._flow.provider if self._flow else ""
+        label = oauth.PROVIDERS.get(prov, {}).get("label", prov)
+        token_blob = oauth.store_token(prov, info)
+        self._oauth = {"provider": prov, "secret": token_blob}
+        who = (info.get("email") or "").strip()
+        if who and "@" in who and not self.email.text().strip():
+            self.email.setText(who)
+            self._fill_provider()
+        self.password.clear()
+        self.password.setEnabled(False)
+        self.password.setPlaceholderText(f"已通过 {label} 授权，不需要密码")
+        self.oauth_btn.setEnabled(True)
+        self.oauth_btn.setText(f"重新授权（{label}）")
+        self.oauth_state.setText(f"✅ 授权成功：{who or self.email.text().strip()}，点「保存」即可收发")
+        self.status.setText("正在用授权验证连接…")
+        self.on_test()
+
+    def _on_oauth_fail(self, message: str):
+        self.oauth_btn.setEnabled(True)
+        self.oauth_state.setText("❌ " + message)
 
     def values(self) -> dict:
         email = self.email.text().strip()
@@ -185,18 +363,22 @@ class AccountDialog(QDialog):
         }
         if password:
             data["secret"] = secret.encrypt(password)
-        elif self.account:
-            data["secret"] = self.account.get("secret", "")
+            data["oauth"] = ""
+            data["oauth_secret"] = ""
         else:
-            data["secret"] = ""
+            data["secret"] = (self.account or {}).get("secret", "")
+            prov = (self._oauth or {}).get("provider") or (self.account or {}).get("oauth", "") or ""
+            token_blob = (self._oauth or {}).get("secret") or (self.account or {}).get("oauth_secret", "") or ""
+            data["oauth"] = prov
+            data["oauth_secret"] = token_blob if prov else ""
         data["password"] = password or (secret.decrypt(data["secret"]) if data["secret"] else "")
         return data
 
     def _validate(self, data: dict) -> str | None:
         if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", data["email"]):
             return "邮箱地址格式不对"
-        if not data.get("password"):
-            return "请填写密码或授权码"
+        if not data.get("password") and not data.get("oauth"):
+            return "请填写密码/授权码，或点「授权登录」走浏览器授权"
         if not data["imap_host"]:
             return "IMAP 服务器不能为空"
         if not data["smtp_host"]:
@@ -963,6 +1145,16 @@ class PreferencesDialog(QDialog):
         tip.setWordWrap(True)
         root.addWidget(tip)
 
+        oauth_row = QHBoxLayout()
+        oauth_btn = QPushButton("授权应用设置…")
+        oauth_btn.setToolTip("填 Google / Microsoft 的 OAuth 客户端 ID，供「授权登录」使用")
+        oauth_btn.clicked.connect(self.on_oauth_clients)
+        oauth_tip = QLabel("Gmail / Outlook 的浏览器授权需要一个自己的客户端 ID")
+        oauth_tip.setObjectName("sub")
+        oauth_row.addWidget(oauth_btn)
+        oauth_row.addWidget(oauth_tip, 1)
+        root.addLayout(oauth_row)
+
         btns = QHBoxLayout()
         btns.addStretch(1)
         cancel = QPushButton("取消")
@@ -990,6 +1182,9 @@ class PreferencesDialog(QDialog):
             index = min(range(box.count()), key=lambda i: abs(box.itemData(i) - current))
         box.setCurrentIndex(index)
         return box
+
+    def on_oauth_clients(self):
+        OAuthClientsDialog(self).exec()
 
     def on_save(self):
         self.store.set_setting("auto_sync_min", str(self.minutes.currentData()))

@@ -31,13 +31,26 @@ public class Sync {
 
     private static final String[] SYNC_ROLES = {"inbox", "sent", "drafts", "junk", "trash"};
 
+    /** 统一的 IMAP 登录：授权账户走 XOAUTH2，其余用密码/授权码。 */
+    static Imap.Reply imapLogin(Imap imap, Db.Account acc) throws Exception {
+        String user = acc.username.isEmpty() ? acc.email : acc.username;
+        if (acc.oauth != null && !acc.oauth.isEmpty()) {
+            return imap.authXoauth2(user, OAuth.accessToken(App.I, acc));
+        }
+        return imap.login(user, App.password(acc));
+    }
+
+    static boolean hasOAuth(Db.Account acc) {
+        return acc != null && acc.oauth != null && !acc.oauth.isEmpty();
+    }
+
     public static Result syncAccount(Db db, Db.Account acc, int days, Progress cb) {
         Result result = new Result();
         Imap imap = new Imap();
         try {
             if (cb != null) cb.onProgress("连接 " + acc.email + " …");
             imap.connect(acc.imapHost, acc.imapPort, 30000);
-            Imap.Reply login = imap.login(acc.username.isEmpty() ? acc.email : acc.username, App.password(acc));
+            Imap.Reply login = imapLogin(imap, acc);
             if (!login.ok) {
                 result.error = friendly(login.joined());
                 return result;
@@ -119,7 +132,7 @@ public class Sync {
         Imap imap = new Imap();
         try {
             imap.connect(acc.imapHost, acc.imapPort, 30000);
-            Imap.Reply login = imap.login(acc.username.isEmpty() ? acc.email : acc.username, App.password(acc));
+            Imap.Reply login = imapLogin(imap, acc);
             if (!login.ok) return friendly(login.joined());
             Db.Folder folder = db.folder(mail.folderId);
             if (folder == null) return "找不到邮件所在文件夹";
@@ -148,7 +161,12 @@ public class Sync {
         try {
             byte[] raw = Smtp.buildRaw(msg);
             smtp.connect(acc.smtpHost, acc.smtpPort, acc.starttls == 1, 45000);
-            smtp.login(acc.username.isEmpty() ? acc.email : acc.username, App.password(acc));
+            String user = acc.username.isEmpty() ? acc.email : acc.username;
+            if (hasOAuth(acc)) {
+                smtp.authXoauth2(user, OAuth.accessToken(App.I, acc));
+            } else {
+                smtp.login(user, App.password(acc));
+            }
             List<String> rcpts = new ArrayList<>(msg.to);
             rcpts.addAll(msg.cc);
             smtp.sendRaw(msg.from, rcpts, raw);
@@ -183,7 +201,7 @@ public class Sync {
                 Imap imap = new Imap();
                 try {
                     imap.connect(acc.imapHost, acc.imapPort, 30000);
-                    if (imap.login(acc.username.isEmpty() ? acc.email : acc.username, App.password(acc)).ok) {
+                    if (imapLogin(imap, acc).ok) {
                         imap.append(sent.name, Smtp.buildRaw(msg), true);
                     }
                 } catch (Exception ignored) {
@@ -236,8 +254,12 @@ public class Sync {
 
     public static String friendly(String message) {
         String low = message == null ? "" : message.toLowerCase(Locale.US);
+        if (low.contains("授权") || low.contains("oauth")) {
+            // 授权相关的中文提示原样给出，别被下面的通用文案盖掉
+            return message;
+        }
         if (low.contains("auth") || low.contains("login") || low.contains("credentials")) {
-            return "登录被拒绝：请检查账号密码；QQ/163/126 用「授权码」，Gmail 用「应用专用密码」，Outlook 用「应用密码」。";
+            return "登录被拒绝：Outlook 请用「授权登录」，Gmail 用应用专用密码，QQ/163/126 用授权码。";
         }
         if (low.contains("unknownhost") || low.contains("failed to connect") || low.contains("timeout")) {
             return "连不上邮件服务器，请检查网络或服务器地址。";

@@ -318,7 +318,8 @@ public class MainActivity extends Activity {
             item.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
             item.addView(Ui.text(this, a.email, 14, Ui.TEXT, true));
             item.addView(Ui.text(this, "IMAP " + a.imapHost + " · SMTP " + a.smtpHost + " · 最近 "
-                    + a.syncDays + " 天", 11, Ui.TEXT_SUB, false));
+                    + a.syncDays + " 天" + (a.oauth == null || a.oauth.isEmpty()
+                    ? "" : " · 已授权 " + OAuth.labelOf(a.oauth)), 11, Ui.TEXT_SUB, false));
             item.setOnClickListener(v -> showAccountDialog(a));
             item.setOnLongClickListener(v -> {
                 new AlertDialog.Builder(this).setTitle("删除账户")
@@ -342,6 +343,7 @@ public class MainActivity extends Activity {
                 .setTitle("邮箱账户")
                 .setView(scroll)
                 .setPositiveButton("添加账户", (d, w) -> showAccountDialog(null))
+                .setNeutralButton("授权设置", (d, w) -> showOAuthSettings(""))
                 .setNegativeButton("关闭", null)
                 .create();
         dialog.show();
@@ -370,6 +372,15 @@ public class MainActivity extends Activity {
         for (View v : new View[]{email, password, display, imapHost, imapPort, smtpHost, smtpPort, starttls, hint}) {
             box.addView(v);
         }
+
+        final TextView oauthState = Ui.text(this, "", 11.5f, Ui.TEXT_SUB, false);
+        oauthState.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 4));
+        final Button oauthBtn = Ui.button(this, "授权登录（Gmail / Outlook）", false, null);
+        LinearLayout.LayoutParams oauthLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        oauthLp.bottomMargin = Ui.dp(this, 6);
+        box.addView(oauthBtn, oauthLp);
+        box.addView(oauthState);
         if (existing != null) {
             email.setText(existing.email);
             display.setText(existing.displayName);
@@ -378,7 +389,13 @@ public class MainActivity extends Activity {
             smtpHost.setText(existing.smtpHost);
             smtpPort.setText(String.valueOf(existing.smtpPort));
             starttls.setChecked(existing.starttls == 1);
+            if (existing.oauth != null && !existing.oauth.isEmpty()) {
+                oauthState.setText("已通过 " + OAuth.labelOf(existing.oauth) + " 授权，不需要密码");
+                password.setEnabled(false);
+                password.setHint("已授权，不需要密码");
+            }
         }
+        oauthBtn.setOnClickListener(v -> startOAuth(acc, email, password, oauthBtn, oauthState));
         email.setOnFocusChangeListener((v, hasFocus) -> {
             if (hasFocus) return;
             Presets.P p = Presets.guess(email.getText().toString().trim());
@@ -412,10 +429,21 @@ public class MainActivity extends Activity {
                     acc.username = acc.email;
                     acc.syncDays = acc.syncDays <= 0 ? 30 : acc.syncDays;
                     String pwd = password.getText().toString();
-                    if (!pwd.isEmpty()) acc.secret = Crypto.encrypt(this, pwd);
+                    if (!pwd.isEmpty()) {
+                        acc.secret = Crypto.encrypt(this, pwd);
+                        // 手填了密码就按密码登录，把授权记录清掉
+                        acc.oauth = "";
+                        acc.oauthSecret = "";
+                    }
                     if (acc.color == null || acc.color.isEmpty()) acc.color = "#2f6fed";
-                    if (acc.email.isEmpty() || acc.secret.isEmpty() || acc.imapHost.isEmpty()) {
-                        Ui.toast(this, "邮箱、密码、IMAP 服务器都要填");
+                    boolean authorized = acc.oauth != null && !acc.oauth.isEmpty()
+                            && acc.oauthSecret != null && !acc.oauthSecret.isEmpty();
+                    if (acc.email.isEmpty() || acc.imapHost.isEmpty()) {
+                        Ui.toast(this, "邮箱和 IMAP 服务器都要填");
+                        return;
+                    }
+                    if (acc.secret.isEmpty() && !authorized) {
+                        Ui.toast(this, "请填密码/授权码，或点「授权登录」走浏览器授权");
                         return;
                     }
                     db.saveAccount(acc);
@@ -428,8 +456,12 @@ public class MainActivity extends Activity {
                     int port = parseInt(imapPort.getText().toString(), 993);
                     String user = email.getText().toString().trim();
                     String pwd = password.getText().toString();
+                    acc.email = user;
+                    acc.username = user;
                     if (!pwd.isEmpty()) {
                         testConnection(host, port, user, pwd);
+                    } else if (acc.oauth != null && !acc.oauth.isEmpty()) {
+                        testOAuthConnection(host, port, acc);
                     } else {
                         Ui.toast(this, "测试连接请在密码框里再输一次密码/授权码");
                     }
@@ -457,6 +489,127 @@ public class MainActivity extends Activity {
             final String text = message;
             App.ui(() -> Ui.toast(MainActivity.this, text));
         });
+    }
+
+    /** 点「授权登录」：开系统浏览器授权，回环回调拿到令牌后写回账户。 */
+    private void startOAuth(Db.Account acc, EditText email, EditText password,
+                            Button oauthBtn, TextView state) {
+        String addr = email.getText().toString().trim();
+        String provider = OAuth.providerForEmail(addr);
+        if (provider.isEmpty()) {
+            state.setText("⚠ 先在上面填一个 Gmail / Outlook / Hotmail / Live 地址");
+            return;
+        }
+        if (!OAuth.configured(this, provider)) {
+            state.setText("还没有填 " + OAuth.labelOf(provider) + " 的客户端 ID，先设置一下（只需一次）");
+            showOAuthSettings(provider);
+            return;
+        }
+        final OAuth.Flow flow;
+        try {
+            flow = new OAuth.Flow(provider, OAuth.clientId(this, provider),
+                    OAuth.clientSecret(this, provider));
+        } catch (Exception e) {
+            state.setText("⚠ " + e.getMessage());
+            return;
+        }
+        flow.start();
+        oauthBtn.setEnabled(false);
+        state.setText("正在打开浏览器，登录并点「允许」后这里会自动继续…");
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(flow.authUrl)));
+        } catch (Exception e) {
+            state.setText("⚠ 手机上没有能打开网页的浏览器");
+            oauthBtn.setEnabled(true);
+            flow.close();
+            return;
+        }
+        final String label = OAuth.labelOf(provider);
+        App.io(() -> {
+            try {
+                final org.json.JSONObject token = flow.await();
+                final String stored = OAuth.storeToken(MainActivity.this, token);
+                final String who = OAuth.emailOf(token);
+                App.ui(() -> {
+                    acc.oauth = provider;
+                    acc.oauthSecret = stored;
+                    if (email.getText().toString().trim().isEmpty() && !who.isEmpty()) email.setText(who);
+                    password.setText("");
+                    password.setEnabled(false);
+                    password.setHint("已授权，不需要密码");
+                    oauthBtn.setEnabled(true);
+                    oauthBtn.setText("重新授权（" + label + "）");
+                    state.setText("✅ 已授权" + (who.isEmpty() ? "" : "：" + who) + "，点「保存并收取」即可");
+                });
+            } catch (final Exception e) {
+                App.ui(() -> {
+                    oauthBtn.setEnabled(true);
+                    state.setText("❌ " + e.getMessage());
+                });
+            }
+        });
+    }
+
+    private void testOAuthConnection(String host, int port, Db.Account acc) {
+        Ui.toast(this, "正在用授权测试…");
+        App.io(() -> {
+            String message;
+            Imap imap = new Imap();
+            try {
+                imap.connect(host, port, 20000);
+                String user = acc.username.isEmpty() ? acc.email : acc.username;
+                Imap.Reply r = imap.authXoauth2(user, OAuth.accessToken(MainActivity.this, acc));
+                message = r.ok ? "授权有效，可以收信了" : Sync.friendly(r.joined());
+            } catch (Exception e) {
+                message = Sync.friendly(String.valueOf(e.getMessage()));
+            } finally {
+                imap.close();
+            }
+            final String text = message;
+            App.ui(() -> Ui.toast(MainActivity.this, text));
+        });
+    }
+
+    /** 授权应用设置：填 Google / Microsoft 的客户端 ID。 */
+    private void showOAuthSettings(String focus) {
+        LinearLayout box = Ui.column(this);
+        box.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+        box.addView(Ui.text(this, "Gmail 与 Outlook 的浏览器授权需要一个自己的应用凭据，"
+                + "填一次即可，之后每个账户点「授权登录」就能弹浏览器。", 11.5f, Ui.TEXT_SUB, false));
+        final EditText googleId = Ui.input(this, "Google 客户端 ID");
+        final EditText googleSecret = Ui.input(this, "Google 客户端密钥");
+        googleId.setText(OAuth.clientId(this, OAuth.GOOGLE));
+        googleSecret.setText(OAuth.clientSecret(this, OAuth.GOOGLE));
+        box.addView(Ui.text(this, "Google", 14, Ui.TEXT, true));
+        box.addView(googleId);
+        box.addView(googleSecret);
+        box.addView(Ui.text(this, OAuthCore.provider(OAuth.GOOGLE).help, 11, Ui.TEXT_SUB, false));
+
+        final EditText msId = Ui.input(this, "Microsoft 客户端 ID");
+        final EditText msSecret = Ui.input(this, "Microsoft 客户端密钥（可留空）");
+        msId.setText(OAuth.clientId(this, OAuth.MICROSOFT));
+        msSecret.setText(OAuth.clientSecret(this, OAuth.MICROSOFT));
+        box.addView(Ui.text(this, "Microsoft", 14, Ui.TEXT, true));
+        box.addView(msId);
+        box.addView(msSecret);
+        box.addView(Ui.text(this, OAuthCore.provider(OAuth.MICROSOFT).help, 11, Ui.TEXT_SUB, false));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("授权应用设置")
+                .setView(scroll)
+                .setPositiveButton("保存", (d, w) -> {
+                    OAuth.setClient(this, OAuth.GOOGLE, googleId.getText().toString(),
+                            googleSecret.getText().toString());
+                    OAuth.setClient(this, OAuth.MICROSOFT, msId.getText().toString(),
+                            msSecret.getText().toString());
+                    Ui.toast(this, "已保存，回到账户里点「授权登录」");
+                })
+                .setNegativeButton("取消", null)
+                .create();
+        dialog.show();
+        decorate(dialog);
     }
 
     // ------------------------------------------------------------ 规则

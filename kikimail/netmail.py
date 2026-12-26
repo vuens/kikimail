@@ -15,6 +15,7 @@ import time
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parsedate_to_datetime
 
+from . import oauth
 from .version import APP_VERSION
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -146,6 +147,19 @@ class ImapSession:
         except (socket.gaierror, OSError, ssl.SSLError) as exc:
             raise MailError(f"连不上 {host}:{port}（{exc}）") from exc
         user = (self.acc.get("username") or self.acc.get("email") or "").strip()
+        provider = (self.acc.get("oauth") or "").strip()
+        if provider:
+            try:
+                token = oauth.access_token(self.acc)
+            except oauth.OAuthError as exc:
+                raise MailError(str(exc)) from exc
+            blob = oauth.xoauth2_string(user, token).encode()
+            try:
+                self.conn.authenticate("XOAUTH2", lambda _challenge: blob)
+            except imaplib.IMAP4.error as exc:
+                raise MailError(_friendly(exc)) from exc
+            self._send_id()
+            return self
         pwd = (self.acc.get("password") or "").strip()
         if not pwd:
             raise MailError("账户没有可用密码，请重新填写")
@@ -363,6 +377,7 @@ class SmtpSession:
             raise MailError("没有配置 SMTP 服务器地址")
         user = (self.acc.get("username") or self.acc.get("email") or "").strip()
         pwd = (self.acc.get("password") or "").strip()
+        provider = (self.acc.get("oauth") or "").strip()
         ctx = ssl.create_default_context()
         conn = None
         try:
@@ -373,10 +388,18 @@ class SmtpSession:
                 conn.ehlo()
                 conn.starttls(context=ctx)
                 conn.ehlo()
-            conn.login(user, pwd)
+            if provider:
+                try:
+                    token = oauth.access_token(self.acc)
+                except oauth.OAuthError as exc:
+                    raise MailError(str(exc)) from exc
+                auth_str = oauth.xoauth2_string(user, token)
+                conn.auth("XOAUTH2", lambda challenge=None: auth_str)
+            else:
+                conn.login(user, pwd)
             conn.send_message(msg)
         except smtplib.SMTPAuthenticationError as exc:
-            raise MailError("SMTP 认证失败：请确认密码/授权码；Outlook 需要「应用密码」，Gmail 需要「应用专用密码」。") from exc
+            raise MailError("SMTP 认证失败：请确认密码/授权码；Outlook 需要「授权登录」或应用密码，Gmail 需要应用专用密码。") from exc
         except (smtplib.SMTPException, OSError) as exc:
             raise MailError(f"发送失败：{exc}") from exc
         finally:

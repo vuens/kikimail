@@ -52,6 +52,7 @@ public class CoreTest {
         imapTests();
         smtpTests();
         queryTests();
+        oauthTests();
         System.out.println();
         System.out.println("通过 " + pass + " 项，失败 " + fail + " 项");
         if (fail > 0) System.exit(1);
@@ -456,5 +457,230 @@ public class CoreTest {
         boolean sawAuth = false;
         for (String c : server.commands) if (c.startsWith("__user=")) sawAuth = true;
         ok("AUTH 用户名已发送", sawAuth);
+    }
+
+    // ------------------------------------------------------------ OAuth / XOAUTH2
+    private static class FakeImapOauth implements Runnable {
+        final ServerSocket server;
+        volatile String seenAuth;
+        volatile String error;
+
+        FakeImapOauth() throws IOException {
+            server = new ServerSocket(0);
+        }
+
+        int port() {
+            return server.getLocalPort();
+        }
+
+        @Override
+        public void run() {
+            try (Socket s = server.accept()) {
+                InputStream in = new BufferedInputStream(s.getInputStream());
+                OutputStream out = s.getOutputStream();
+                out.write("* OK [CAPABILITY IMAP4rev1 AUTH=XOAUTH2] fake ready\r\n"
+                        .getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                while (true) {
+                    String line = readLine(in);
+                    if (line == null) break;
+                    int sp = line.indexOf(' ');
+                    String tag = sp < 0 ? line : line.substring(0, sp);
+                    String cmd = sp < 0 ? "" : line.substring(sp + 1);
+                    String upper = cmd.toUpperCase(Locale.US);
+                    if (upper.startsWith("AUTHENTICATE")) {
+                        seenAuth = cmd;
+                        out.write((tag + " OK AUTHENTICATE completed\r\n").getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                    } else if (upper.startsWith("ID")) {
+                        out.write(("* ID (\"name\" \"fake\")\r\n" + tag + " OK ID completed\r\n")
+                                .getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                    } else if (upper.startsWith("LOGOUT")) {
+                        out.write(("* BYE bye\r\n" + tag + " OK LOGOUT completed\r\n")
+                                .getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                        break;
+                    } else {
+                        out.write((tag + " OK done\r\n").getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                    }
+                }
+            } catch (Exception e) {
+                error = e.toString();
+            }
+        }
+    }
+
+    private static class FakeSmtpOauth implements Runnable {
+        final ServerSocket server;
+        volatile String seenAuth;
+        volatile String error;
+
+        FakeSmtpOauth() throws IOException {
+            server = new ServerSocket(0);
+        }
+
+        int port() {
+            return server.getLocalPort();
+        }
+
+        @Override
+        public void run() {
+            try (Socket s = server.accept()) {
+                InputStream in = new BufferedInputStream(s.getInputStream());
+                OutputStream out = s.getOutputStream();
+                out.write("220 fake ESMTP\r\n".getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                while (true) {
+                    String line = readLine(in);
+                    if (line == null) break;
+                    String upper = line.toUpperCase(Locale.US);
+                    if (upper.startsWith("EHLO") || upper.startsWith("HELO")) {
+                        out.write("250-fake greets you\r\n250-AUTH XOAUTH2\r\n250 8BITMIME\r\n"
+                                .getBytes(StandardCharsets.UTF_8));
+                    } else if (upper.startsWith("AUTH XOAUTH2")) {
+                        seenAuth = line;
+                        out.write("235 Authentication succeeded\r\n".getBytes(StandardCharsets.UTF_8));
+                    } else if (upper.startsWith("AUTH LOGIN")) {
+                        out.write("535 bad credentials\r\n".getBytes(StandardCharsets.UTF_8));
+                    } else if (upper.startsWith("QUIT")) {
+                        out.write("221 Bye\r\n".getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                        break;
+                    } else {
+                        out.write("250 OK\r\n".getBytes(StandardCharsets.UTF_8));
+                    }
+                    out.flush();
+                }
+            } catch (Exception e) {
+                error = e.toString();
+            }
+        }
+    }
+
+    private static void oauthTests() throws Exception {
+        System.out.println("▶ 授权登录（OAuth2）");
+
+        eq("识别 gmail", OAuthCore.providerForEmail("a@gmail.com"), "google");
+        eq("识别 googlemail", OAuthCore.providerForEmail("a@googlemail.com"), "google");
+        eq("识别 live", OAuthCore.providerForEmail("a@live.com"), "microsoft");
+        eq("识别 outlook", OAuthCore.providerForEmail("a@outlook.com"), "microsoft");
+        eq("识别 hotmail", OAuthCore.providerForEmail("a@hotmail.com"), "microsoft");
+        eq("识别 msn", OAuthCore.providerForEmail("a@msn.com"), "microsoft");
+        eq("QQ 不走授权", OAuthCore.providerForEmail("a@qq.com"), "");
+        eq("识别忽略大小写", OAuthCore.providerForEmail(" A@GMAIL.COM "), "google");
+        ok("isOAuthEmail", OAuthCore.isOAuthEmail("a@live.com") && !OAuthCore.isOAuthEmail("a@163.com"));
+
+        String verifier = OAuthCore.verifier();
+        ok("verifier 足够长", verifier.length() >= 43);
+        ok("verifier 只用 urlsafe 字符", verifier.matches("[A-Za-z0-9_-]+"));
+        ok("两次 verifier 不同", !OAuthCore.verifier().equals(OAuthCore.verifier()));
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        String want = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(md.digest(verifier.getBytes(StandardCharsets.US_ASCII)));
+        eq("challenge 是 S256", OAuthCore.challenge(verifier), want);
+
+        String url = OAuthCore.authUrl("google", "cid.apps.googleusercontent.com",
+                "http://127.0.0.1:8123/callback", "st4te", "ch4llenge");
+        contains("Google 授权端点", url, "https://accounts.google.com/o/oauth2/v2/auth?");
+        java.util.Map<String, String> q = OAuthCore.parseQuery(url.substring(url.indexOf('?') + 1));
+        eq("带 response_type=code", q.get("response_type"), "code");
+        eq("带 PKCE S256", q.get("code_challenge_method"), "S256");
+        eq("带 challenge", q.get("code_challenge"), "ch4llenge");
+        eq("带 state", q.get("state"), "st4te");
+        eq("带回环 redirect_uri", q.get("redirect_uri"), "http://127.0.0.1:8123/callback");
+        eq("Google 带 offline", q.get("access_type"), "offline");
+        contains("Google scope 含 mail", q.get("scope"), "https://mail.google.com/");
+
+        String msUrl = OAuthCore.authUrl("microsoft", "cid-ms",
+                "http://127.0.0.1:9000/callback", "s", "c");
+        contains("微软走 common 端点", msUrl, "login.microsoftonline.com/common");
+        java.util.Map<String, String> mq = OAuthCore.parseQuery(msUrl.substring(msUrl.indexOf('?') + 1));
+        contains("微软 scope 含 offline_access", mq.get("scope"), "offline_access");
+        contains("微软 scope 含 IMAP", mq.get("scope"), "IMAP.AccessAsUser.All");
+        contains("微软 scope 含 SMTP", mq.get("scope"), "SMTP.Send");
+
+        java.util.Map<String, String> cb = OAuthCore.parseQuery("?code=abc&state=xyz");
+        eq("解析回调 code", cb.get("code"), "abc");
+        eq("解析回调 state", cb.get("state"), "xyz");
+        eq("解析回调 error", OAuthCore.parseQuery("error=access_denied").get("error"), "access_denied");
+        eq("回调值会解码", OAuthCore.parseQuery("code=a%20b").get("code"), "a b");
+
+        String[] target = OAuthCore.requestTarget("GET /callback?code=abc&state=xyz HTTP/1.1");
+        eq("请求行路径", target[0], "/callback");
+        eq("请求行 query", target[1], "code=abc&state=xyz");
+        eq("路径尾斜杠归一", OAuthCore.requestTarget("GET /callback/?code=1 HTTP/1.1")[0], "/callback");
+        eq("非回调路径", OAuthCore.requestTarget("GET /favicon.ico HTTP/1.1")[0], "/favicon.ico");
+
+        String blob = OAuthCore.xoauth2("a@live.com", "TOKEN");
+        eq("XOAUTH2 串格式", blob, "user=a@live.com\u0001auth=Bearer TOKEN\u0001\u0001");
+        eq("XOAUTH2 base64 可逆", new String(Base64.getDecoder().decode(
+                OAuthCore.xoauth2Base64("a@live.com", "TOKEN")), StandardCharsets.UTF_8), blob);
+
+        java.util.Map<String, String> tp = OAuthCore.tokenPayload("cid", "sec", "code1",
+                "http://127.0.0.1:1/callback", "ver");
+        eq("换票 grant_type", tp.get("grant_type"), "authorization_code");
+        eq("换票带 verifier", tp.get("code_verifier"), "ver");
+        eq("换票带 secret", tp.get("client_secret"), "sec");
+        java.util.Map<String, String> tp2 = OAuthCore.tokenPayload("cid", "", "code1",
+                "http://127.0.0.1:1/callback", "ver");
+        ok("公共客户端不带 secret", !tp2.containsKey("client_secret"));
+
+        java.util.Map<String, String> rp = OAuthCore.refreshPayload("microsoft", "cid", "", "rt");
+        eq("刷新 grant_type", rp.get("grant_type"), "refresh_token");
+        eq("刷新带 refresh_token", rp.get("refresh_token"), "rt");
+        contains("微软刷新带 scope", rp.get("scope"), "offline_access");
+        ok("Google 刷新不带 scope", !OAuthCore.refreshPayload("google", "cid", "s", "rt").containsKey("scope"));
+
+        String form = OAuthCore.formEncode(tp);
+        contains("表单编码 client_id", form, "client_id=cid");
+        contains("表单编码 code", form, "code=code1");
+
+        // IMAP：AUTHENTICATE XOAUTH2 走假服务器
+        FakeImapOauth imapServer = new FakeImapOauth();
+        Thread it = new Thread(imapServer);
+        it.setDaemon(true);
+        it.start();
+        Imap imap = new Imap();
+        imap.connectPlainForTest("127.0.0.1", imapServer.port(), 5000);
+        Imap.Reply auth = imap.authXoauth2("a@live.com", "AT-9");
+        ok("IMAP XOAUTH2 登录", auth.ok);
+        contains("IMAP 发出 AUTHENTICATE", imapServer.seenAuth, "AUTHENTICATE XOAUTH2 ");
+        String sent = imapServer.seenAuth == null ? ""
+                : imapServer.seenAuth.substring(imapServer.seenAuth.indexOf("XOAUTH2 ") + "XOAUTH2 ".length()).trim();
+        eq("IMAP 初始响应是 XOAUTH2 串", new String(Base64.getDecoder().decode(sent), StandardCharsets.UTF_8),
+                OAuthCore.xoauth2("a@live.com", "AT-9"));
+        imap.logout();
+        ok("IMAP 授权连接无异常", imapServer.error == null);
+
+        // SMTP：AUTH XOAUTH2 走假服务器
+        FakeSmtpOauth smtpServer = new FakeSmtpOauth();
+        Thread st = new Thread(smtpServer);
+        st.setDaemon(true);
+        st.start();
+        Smtp smtp = new Smtp();
+        smtp.connectPlainForTest("127.0.0.1", smtpServer.port(), 5000);
+        smtp.authXoauth2("a@live.com", "AT-9");
+        ok("SMTP AUTH XOAUTH2 成功", true);
+        contains("SMTP 发出 AUTH XOAUTH2", smtpServer.seenAuth, "AUTH XOAUTH2 ");
+        smtp.quit();
+        ok("SMTP 授权连接无异常", smtpServer.error == null);
+
+        // 服务器拒绝时别吞掉
+        FakeSmtpOauth denyServer = new FakeSmtpOauth();
+        Thread dt = new Thread(denyServer);
+        dt.setDaemon(true);
+        dt.start();
+        Smtp deny = new Smtp();
+        deny.connectPlainForTest("127.0.0.1", denyServer.port(), 5000);
+        String message = "";
+        try {
+            deny.login("a@live.com", "wrong");
+        } catch (IOException e) {
+            message = String.valueOf(e.getMessage());
+        }
+        contains("AUTH 失败提示授权登录", message, "授权登录");
+        deny.quit();
     }
 }

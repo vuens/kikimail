@@ -299,10 +299,133 @@ def test_snooze_and_attach():
     store.close()
 
 
+def test_oauth():
+    import base64
+    import hashlib
+    import string
+    import urllib.parse
+
+    from kikimail import netmail, oauth
+
+    check("识别 gmail", oauth.provider_for_email("a@gmail.com") == "google")
+    check("识别 live", oauth.provider_for_email("a@live.com") == "microsoft")
+    check("识别 outlook", oauth.provider_for_email("a@outlook.com") == "microsoft")
+    check("识别 hotmail", oauth.provider_for_email("a@hotmail.com") == "microsoft")
+    check("识别 msn", oauth.provider_for_email("a@msn.com") == "microsoft")
+    check("qq 不走授权", oauth.provider_for_email("a@qq.com") == "")
+    check("授权识别忽略大小写", oauth.provider_for_email(" A@GMAIL.COM ") == "google")
+
+    verifier = oauth.make_verifier()
+    expect = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode().rstrip("=")
+    check("verifier 长度够 PKCE", len(verifier) >= 43, str(len(verifier)))
+    check("verifier 只用 urlsafe 字符", set(verifier) <= set(string.ascii_letters + string.digits + "-_"))
+    check("两次 verifier 不同", oauth.make_verifier() != oauth.make_verifier())
+    check("challenge 是 S256", oauth.challenge_of(verifier) == expect)
+
+    url = oauth.build_auth_url("google", "cid.apps.googleusercontent.com",
+                               "http://127.0.0.1:8123/callback", "st4te", "ch4llenge")
+    parsed = urllib.parse.urlparse(url)
+    q = urllib.parse.parse_qs(parsed.query)
+    check("Google 授权端点是 accounts.google.com", parsed.netloc == "accounts.google.com", url)
+    check("带 response_type=code", q["response_type"] == ["code"], url)
+    check("带 PKCE S256", q["code_challenge_method"] == ["S256"])
+    check("带 state", q["state"] == ["st4te"])
+    check("带回环 redirect_uri", q["redirect_uri"] == ["http://127.0.0.1:8123/callback"])
+    check("Google 带 offline", q.get("access_type") == ["offline"])
+    check("Google scope 含 mail", "https://mail.google.com/" in q["scope"][0])
+
+    murl = oauth.build_auth_url("microsoft", "cid-ms", "http://127.0.0.1:9000/callback", "s", "c")
+    mq = urllib.parse.parse_qs(urllib.parse.urlparse(murl).query)
+    check("微软走 common 端点", "login.microsoftonline.com/common" in murl, murl)
+    check("微软 scope 含 offline_access", "offline_access" in mq["scope"][0])
+    check("微软 scope 含 IMAP", "IMAP.AccessAsUser.All" in mq["scope"][0])
+    check("微软 scope 含 SMTP", "SMTP.Send" in mq["scope"][0])
+
+    cb = oauth.parse_callback("?code=abc&state=xyz")
+    check("解析回调 code/state", cb == {"code": "abc", "state": "xyz"}, str(cb))
+    check("解析回调 error", oauth.parse_callback("error=access_denied&error_description=no")["error"] == "access_denied")
+
+    tp = oauth.token_payload("google", "cid", "sec", "code1", "http://127.0.0.1:1/callback", "ver")
+    check("换票 grant_type", tp["grant_type"] == "authorization_code")
+    check("换票带 verifier", tp["code_verifier"] == "ver")
+    check("换票带 secret", tp.get("client_secret") == "sec")
+    tp2 = oauth.token_payload("microsoft", "cid", "", "code1", "http://127.0.0.1:1/callback", "ver")
+    check("公共客户端不带 secret", "client_secret" not in tp2, str(tp2))
+
+    rp = oauth.refresh_payload("microsoft", "cid", "", "rt")
+    check("刷新带 refresh_token", rp["refresh_token"] == "rt" and rp["grant_type"] == "refresh_token")
+    check("微软刷新带 scope", "offline_access" in rp.get("scope", ""))
+    check("Google 刷新不带 scope", "scope" not in oauth.refresh_payload("google", "cid", "s", "rt"))
+
+    xs = oauth.xoauth2_string("a@live.com", "TOKEN")
+    check("XOAUTH2 串格式", xs == "user=a@live.com\x01auth=Bearer TOKEN\x01\x01", repr(xs))
+
+    blob = oauth.store_token("google", {"refresh_token": "rt-1", "email": "a@gmail.com"})
+    info = oauth.load_token(blob)
+    check("令牌加密后落库", bool(blob) and blob != "rt-1" and "rt-1" not in blob, blob[:16])
+    check("令牌能解回 refresh_token", info.get("refresh_token") == "rt-1", str(info))
+    check("令牌能解回邮箱", info.get("email") == "a@gmail.com")
+    check("空令牌解出空字典", oauth.load_token("") == {})
+
+    store = Store(os.path.join(tempfile.mkdtemp(prefix="kk-oauth-"), "m.db"))
+    acc_id = store.save_account({"email": "a@gmail.com", "imap_host": "imap.gmail.com",
+                                 "smtp_host": "smtp.gmail.com", "oauth": "google",
+                                 "oauth_secret": blob})
+    row = store.account(acc_id)
+    check("账户表存 oauth 服务商", row["oauth"] == "google", str(row["oauth"]))
+    check("账户表存 oauth_secret", row["oauth_secret"] == blob)
+    check("OAuth 账户可以没有密码", (row["secret"] or "") == "")
+    store.close()
+
+    # IMAP 应走 XOAUTH2（用假的连接对象顶掉网络层）
+    seen: dict = {}
+
+    class FakeIMAP:
+        def __init__(self, *a, **k):
+            pass
+
+        def authenticate(self, mech, callback):
+            seen["mech"] = mech
+            seen["blob"] = callback(None)
+            return "OK", [b""]
+
+        def logout(self):
+            pass
+
+    old_imap = netmail.imaplib.IMAP4_SSL
+    old_token = oauth.access_token
+    netmail.imaplib.IMAP4_SSL = FakeIMAP
+    oauth.access_token = lambda acc, force=False: "AT-9"
+    try:
+        netmail.ImapSession({"email": "a@live.com", "username": "a@live.com",
+                             "imap_host": "outlook.office365.com", "imap_port": 993,
+                             "oauth": "microsoft", "oauth_secret": blob}).open()
+        check("IMAP 用 XOAUTH2", seen.get("mech") == "XOAUTH2", str(seen.get("mech")))
+        check("IMAP 认证串带令牌", b"auth=Bearer AT-9" in (seen.get("blob") or b""), str(seen.get("blob")))
+        check("IMAP 认证串带用户名", b"user=a@live.com" in (seen.get("blob") or b""))
+
+        oauth.access_token = lambda acc, force=False: (_ for _ in ()).throw(oauth.OAuthError("还没有完成授权"))
+        try:
+            netmail.ImapSession({"email": "a@gmail.com", "imap_host": "imap.gmail.com",
+                                 "oauth": "google", "oauth_secret": ""}).open()
+            check("未授权账户应报错", False)
+        except netmail.MailError as exc:
+            check("未授权账户提示重新授权", "授权" in str(exc), str(exc))
+    finally:
+        netmail.imaplib.IMAP4_SSL = old_imap
+        oauth.access_token = old_token
+
+    try:
+        oauth.LoginFlow("google", "")
+        check("缺客户端 ID 应报错", False)
+    except oauth.OAuthError:
+        check("缺客户端 ID 应报错", True)
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
-               test_autostart, test_query_syntax, test_snooze_and_attach):
+               test_autostart, test_query_syntax, test_snooze_and_attach, test_oauth):
         print(f"▶ {fn.__name__}")
         fn()
     print()

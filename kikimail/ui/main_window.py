@@ -20,7 +20,7 @@ from ..mailparse import fmt_full_date, fmt_size
 from ..version import APP_BUILD, APP_NAME, APP_NAME_CN, APP_VERSION
 from . import theme
 from .dialogs import (
-    AboutDialog, AccountDialog, AttachmentsDialog, ComposeDialog, PreferencesDialog,
+    AboutDialog, AccountDialog, AttachmentsDialog, ComposeDialog, OAuthClientsDialog, PreferencesDialog,
     RulesDialog, ShortcutsDialog,
 )
 from .widgets import MailReader, MessageListView, app_icon, badge_icon, dot_icon
@@ -328,6 +328,7 @@ class MainWindow(QMainWindow):
         m_file = bar.addMenu("文件")
         m_file.addAction(self._action("添加账户…", self.add_account))
         m_file.addAction(self._action("查看账户设置…", self.edit_account))
+        m_file.addAction(self._action("授权登录设置…", self.oauth_clients))
         m_file.addSeparator()
         m_file.addAction(self._action("收取全部邮件", self.sync_all, "F5"))
         m_file.addSeparator()
@@ -850,6 +851,9 @@ class MainWindow(QMainWindow):
         dlg = PreferencesDialog(self.store, self)
         dlg.applied.connect(self._apply_preferences)
         dlg.exec()
+
+    def oauth_clients(self):
+        OAuthClientsDialog(self).exec()
 
     def _apply_preferences(self):
         self._reset_auto_timer()

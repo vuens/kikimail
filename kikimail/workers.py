@@ -304,3 +304,10 @@ def verify_account_dict(acc: dict, progress=None) -> dict:
     work["password"] = work.get("password") or secret.decrypt(work.get("secret") or "")
     text = test_account(work)
     return {"text": text}
+
+
+def oauth_wait(flow, progress=None) -> dict:
+    """在后台线程里等浏览器回跳，拿到授权码后换 token。"""
+    if progress:
+        progress("等待浏览器授权…")
+    return flow.wait()

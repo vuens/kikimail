@@ -98,6 +98,12 @@ public class Smtp {
         expect(235);
     }
 
+    /** 授权登录：AUTH XOAUTH2 <base64>。 */
+    public void authXoauth2(String user, String token) throws IOException {
+        command("AUTH XOAUTH2 " + OAuthCore.xoauth2Base64(user, token));
+        expect(235);
+    }
+
     public void sendRaw(String from, List<String> recipients, byte[] raw) throws IOException {
         command("MAIL FROM:<" + from + ">");
         expect(250);
@@ -180,8 +186,8 @@ public class Smtp {
         }
         if (got != code) {
             String joined = String.join(" ", all);
-            if (got == 535 || got == 534) {
-                throw new IOException("SMTP 认证失败：请确认密码/授权码（Outlook 用应用密码，Gmail 用应用专用密码）。" + joined);
+            if (got == 535 || got == 534 || got == 530) {
+                throw new IOException("SMTP 认证失败：Outlook 请用「授权登录」，Gmail 用应用专用密码。" + joined);
             }
             throw new IOException("SMTP 错误 " + got + "：" + joined);
         }
