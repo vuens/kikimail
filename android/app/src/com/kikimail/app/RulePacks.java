@@ -45,6 +45,24 @@ public class RulePacks {
         }
     }
 
+    /** Gitee contents 接口返回 base64，取出来当文本。 */
+    public static String giteeGet(String url) throws Exception {
+        String json = get(url);
+        JSONObject obj = new JSONObject(json);
+        String content = obj.optString("content", "");
+        if (content.isEmpty()) throw new RuntimeException("Gitee 返回里没有内容");
+        byte[] raw = android.util.Base64.decode(content, android.util.Base64.DEFAULT);
+        return new String(raw, "UTF-8");
+    }
+
+    private static String fetchSource(String[] src, String file) throws Exception {
+        if ("gitee".equals(src[1])) {
+            String name = file.isEmpty() ? "packs.json" : file;
+            return giteeGet(RulePackCore.giteeFileUrl(src[2], name));
+        }
+        return get(file.isEmpty() ? src[2] : RulePackCore.packUrl(src[2], file));
+    }
+
     // ------------------------------------------------------------ 安装
     public static int install(Db db, JSONObject pack) throws Exception {
         String pid = pack.getString("id");
@@ -116,15 +134,15 @@ public class RulePacks {
     public static Result sync(Context ctx, Db db) {
         Result res = new Result();
         String indexText = null;
-        String indexUrl = null;
+        String[] indexSrc = null;
         String lastErr = "";
-        for (String url : RulePackCore.INDEX_URLS) {
+        for (String[] one : RulePackCore.SOURCES) {
             try {
-                indexText = get(url);
-                indexUrl = url;
+                indexText = fetchSource(one, "");
+                indexSrc = one;
                 break;
             } catch (Exception e) {
-                lastErr = e.getClass().getSimpleName() + ": " + e.getMessage();
+                lastErr = one[0] + ": " + e.getClass().getSimpleName() + ": " + e.getMessage();
             }
         }
         if (indexText == null) {
@@ -144,7 +162,7 @@ public class RulePacks {
             for (JSONObject item : RulePackCore.packs(index)) {
                 String pid = item.optString("id");
                 try {
-                    String text = get(RulePackCore.packUrl(indexUrl, item.optString("file")));
+                    String text = fetchSource(indexSrc, item.optString("file"));
                     JSONObject pack = RulePackCore.parsePack(text, pid);
                     int n = install(db, pack);
                     res.packs++;

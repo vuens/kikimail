@@ -214,20 +214,35 @@ if (-not $SkipRelease) {
         $geApi = "https://gitee.com/api/v5/repos/$geOwner/$geRepo/releases"
         try {
             $grel = Invoke-RestMethod -Uri "$geApi/tags/$tag" -Headers $geHeaders -ErrorAction Stop
-            Info "已存在（id=$($grel.id)），跳过创建"
         } catch {
-            # Gitee 建 Release 必须发 JSON（表单会 400 且返回里没有 id）
-            $payload = @{ tag_name = $tag; name = "KikiMail $appVersion"; body = $note; prerelease = $false; target_commitish = "main" } | ConvertTo-Json -Compress
-            $grel = Invoke-RestMethod -Method Post -Uri $geApi -Headers $geHeaders -Body ([Text.Encoding]::UTF8.GetBytes($payload)) -ContentType "application/json; charset=utf-8"
-            Info "已创建 id=$($grel.id)"
+            $grel = $null
         }
         if (-not $grel.id) {
-            # 兜底：拿不到 id 就再按 tag 查一次，别带着空 id 去传附件
+            # Gitee 建 Release 必须发 JSON（表单会 400 且返回里没有 id）；
+            # 也要处理 /releases/tags 回了 200 却没有 id 的情况。
+            $payload = @{ tag_name = $tag; name = "KikiMail $appVersion"; body = $note; prerelease = $false; target_commitish = "main" } | ConvertTo-Json -Compress
+            try {
+                $grel = Invoke-RestMethod -Method Post -Uri $geApi -Headers $geHeaders -Body ([Text.Encoding]::UTF8.GetBytes($payload)) -ContentType "application/json; charset=utf-8" -ErrorAction Stop
+                Info "已创建 id=$($grel.id)"
+            } catch {
+                Write-Host "    ! 建 Release 失败：$($_.Exception.Message)" -ForegroundColor Yellow
+                $grel = $null
+            }
+        } else {
+            Info "已存在（id=$($grel.id)），跳过创建"
+        }
+        if (-not $grel.id) {
+            # 最后一招：从列表里按 tag 找，避免带着空 id 去传附件
             Start-Sleep -Seconds 2
-            $grel = Invoke-RestMethod -Uri "$geApi/tags/$tag" -Headers $geHeaders -ErrorAction Stop
-            Info "重新取到 id=$($grel.id)"
+            $list = Invoke-RestMethod -Uri "$geApi`?access_token=$geToken" -ErrorAction SilentlyContinue
+            $grel = $list | Where-Object { $_.tag_name -eq $tag } | Select-Object -First 1
+            if ($grel.id) { Info "从列表取到 id=$($grel.id)" }
+        }
+        if (-not $grel.id) {
+            Write-Host "    ! 拿不到 Release id，跳过附件上传" -ForegroundColor Yellow
         }
         foreach ($f in $assets) {
+            if (-not $grel.id) { break }
             if ($grel.assets | Where-Object { $_.name -eq $f.Name }) { Info "附件已存在：$($f.Name)"; continue }
             $uploaded = $false
             foreach ($attempt in 1..3) {

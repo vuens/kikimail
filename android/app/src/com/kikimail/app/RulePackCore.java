@@ -14,10 +14,22 @@ import java.util.regex.Pattern;
  */
 public class RulePackCore {
 
-    public static final String[] INDEX_URLS = {
-            "https://raw.githubusercontent.com/vuens/kikimail/main/rules/packs.json",
-            "https://gitee.com/vuens/kikimail/raw/main/rules/packs.json",
+    public static final String CDN = "https://cdn.jsdelivr.net/gh/vuens/kikimail@main/rules/";
+    public static final String GH_RAW = "https://raw.githubusercontent.com/vuens/kikimail/main/rules/";
+    public static final String GITEE_API = "https://gitee.com/api/v5/repos/vuens/kikimail/contents/rules/";
+
+    /** {名字, 类型(raw/gitee), 索引地址}；按顺序试，jsdelivr 在国内最快。 */
+    public static final String[][] SOURCES = {
+            {"jsdelivr", "raw", CDN + "packs.json"},
+            {"github", "raw", GH_RAW + "packs.json"},
+            {"gitee", "gitee", GITEE_API + "packs.json"},
     };
+
+    /** gitee contents 接口：索引和包文件都在同一个目录下。 */
+    public static String giteeFileUrl(String index, String file) {
+        int i = index.lastIndexOf('/');
+        return (i < 0 ? index : index.substring(0, i + 1)) + file + "?ref=main";
+    }
     public static final String AUTO_KEY = "rulepacks_auto";
     public static final String LAST_KEY = "rulepacks_last";
     public static final String META_KEY = "rulepacks_meta";

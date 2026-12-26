@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import pathlib
 import time
@@ -18,10 +19,19 @@ import urllib.request
 from .config import app_home
 from .rules import ACTIONS, FIELDS, OPS
 
-INDEX_URLS = (
-    "https://raw.githubusercontent.com/vuens/kikimail/main/rules/packs.json",
-    "https://gitee.com/vuens/kikimail/raw/main/rules/packs.json",
+GH = "https://cdn.jsdelivr.net/gh/vuens/kikimail@main/rules/"
+GH_RAW = "https://raw.githubusercontent.com/vuens/kikimail/main/rules/"
+GITEE_API = "https://gitee.com/api/v5/repos/vuens/kikimail/contents/rules/"
+
+# 按顺序试：jsdelivr（国内直连稳定）→ GitHub raw → Gitee API（base64 取内容）
+SOURCES = (
+    {"name": "jsdelivr", "kind": "raw", "index": GH + "packs.json"},
+    {"name": "github", "kind": "raw", "index": GH_RAW + "packs.json"},
+    {"name": "gitee", "kind": "gitee", "index": GITEE_API + "packs.json"},
 )
+
+# 老代码里按名字引用的入口，保留成第一个源的地址
+INDEX_URLS = tuple(s["index"] for s in SOURCES)
 
 CACHE_NAME = "rulepacks.json"
 AUTO_KEY = "rulepacks_auto"
@@ -35,9 +45,26 @@ def cache_path() -> pathlib.Path:
 
 
 def _get(url: str, timeout: int = 15) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "KikiMail"})
+    req = urllib.request.Request(url, headers={"User-Agent": "KikiMail", "Accept": "*/*"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
+
+
+def _gitee_file(url: str, timeout: int = 15) -> bytes:
+    """Gitee contents 接口：{content: base64, encoding: base64}。"""
+    data = json.loads(_get(url + "?ref=main", timeout).decode("utf-8"))
+    content = data.get("content") or ""
+    return base64.b64decode(content)
+
+
+def fetch_text(src: dict, file: str = "", timeout: int = 15) -> str:
+    """按源类型取索引或某个包文件，统一返回 UTF-8 文本。"""
+    if src["kind"] == "raw":
+        url = src["index"] if not file else pack_url(src["index"], file)
+        return _get(url, timeout).decode("utf-8-sig")
+    # gitee：索引是 .../contents/rules/packs.json，包文件同目录
+    base = src["index"].rsplit("/", 1)[0] + "/"
+    return _gitee_file(base + (file or "packs.json"), timeout).decode("utf-8-sig")
 
 
 def load_cache() -> dict:
@@ -218,24 +245,23 @@ def pack_state(store, pid: str) -> dict:
 def sync(store, force: bool = True, timeout: int = 15) -> dict:
     """拉索引 → 逐个下载 → 安装。返回 {ok, packs, error}。"""
     cache = load_cache()
-    index, base, err = None, "", ""
-    for url in INDEX_URLS:
+    index, src, err = None, None, ""
+    for one in SOURCES:
         try:
-            index = parse_index(_get(url, timeout))
-            base = url
+            index = parse_index(fetch_text(one, "", timeout))
+            src = one
             break
         except (urllib.error.URLError, OSError, ValueError, json.JSONDecodeError) as exc:
-            err = f"{type(exc).__name__}: {exc}"
+            err = f"{one['name']}: {type(exc).__name__}: {exc}"
     if index is None:
-        # 网络不通：用上次缓存里的索引，至少把已装规则数量报出来
+        # 网络不通：记下失败原因，已装的规则照常生效
         return {"ok": False, "packs": [], "error": err or "网络不可用", "cached": bool(cache)}
 
     result = []
     fetched = {}
     for item in index["packs"]:
-        url = pack_url(base, item["file"])
         try:
-            pack = parse_pack(_get(url, timeout), item["id"])
+            pack = parse_pack(fetch_text(src, item["file"], timeout), item["id"])
         except (urllib.error.URLError, OSError, ValueError, json.JSONDecodeError) as exc:
             result.append({**item, "ok": False, "error": str(exc), "count": 0})
             continue
@@ -250,7 +276,7 @@ def sync(store, force: bool = True, timeout: int = 15) -> dict:
 
     store.set_setting(LAST_KEY, str(int(time.time())))
     store.set_setting("rulepack_meta", json.dumps(fetched, ensure_ascii=False))
-    save_cache({"index": index, "base": base, "packs": fetched, "at": int(time.time())})
+    save_cache({"index": index, "source": src["name"], "packs": fetched, "at": int(time.time())})
     return {"ok": True, "packs": result, "error": "", "cached": False}
 
 

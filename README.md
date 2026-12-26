@@ -98,7 +98,7 @@ IMAP/SMTP 侧用的是标准 `XOAUTH2`：IMAP `AUTHENTICATE XOAUTH2`、SMTP `AUT
 - Windows：菜单「规则 → 规则包…」；安卓：「规则 → 顶部「规则包…」卡片」。
 - 自动更新默认开启（每 3 天一次，启动后在后台跑，失败静默）；对话框里可关掉。
 - 停用是整包停用；包里的单条规则不能改也不能删，避免下次更新被覆盖。
-- 拉取用 GitHub raw，失败自动换 Gitee raw；两边都不通就继续用本地已装的规则，收发信不受影响。
+- 拉取顺序：jsDelivr CDN（国内直连最稳）→ GitHub raw（国内常被挡，会超时）→ Gitee 的 contents 接口（base64 取内容）；全都不通就继续用本地已装的规则，收发信不受影响。
 - 想加规则不用等发版：改 `rules/*.json`、把 `packs.json` 里的 `version` 改一下推上去，客户端下次检查就更新。
 
 ## Windows 版
