@@ -19,6 +19,7 @@
 - **稍后处理**：一键把邮件推到 1 小时后 / 3 小时后 / 明天 9:00 / 下周一 9:00，期间不出现在收件箱，只在侧栏「⏰ 稍后处理」里；到点自动回收件箱并托盘提示。
 - **附件中心**：跨账户列出所有带附件的邮件（附件名 / 主题 / 发件人 / 时间），双击一行跳到那封邮件。
 - **托盘**：图标右下角红底数字徽标＝未读总数（>99 显示 99+）；左键还原窗口、再次双击收回托盘；右键可写邮件 / 收取全部 / 当前邮件标为已读 / 附件中心 / 换风格 / 暂停自动收信 / 开机自动启动 / 偏好设置 / 快捷键 / 退出。
+- **应用内提示**：新邮件、稍后处理到点、收回托盘这些提示改成自己画的小卡片，配色跟着明亮 / 暗黑走——原来那套系统托盘气泡只认 Windows 主题，程序里选了暗黑它照样白底。
 - **正文安全**：HTML 邮件默认拦截远程图片（防追踪像素），点「显示图片」再加载。
 - **本地存储**：SQLite 单文件，密码用系统能力加密（Windows DPAPI / 安卓 AES + 设备标识派生密钥）。
 - **三种外观风格**：明亮 / 暗黑 / 跟随系统，Windows「视图 → 外观风格」、安卓顶部「风格」切换；跟随系统时 Windows 每 3 秒对一次系统深浅色开关，安卓在回到前台时判定。
@@ -29,6 +30,12 @@
 未读数直接画在托盘图标右下角，暂停自动收信时 tooltip 会追加说明；双击图标在「还原窗口 / 收回托盘」间切换。
 
 ![托盘徽标](docs/screenshots/windows-tray-badge.png)
+
+### 应用内提示
+
+右下角浮出的小卡片，暗黑 / 明亮各按当前配色画；点一下立即消失，几秒后自己淡出。
+
+![应用内提示](docs/screenshots/windows-toast.png)
 
 ### 快捷键（F1 随时看）
 
@@ -99,11 +106,12 @@ IMAP/SMTP 侧用的是标准 `XOAUTH2`：IMAP `AUTHENTICATE XOAUTH2`、SMTP `AUT
 - 自动更新默认开启（每 3 天一次，启动后在后台跑，失败静默）；对话框里可关掉。
 - 停用是整包停用；包里的单条规则不能改也不能删，避免下次更新被覆盖。
 - 拉取顺序：jsDelivr CDN（国内直连最稳）→ GitHub raw（国内常被挡，会超时）→ Gitee 的 contents 接口（base64 取内容）；全都不通就继续用本地已装的规则，收发信不受影响。
+- 索引和每个包文件各自都会逐个源重试：某个包在 jsDelivr 冷缓存上取不到，会自动换下一个源补上，不会整包显示「未安装」；真取不到时对话框里会写「未安装（拉取失败）」，鼠标悬停看具体原因，点「检查更新」再试一次。
 - 想加规则不用等发版：改 `rules/*.json`、把 `packs.json` 里的 `version` 改一下推上去，客户端下次检查就更新。
 
 ## Windows 版
 
-**直接用**：解压 `KikiMail-1.4.0-win64.zip`，双击 `KikiMail.exe`。免安装，数据在 `%LOCALAPPDATA%\KikiMail`。
+**直接用**：解压 `KikiMail-1.4.2-win64.zip`，双击 `KikiMail.exe`。免安装，数据在 `%LOCALAPPDATA%\KikiMail`。
 
 **源码运行**：
 
@@ -205,7 +213,7 @@ kikimail/            Windows 端 Python 包（config / db / netmail / oauth / ru
 main.py              Windows 入口，也是打包入口
 build.ps1            Windows 打包脚本
 rules/               过滤规则包（packs.json 索引 + 每个包一个 JSON），改完推送客户端自动更新
-tests/selftest.py    Windows 端自检（168 项，含 OAuth / 规则包解析与安装）
+tests/selftest.py    Windows 端自检（172 项，含 OAuth / 规则包解析与安装）
 tools/               截图与冒烟脚本（screenshot.py 主界面、shot_menu.py 菜单、smoke.py 行为冒烟）
 android/app/src/     安卓端 Java 源码（Imap / Smtp / Mime / OAuth / OAuthCore / Db / Query / Rules / RulePackCore / RulePacks / Sync / Ui / Crypto / 三个 Activity）
 android/build.ps1    安卓打包脚本（aapt2 + javac + d8 + apksigner）

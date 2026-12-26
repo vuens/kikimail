@@ -115,6 +115,31 @@ def main():
     print("saved", OUT / "windows-rulepacks.png")
     packs_dlg.close()
 
+    # 应用内提示卡片：暗黑 / 明亮各一张，拼成对比图
+    from PyQt6.QtGui import QColor, QPainter, QPixmap
+
+    from kikimail.ui.toast import Toast
+
+    shots = []
+    for pal in (theme.DARK, theme.LIGHT):
+        t = Toast()
+        t.apply_palette(pal)
+        t.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        t.show()
+        t.show_message("新邮件", "收到 3 封新邮件", 0)
+        pump(12)
+        shots.append(t.grab())
+        t.close()
+    gap = 16
+    combo = QPixmap(shots[0].width() * 2 + gap * 3, shots[0].height() + gap * 2)
+    combo.fill(QColor("#0f1218"))
+    painter = QPainter(combo)
+    painter.drawPixmap(gap, gap, shots[0])
+    painter.drawPixmap(gap * 2 + shots[0].width(), gap, shots[1])
+    painter.end()
+    combo.save(str(OUT / "windows-toast.png"))
+    print("saved", OUT / "windows-toast.png")
+
     accounts = store.accounts()
     compose = ComposeDialog(store, accounts[0]["id"], parent=win)
     compose.to_edit.setText("wang.gong@example.com")

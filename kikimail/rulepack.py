@@ -67,6 +67,18 @@ def fetch_text(src: dict, file: str = "", timeout: int = 15) -> str:
     return _gitee_file(base + (file or "packs.json"), timeout).decode("utf-8-sig")
 
 
+def _pack_text(src: dict, file: str, timeout: int = 15) -> str:
+    """单个包文件：优先用索引所在的源，失败就换其余源再试，全不通才抛。"""
+    order = [src] + [s for s in SOURCES if s is not src]
+    last: Exception | None = None
+    for one in order:
+        try:
+            return fetch_text(one, file, min(timeout, 10))
+        except (urllib.error.URLError, OSError, ValueError, json.JSONDecodeError) as exc:
+            last = exc
+    raise last if last else ValueError("取不到规则包")
+
+
 def load_cache() -> dict:
     try:
         return json.loads(cache_path().read_text("utf-8"))
@@ -259,11 +271,13 @@ def sync(store, force: bool = True, timeout: int = 15) -> dict:
 
     result = []
     fetched = {}
+    errors = {}
     for item in index["packs"]:
         try:
-            pack = parse_pack(fetch_text(src, item["file"], timeout), item["id"])
+            pack = parse_pack(_pack_text(src, item["file"], timeout), item["id"])
         except (urllib.error.URLError, OSError, ValueError, json.JSONDecodeError) as exc:
-            result.append({**item, "ok": False, "error": str(exc), "count": 0})
+            errors[item["id"]] = f"{type(exc).__name__}: {exc}"
+            result.append({**item, "ok": False, "error": errors[item["id"]], "count": 0})
             continue
         count = install(store, pack)
         fetched[pack["id"]] = {
@@ -276,8 +290,10 @@ def sync(store, force: bool = True, timeout: int = 15) -> dict:
 
     store.set_setting(LAST_KEY, str(int(time.time())))
     store.set_setting("rulepack_meta", json.dumps(fetched, ensure_ascii=False))
-    save_cache({"index": index, "source": src["name"], "packs": fetched, "at": int(time.time())})
-    return {"ok": True, "packs": result, "error": "", "cached": False}
+    store.set_setting("rulepack_errors", json.dumps(errors, ensure_ascii=False))
+    save_cache({"index": index, "source": src["name"], "packs": fetched,
+                "errors": errors, "at": int(time.time())})
+    return {"ok": True, "packs": result, "error": "", "cached": False, "errors": errors}
 
 
 def meta(store) -> dict:
@@ -285,6 +301,15 @@ def meta(store) -> dict:
         return json.loads(store.get_setting("rulepack_meta", "{}") or "{}")
     except ValueError:
         return {}
+
+
+def errors(store) -> dict:
+    """上次拉取失败的原因：{包 id: 错误描述}。"""
+    try:
+        data = json.loads(store.get_setting("rulepack_errors", "{}") or "{}")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def last_check(store) -> int:

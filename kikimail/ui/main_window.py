@@ -83,6 +83,8 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(250, self.add_account)
         # 规则包：到点就在后台静默更新一次（默认每 3 天）
         QTimer.singleShot(4000, self.auto_rulepacks)
+        # 应用内提示卡片（自绘，跟随配色）
+        self._toast = None
 
     # ------------------------------------------------------------ 构建
     def _build_ui(self):
@@ -498,8 +500,7 @@ class MainWindow(QMainWindow):
         self.act_autostart.setChecked(autostart.enabled())
         self.set_status(message)
         if not ok and self.tray is not None:
-            self.tray.showMessage(APP_NAME, message,
-                                  QSystemTrayIcon.MessageIcon.Warning, 4000)
+            self.notify(APP_NAME, message, 4000)
 
     # ------------------------------------------------------------ 侧栏
     def reload_sidebar(self):
@@ -672,10 +673,10 @@ class MainWindow(QMainWindow):
         self._reset_auto_timer()
         self._update_tray_badge()
         if self.tray is not None:
-            self.tray.showMessage(
+            self.notify(
                 APP_NAME,
                 "已暂停自动收信，手动「收取全部」仍可用" if want else "已恢复自动收信",
-                QSystemTrayIcon.MessageIcon.Information, 2500,
+                2500,
             )
         self.set_status("自动收信已暂停" if want else "自动收信已恢复")
 
@@ -781,8 +782,7 @@ class MainWindow(QMainWindow):
         self.reload_sidebar_counts_only()
         self.set_status(f"{len(due)} 封稍后处理的邮件已回到收件箱")
         if self.tray is not None:
-            self.tray.showMessage("稍后处理到点", f"{len(due)} 封邮件已回到收件箱",
-                                  QSystemTrayIcon.MessageIcon.Information, 3000)
+            self.notify("稍后处理到点", f"{len(due)} 封邮件已回到收件箱", 3000)
 
     # ------------------------------------------------------------ 快速回复
     def quick_reply(self):
@@ -1291,8 +1291,7 @@ class MainWindow(QMainWindow):
             stamp = self.store.get_setting("last_sync", "")
             self.set_status(f"收取完成，新增 {self._new_total} 封（{stamp}）")
             if new and self.tray is not None and self.store.get_setting("notify_tray", "1") == "1":
-                self.tray.showMessage("新邮件", f"收到 {self._new_total} 封新邮件",
-                                      QSystemTrayIcon.MessageIcon.Information, 4000)
+                self.notify("新邮件", f"收到 {self._new_total} 封新邮件", 4000)
             self._new_total = 0
 
     def _on_sync_fail(self, email: str, message: str):
@@ -1311,6 +1310,19 @@ class MainWindow(QMainWindow):
             self.auto_timer.start(minutes * 60 * 1000)
 
     # ------------------------------------------------------------ 杂项
+    def notify(self, title: str, body: str, ms: int = 3000):
+        """应用内提示卡片：跟随当前配色，暗黑模式下不会再冒白底。"""
+        try:
+            if self._toast is None:
+                from .toast import Toast
+
+                self._toast = Toast()
+            self._toast.apply_palette(self.p)
+            self._toast.show_message(title, body, ms)
+        except Exception:  # 自绘卡片出问题还能退回系统气泡
+            if self.tray is not None:
+                self.tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information, ms)
+
     def set_status(self, text: str):
         self.status_label.setText(text)
 
@@ -1350,8 +1362,7 @@ class MainWindow(QMainWindow):
         if self.tray is not None and self.tray.isVisible():
             event.ignore()
             self.hide()
-            self.tray.showMessage(APP_NAME, "已最小化到托盘，仍在后台收取邮件。",
-                                  QSystemTrayIcon.MessageIcon.Information, 2500)
+            self.notify(APP_NAME, "已最小化到托盘，仍在后台收取邮件。", 2500)
             return
         super().closeEvent(event)
 

@@ -63,6 +63,25 @@ public class RulePacks {
         return get(file.isEmpty() ? src[2] : RulePackCore.packUrl(src[2], file));
     }
 
+    /** 单个包文件：优先用索引所在的源，失败就换其余源再试。 */
+    private static String fetchPack(String[] src, String file) throws Exception {
+        Exception last = null;
+        for (String[] one : RulePackCore.SOURCES) {
+            if (one[0].equals(src[0])) continue;
+            try {
+                return fetchSource(one, file);
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        try {
+            return fetchSource(src, file);
+        } catch (Exception e) {
+            last = e;
+        }
+        throw last == null ? new RuntimeException("取不到规则包") : last;
+    }
+
     // ------------------------------------------------------------ 安装
     public static int install(Db db, JSONObject pack) throws Exception {
         String pid = pack.getString("id");

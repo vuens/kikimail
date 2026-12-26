@@ -952,16 +952,18 @@ class RulePacksDialog(QDialog):
 
         packs = self._packs()
         meta = rulepack.meta(self.store)
+        errs = rulepack.errors(self.store)
         self.table.setRowCount(len(packs))
         for i, item in enumerate(packs):
             pid = item["id"]
             state = rulepack.pack_state(self.store, pid)
             info = meta.get(pid) or {}
+            err = errs.get(pid) or ""
             self.table.setItem(i, 0, QTableWidgetItem(f"{item.get('name')}（{pid}）"))
             self.table.setItem(i, 1, QTableWidgetItem(info.get("version") or item.get("version") or "—"))
             self.table.setItem(i, 2, QTableWidgetItem(str(state["count"]) if state["count"] else "未安装"))
             if not state["count"]:
-                text = "未安装"
+                text = "未安装" + ("（拉取失败）" if err else "")
             elif state["enabled"] == state["count"]:
                 text = "已启用"
             elif state["enabled"] == 0:
@@ -969,15 +971,25 @@ class RulePacksDialog(QDialog):
             else:
                 text = f"部分启用（{state['enabled']}/{state['count']}）"
             self.table.setItem(i, 3, QTableWidgetItem(text))
+            if err:
+                for col in range(4):
+                    cell = self.table.item(i, col)
+                    if cell is not None:
+                        cell.setToolTip(f"{pid} 上次拉取失败：{err}")
         self.table.resizeRowsToContents()
 
         last = rulepack.last_check(self.store)
+        bad = list(errs.items())
         if last:
-            self.hint.setText(f"上次检查：{time.strftime('%Y-%m-%d %H:%M', time.localtime(last))}")
+            text = f"上次检查：{time.strftime('%Y-%m-%d %H:%M', time.localtime(last))}"
         elif packs:
-            self.hint.setText("还没检查过更新，点「检查更新」从仓库拉一次。")
+            text = "还没检查过更新，点「检查更新」从仓库拉一次。"
         else:
-            self.hint.setText("还没有任何规则包。点「检查更新」从仓库（GitHub / Gitee）下载。")
+            text = "还没有任何规则包。点「检查更新」从仓库（GitHub / Gitee）下载。"
+        if bad:
+            first_id, first_err = bad[0]
+            text += f"\n{first_id} 上次失败：{first_err[:120]}（点「检查更新」重试）"
+        self.hint.setText(text)
 
     def _selected_pid(self) -> str:
         row = self.table.currentRow()

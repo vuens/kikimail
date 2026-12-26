@@ -518,6 +518,44 @@ def test_rulepack():
                                                   ensure_ascii=False))
     check("规则包元信息", rulepack.meta(store)["spam-cn"]["count"] == n)
 
+    # 单个包文件：主源失败要自动换下一个源，别整包报「未安装」
+    import urllib.error
+
+    real_fetch = rulepack.fetch_text
+    calls = []
+
+    def fake_fetch(src, file="", timeout=15):
+        calls.append((src["name"], file))
+        if src["name"] == "jsdelivr":
+            raise urllib.error.URLError("blocked")
+        return (root / (file or "packs.json")).read_text("utf-8")
+
+    rulepack.fetch_text = fake_fetch
+    try:
+        text = rulepack._pack_text(rulepack.SOURCES[0], "digest.json")
+        fell_back = calls[:2] == [("jsdelivr", "digest.json"), ("github", "digest.json")]
+        check("主源失败自动换源", '"id": "digest"' in text and fell_back, str(calls[:2]))
+
+        # 所有源都拿不到 digest → 记下错误，其余包照装
+        calls.clear()
+
+        def broken_fetch(src, file="", timeout=15):
+            calls.append((src["name"], file))
+            if file == "digest.json":
+                raise urllib.error.URLError("all blocked")
+            return (root / (file or "packs.json")).read_text("utf-8")
+
+        rulepack.fetch_text = broken_fetch
+        store2 = Store(os.path.join(tmp, "pack2.db"))
+        res = rulepack.sync(store2)
+        errs = rulepack.errors(store2)
+        installed_ids = {r["source"] for r in store2.rules() if (r["source"] or "").startswith("pack:")}
+        check("坏包失败不影响其它包", res["ok"] and "pack:digest" not in installed_ids)
+        check("失败原因写进设置", "digest" in errs, str(errs)[:80])
+        check("失败包不进元信息", "digest" not in rulepack.meta(store2))
+    finally:
+        rulepack.fetch_text = real_fetch
+
 
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
