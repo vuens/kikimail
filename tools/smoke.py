@@ -155,6 +155,45 @@ def main() -> int:
     pump(4)
     menu = None
 
+    print("▶ 侧栏拖动把手 / 聚合页")
+    check("侧栏用了 AccountTree", win.tree.__class__.__name__ == "AccountTree")
+    check("侧栏三列（名字/未读/把手）", win.tree.columnCount() == 3, str(win.tree.columnCount()))
+    acc_item = None
+    for i in range(win.tree.topLevelItemCount()):
+        it = win.tree.topLevelItem(i)
+        data = it.data(0, Qt.ItemDataRole.UserRole)
+        if data and data[0] == "account":
+            acc_item = it
+            break
+    check("账户行有把手图标", acc_item is not None and not acc_item.icon(2).isNull())
+    check("账户行不能拖进别的账户", acc_item is not None
+          and not (acc_item.flags() & Qt.ItemFlag.ItemIsDropEnabled))
+    handle_ok = False
+    if acc_item is not None:
+        rect = win.tree.visualItemRect(acc_item)
+        win.tree.scrollToItem(acc_item)
+        pump(2)
+        rect = win.tree.visualItemRect(acc_item)
+        handle_ok = win.tree._on_handle(QPoint(win.tree.viewport().width() - 8, rect.center().y()))
+    check("行尾把手能识别为拖动区", handle_ok)
+
+    # 聚合页：按发件人聚合，第一封展开、其余折叠
+    win.set_group_mode("sender")
+    pump(10)
+    for i, row in enumerate(model.rows):
+        if (row.get("from_name") or "") == "阿里云" and len(row.get("ids") or []) > 1:
+            win.list.setCurrentIndex(model.index(i, 0))
+            break
+    pump(8)
+    html = win.reader.toHtml()
+    check("聚合页有「的所有邮件」标题", "的所有邮件" in html)
+    check("聚合页第一封展开", "km-hide:" in html)
+    check("聚合页其余折叠成行", html.count("km-show:") >= 2, str(html.count("km-show:")))
+    first_id = int(win._thread_expanded or 0)
+    check("展开的是最上面那封", first_id == 0 or f"km-hide:{first_id}" in html, str(first_id))
+    win.set_group_mode("thread")
+    pump(6)
+
     win.close()
     print()
     if FAILS:

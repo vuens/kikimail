@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
     QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .. import autostart, translate, workers
+from .. import autostart, threadview, translate, workers
 from ..config import DEFAULT_GROUP_MODE, GROUP_MODE_KEYS, GROUP_MODE_LABELS, ROLE_ORDER, VIEWS
 from ..db import group_conversations, group_senders
 from ..mailparse import fmt_full_date, fmt_size
@@ -24,7 +24,9 @@ from .dialogs import (
     AboutDialog, AccountDialog, AttachmentsDialog, ComposeDialog, OAuthClientsDialog, PreferencesDialog,
     RulePacksDialog, RulesDialog, ShortcutsDialog,
 )
-from .widgets import BigBranchStyle, MailReader, MessageListView, app_icon, badge_icon, dot_icon
+from .widgets import (
+    AccountTree, BigBranchStyle, MailReader, MessageListView, app_icon, badge_icon, dot_icon, grip_icon,
+)
 
 _IMG_RE = re.compile(r"<img[^>]+src=[\"']?https?:", re.IGNORECASE)
 
@@ -37,6 +39,9 @@ class MainWindow(QMainWindow):
         self.p = palette or theme.resolve(self.mode)
         self.sync_paused = store.get_setting("sync_paused", "0") == "1"
         self._unread = 0
+        # 聚合（会话）阅读页里当前展开的那封：0 = 默认展开最上面（最新）那封
+        self._thread_expanded = 0
+        self._thread_loading = 0
         self.theme_actions: dict = {}
         self.current_view: str | None = "inbox_all"
         self.current_folder_id: int | None = None
@@ -109,7 +114,7 @@ class MainWindow(QMainWindow):
         self.splitter.addWidget(self._build_sidebar())
         self.splitter.addWidget(self._build_center())
         self.splitter.addWidget(self._build_reader())
-        self.splitter.setSizes([252, 430, 560])
+        self.splitter.setSizes([272, 420, 550])
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setStretchFactor(2, 1)
@@ -160,21 +165,23 @@ class MainWindow(QMainWindow):
         self.btn_compose_side.clicked.connect(self.compose)
         lay.addWidget(self.btn_compose_side)
 
-        self.tree = QTreeWidget()
-        self.tree.setColumnCount(2)
+        self.tree = AccountTree()
+        self.tree.setColumnCount(3)
         self.tree.setHeaderHidden(True)
-        self.tree.setStyle(BigBranchStyle(self.tree.style()))  # 展开三角自己画，画大一点
-        self.tree.setIndentation(24)
+        self.tree.setStyle(BigBranchStyle(self.tree.style()))  # 展开箭头自己画，细线条
+        self.tree.setIndentation(22)
         self.tree.setRootIsDecorated(True)
         self.tree.setAnimated(True)
         self.tree.setUniformRowHeights(True)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self.tree.setColumnWidth(2, 16)   # 行尾 ⋮⋮ 拖动把手
         self.tree.currentItemChanged.connect(self._on_tree_select)
         # 手风琴：展开一个账户就把别的收起来
         self.tree.itemExpanded.connect(self._on_tree_expanded)
-        # 右键菜单 + 账户拖动排序
+        # 右键菜单 + 账户拖动排序（长按或按住 ⋮⋮ 才拖，见 AccountTree）
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._sidebar_menu)
         self.tree.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
@@ -334,6 +341,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(head)
 
         self.reader = MailReader(self.p)
+        self.reader.internal_link.connect(self._on_thread_link)
         lay.addWidget(self.reader, 1)
 
         quick = QWidget()
@@ -488,6 +496,10 @@ class MainWindow(QMainWindow):
         self.status_label.setStyleSheet(f"color:{palette['text_sub']}")
         self.count_label.setStyleSheet(f"color:{palette['text_sub']}")
         self.version_label.setStyleSheet(f"color:{palette['text_sub']}")
+        # 正文里的颜色是内联写死的（灰色详情卡、折叠行、译文面板），
+        # 只换样式表不重渲染的话，切到暗黑会变成黑字黑底——这里补一次重渲染。
+        if self._rendered_id and self.current_row:
+            self._rerender_reader()
 
     def set_theme_mode(self, mode: str, persist: bool = True):
         """切换外观风格：light / dark / auto（跟随系统）。"""
@@ -622,7 +634,11 @@ class MainWindow(QMainWindow):
                 tip += "\n常用邮箱：收件箱已并入「常用收件箱」"
             top.setToolTip(0, tip)
             top.setData(0, Qt.ItemDataRole.UserRole, ("account", acc["id"]))
-            top.setFlags(top.flags() | Qt.ItemFlag.ItemIsDragEnabled)
+            # 只允许在顶层拖动排序，别让账户被拖进另一个账户里
+            top.setFlags((top.flags() | Qt.ItemFlag.ItemIsDragEnabled)
+                         & ~Qt.ItemFlag.ItemIsDropEnabled)
+            top.setIcon(2, grip_icon(self.p["text_sub"]))
+            top.setToolTip(2, "按住这里上下拖动，调整邮箱顺序")
             self._style_count(top, acc_unread)
             tf = QFont(top.font(0))
             tf.setBold(True)
@@ -1342,12 +1358,14 @@ class MainWindow(QMainWindow):
         was_unread = not int(row.get("seen") or 0)
         if was_unread:
             self._mark_seen(row)
-        ids = row.get("ids") or [row["id"]]
+        ids = self._thread_ids_for(row)
         self._translation = ""
         self._translation_lang = ""
         self._load_cached_translation(row)
         self.btn_translate.setText("原文" if self._translation else "翻译")
-        if self.group_mode == "thread" and len(ids) > 1:
+        if self._grouped_read() and len(ids) > 1:
+            self._thread_expanded = 0
+            self._thread_loading = 0
             self._render_thread(ids)
             self.blocked = False
             self.btn_images.setVisible(False)
@@ -1369,44 +1387,99 @@ class MainWindow(QMainWindow):
             self.reload_messages_quiet()
             self.reload_sidebar()
 
-    def _render_thread(self, ids: list) -> int:
-        """同一个会话的多封邮件按时间顺序排在一页里，老邮件在上。"""
+    def _grouped_read(self) -> bool:
+        """列表按会话或按发件人聚合时，阅读区按「所有邮件」整页折叠显示。"""
+        return self.group_mode in ("thread", "sender")
+
+    def _thread_ids_for(self, row: dict) -> list:
+        """这一页要放哪几封：优先用分组自带的 ids；单封邮件右键「聚合」后
+        列表已被限定成那一组，就把整组都算进来，才能出现「XX 的所有邮件」页。"""
+        ids = [int(x) for x in (row.get("ids") or [row["id"]])]
+        if self.focus_query and self._grouped_read():
+            merged: list[int] = []
+            for r in self.list.model_.rows:
+                for mid in (r.get("ids") or [r["id"]]):
+                    if int(mid) not in merged:
+                        merged.append(int(mid))
+            if len(merged) > len(ids):
+                ids = merged
+        return ids
+
+    def _thread_rows(self, ids: list) -> list[dict]:
         rows = []
         for mid in ids:
             item = self.store.message(int(mid))
             if item:
                 rows.append(dict(item))
-        rows.sort(key=lambda r: int(r.get("date_ts") or 0))
+        return rows
+
+    def _thread_colors(self, rows: list[dict]) -> dict:
+        colors = {}
+        for row in rows:
+            acc_id = int(row.get("account_id") or 0)
+            if acc_id and acc_id not in colors:
+                acc = self.store.account(acc_id)
+                if acc is not None:
+                    colors[acc_id] = acc["color"] or self.p["accent"]
+        return colors
+
+    def _render_thread(self, ids: list, expanded: int | None = None) -> int:
+        """聚合阅读页：新的在上，第一封展开，其余折叠成一行，点一行换那封展开。"""
+        rows = self._thread_rows(ids)
         if not rows:
             return 0
-        title = rows[-1].get("subject") or "（无主题）"
-        head = (
-            f"<div style='color:{self.p['text_sub']}; font-size:12px; margin:0 0 10px 0;'>"
-            f"本会话共 {len(rows)} 封，按时间从早到晚</div>"
+        if expanded is not None:
+            self._thread_expanded = int(expanded)
+        title, html = threadview.build_thread_html(
+            self.p, rows, self._thread_expanded,
+            colors=self._thread_colors(rows), loading_id=self._thread_loading,
         )
-        blocks = [head]
-        for r in rows:
-            when = fmt_full_date(int(r.get("date_ts") or 0))
-            who = r.get("from_name") or r.get("from_addr") or "（未知发件人）"
-            blocks.append(
-                f"<div style='border-top:1px solid {self.p['border']}; margin:14px 0 6px; padding-top:8px;'>"
-                f"<span style='color:{self.p['text']}; font-weight:600;'>{escape(who)}</span>"
-                f"<span style='color:{self.p['text_sub']}; font-size:12px;'>　{escape(when)}</span></div>"
-            )
-            html = r.get("body_html") or ""
-            text = r.get("body_text") or ""
-            if html.strip():
-                blocks.append(html)
-            elif text.strip():
-                blocks.append(f"<pre style='white-space:pre-wrap;'>{escape(text)}</pre>")
-            else:
-                blocks.append(
-                    f"<div style='color:{self.p['text_sub']}'>（这封的正文还没下载，单独点开会拉取）</div>"
-                )
         self.reader.allow_remote = False
-        self.reader.show_mail({"subject": title}, "".join(blocks),
+        self.reader.show_mail({"subject": title}, html,
                               translation=self._translation, translation_lang=self._translation_lang)
         return len(rows)
+
+    def _on_thread_link(self, link: str):
+        """阅读区里点了折叠行 / 收起。"""
+        kind, mid = threadview.parse_link(link)
+        row = self.current_row or {}
+        ids = row.get("ids") or []
+        if not kind or not ids:
+            return
+        if kind == "hide":
+            self._thread_expanded = 0
+            self._render_thread(ids, expanded=0)
+            return
+        if self._thread_expanded == mid:
+            # 再点已展开的那封就全收起，跟网易邮箱大师一致
+            self._thread_expanded = 0
+            self._render_thread(ids, expanded=0)
+            return
+        self._thread_expanded = mid
+        item = self.store.message(mid)
+        has_body = item is not None and bool(
+            (item["body_html"] or "").strip() or (item["body_text"] or "").strip()
+        )
+        if item is not None and not int(item["seen"] or 0):
+            self._mark_seen(dict(item))
+        self._thread_loading = 0 if has_body else mid
+        self._render_thread(ids, expanded=mid)
+        if not has_body:
+            self._fetch_thread_body(mid, ids)
+
+    def _fetch_thread_body(self, mid: int, ids: list):
+        """聚合页里展开到一封还没正文的邮件时，单独去服务器拉它。"""
+        task = workers.submit(workers.fetch_body, self.store, mid)
+        self._track(task)
+        task.signals.progress.connect(self.set_status)
+
+        def on_done(result: dict):
+            self._thread_loading = 0
+            if self._thread_expanded != mid:
+                return
+            self._render_thread(ids, expanded=mid)
+
+        task.signals.done.connect(on_done)
 
     # ------------------------------------------------------------ 正文翻译
     def _load_cached_translation(self, row: dict):
@@ -1424,9 +1497,9 @@ class MainWindow(QMainWindow):
         row = self.current_row
         if not row:
             return
-        ids = row.get("ids") or []
-        if self.group_mode == "thread" and len(ids) > 1:
-            self._render_thread(ids)
+        ids = self._thread_ids_for(row)
+        if self._grouped_read() and len(ids) > 1:
+            self._render_thread(ids, expanded=self._thread_expanded)
             return
         html = row.get("body_html") or ""
         text = row.get("body_text") or ""

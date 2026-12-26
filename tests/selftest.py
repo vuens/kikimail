@@ -821,11 +821,57 @@ def test_translate():
     store.close()
 
 
+def test_thread_view():
+    """聚合阅读页：新的在上、第一封展开、其余折叠成一行（点一行换那封展开）。"""
+    from kikimail import threadview
+    from kikimail.ui import theme
+
+    p = theme.LIGHT
+    rows = [
+        dict(id=11, subject="第三封", from_name="阿里云", from_addr="sys@aliyun.com",
+             to_addrs="me@x.com", date_ts=1766000000, seen=1, has_attachment=0,
+             account_id=1, body_html="<p>THIRD</p>"),
+        dict(id=12, subject="第二封", from_name="阿里云", from_addr="sys@aliyun.com",
+             to_addrs="me@x.com", date_ts=1766100000, seen=0, has_attachment=1,
+             account_id=1, body_html="<p>SECOND</p>"),
+        dict(id=13, subject="最新一封", from_name="阿里云", from_addr="sys@aliyun.com",
+             to_addrs="me@x.com", date_ts=1766200000, seen=1, has_attachment=0,
+             account_id=1, body_html="<p>LATEST</p>"),
+    ]
+    title, html = threadview.build_thread_html(p, rows, 0, colors={1: "#2f6fed"})
+    check("聚合页标题是「X 的所有邮件」", title == "阿里云 的所有邮件", title)
+    check("默认展开最新那封", "km-hide:13" in html)
+    check("其余两封折叠成行", "km-show:11" in html and "km-show:12" in html
+          and "km-hide:11" not in html and "km-hide:12" not in html)
+    check("展开的那封带到正文", "LATEST" in html)
+    check("折叠的那封不铺正文", "SECOND" not in html and "THIRD" not in html)
+    check("折叠行显示条数提示", "共 3 封" in html)
+    check("折叠行未读加粗", "<b>第二封</b>" in html)
+
+    _t, html2 = threadview.build_thread_html(p, rows, 11, colors={1: "#2f6fed"})
+    check("指定展开第三封", "km-hide:11" in html2 and "THIRD" in html2)
+    check("切换后上一封变折叠", "km-show:13" in html2 and "LATEST" not in html2)
+
+    _t, html3 = threadview.build_thread_html(
+        p, [dict(r, body_html="", body_text="") if int(r["id"]) == 13 else r for r in rows],
+        0, loading_id=13)
+    check("正文没下载时提示拉取", "正在下载正文" in html3)
+
+    check("链接解析 show", threadview.parse_link("km-show:42") == ("show", 42))
+    check("链接解析 hide", threadview.parse_link("km-hide:7") == ("hide", 7))
+    check("链接解析非法值不炸", threadview.parse_link("km-show:xx") == ("show", 0))
+    check("头像取中文首字", threadview.initial_of("阿里云") == "阿")
+    check("头像取英文首字母", threadview.initial_of("github") == "G")
+    _t, empty = threadview.build_thread_html(p, [])
+    check("没有邮件时给提示", "没有可显示的邮件" in empty)
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
                test_autostart, test_query_syntax, test_snooze_and_attach, test_oauth,
-               test_rulepack, test_otp, test_sidebar_and_sync, test_translate):
+               test_rulepack, test_otp, test_sidebar_and_sync, test_translate,
+               test_thread_view):
         print(f"▶ {fn.__name__}")
         fn()
     print()

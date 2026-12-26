@@ -16,6 +16,7 @@ from PyQt6.QtCore import QCoreApplication, Qt, QTimer  # noqa: E402
 from PyQt6.QtGui import QFont  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
+from kikimail.config import DEFAULT_GROUP_MODE  # noqa: E402
 from kikimail.db import Store  # noqa: E402
 from kikimail.demo import seed  # noqa: E402
 from kikimail.ui import theme  # noqa: E402
@@ -78,6 +79,23 @@ def main():
     win._rerender_reader()
     pump(10)
     win.set_theme_mode("light", persist=False)
+    pump(10)
+
+    # 聚合阅读页：按发件人聚合，一页里第一封展开、其余折叠成一行
+    win.set_group_mode("sender")
+    pump(20)
+    model = win.list.model_
+    for i, row in enumerate(model.rows):
+        if (row.get("from_name") or "") == "阿里云" and len(row.get("ids") or []) > 1:
+            win.list.setCurrentIndex(model.index(i, 0))
+            break
+    pump(25)
+    win.set_theme_mode("dark", persist=False)
+    pump(15)
+    win.grab().save(str(OUT / "windows-thread.png"))
+    print("saved", OUT / "windows-thread.png")
+    win.set_theme_mode("light", persist=False)
+    win.set_group_mode(DEFAULT_GROUP_MODE)
     pump(10)
 
     acc = AccountDialog(store, None, win)

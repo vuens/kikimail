@@ -6,13 +6,14 @@ import re
 from html import escape as html_escape
 
 from PyQt6.QtCore import (
-    QAbstractListModel, QModelIndex, QPointF, QRect, QRectF, QSize, Qt, pyqtSignal,
+    QAbstractListModel, QModelIndex, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal,
 )
 from PyQt6.QtGui import (
-    QBrush, QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap, QPolygonF,
+    QBrush, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen,
+    QPixmap, QPolygonF,
 )
 from PyQt6.QtWidgets import (
-    QListView, QProxyStyle, QStyle, QStyledItemDelegate, QTextBrowser, QWidget,
+    QListView, QProxyStyle, QStyle, QStyledItemDelegate, QTextBrowser, QTreeWidget, QWidget,
 )
 
 from ..mailparse import fmt_date
@@ -75,7 +76,11 @@ def badge_icon(count: int, size: int = 64) -> QIcon:
 
 
 class BigBranchStyle(QProxyStyle):
-    """侧栏账户前面的展开三角自己画，比系统默认那个大一圈、颜色跟主题走。"""
+    """侧栏账户前面的展开箭头自己画：细描边 V 形（› / ⌄），圆头、抗锯齿。
+
+    原来那版是实心三角，边上锯齿明显、块头也重；换成细线条的箭头，
+    大小跟着行高走，未选中时压一点透明度，不抢账户名。
+    """
 
     def drawPrimitive(self, element, option, painter, widget=None):  # noqa: N802
         if element == QStyle.PrimitiveElement.PE_IndicatorBranch:
@@ -85,28 +90,143 @@ class BigBranchStyle(QProxyStyle):
             painter.save()
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             rect = option.rect
-            span = max(7.0, min(13.0, min(rect.width(), rect.height()) * 0.55))
-            half = span / 2
+            selected = bool(state & QStyle.StateFlag.State_Selected)
+            hover = bool(state & QStyle.StateFlag.State_MouseOver)
+            color = option.palette.highlightedText().color() if selected else option.palette.text().color()
+            if not selected:
+                color.setAlpha(150 if hover else 118)
+            width = max(1.4, min(1.8, rect.height() * 0.05))
+            pen = QPen(color, width, Qt.PenStyle.SolidLine,
+                       Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            s = max(3.4, min(4.4, min(rect.width(), rect.height()) * 0.16))
             cx, cy = rect.center().x() + 0.5, rect.center().y() + 0.5
-            if state & QStyle.StateFlag.State_Selected:
-                color = option.palette.highlightedText().color()
-            else:
-                color = option.palette.text().color()
-                color.setAlpha(200)
+            path = QPainterPath()
             if state & QStyle.StateFlag.State_Open:
-                poly = QPolygonF([QPointF(cx - half, cy - half * 0.55),
-                                  QPointF(cx + half, cy - half * 0.55),
-                                  QPointF(cx, cy + half * 0.95)])
+                path.moveTo(cx - s, cy - s * 0.45)
+                path.lineTo(cx, cy + s * 0.5)
+                path.lineTo(cx + s, cy - s * 0.45)
             else:
-                poly = QPolygonF([QPointF(cx - half * 0.55, cy - half),
-                                  QPointF(cx - half * 0.55, cy + half),
-                                  QPointF(cx + half * 0.95, cy)])
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(color))
-            painter.drawPolygon(poly)
+                path.moveTo(cx - s * 0.45, cy - s)
+                path.lineTo(cx + s * 0.5, cy)
+                path.lineTo(cx - s * 0.45, cy + s)
+            painter.drawPath(path)
             painter.restore()
             return
         super().drawPrimitive(element, option, painter, widget)
+
+
+def grip_icon(color: str, size: int = 14) -> QIcon:
+    """账户行尾的拖动把手：两列小圆点（⋮⋮）。"""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(color))
+    radius = max(1.0, size * 0.075)
+    for dx in (size * 0.32, size * 0.64):
+        for dy in (size * 0.26, size * 0.5, size * 0.74):
+            painter.drawEllipse(QPointF(dx, dy), radius, radius)
+    painter.end()
+    return QIcon(pm)
+
+
+class AccountTree(QTreeWidget):
+    """侧栏账户树：只有长按，或按住行尾 ⋮⋮ 才能拖动排序。
+
+    之前直接开 InternalMove，手一按就开始拖，稍一松就退化成单击、
+    顺手把账户展开了，所以怎么拖都「一点就展开」。现在：
+    - 名字区域：按住不动 300ms 才进入可拖状态，期间移动不算；
+    - 行尾把手：按上去就能直接拖，最稳；
+    - 三角区域：按下不当场展开，松手没拖动才展开 / 收起。
+    """
+
+    HOLD_MS = 300
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._press_pos = None
+        self._press_branch = False
+        self._drag_ok = False
+        self._hold = QTimer(self)
+        self._hold.setSingleShot(True)
+        self._hold.setInterval(self.HOLD_MS)
+        self._hold.timeout.connect(self._arm_drag)
+
+    def _handle_rect(self, item) -> QRect:
+        rect = self.visualItemRect(item)
+        width = max(18, self.columnWidth(2))
+        return QRect(self.viewport().width() - width - 2, rect.top(), width + 2, rect.height())
+
+    def _on_handle(self, pos) -> bool:
+        item = self.itemAt(pos)
+        if item is None or item.parent() is not None:
+            return False
+        return self._handle_rect(item).contains(pos)
+
+    def _on_branch(self, pos) -> bool:
+        item = self.itemAt(pos)
+        if item is None or item.parent() is not None or item.childCount() == 0:
+            return False
+        rect = self.visualItemRect(item)
+        return pos.x() < rect.left() + self.indentation() - 4
+
+    def _arm_drag(self):
+        if self._press_pos is None:
+            return
+        self._drag_ok = True
+        self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
+
+    def mousePressEvent(self, event):  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(event)
+            return
+        pos = event.position().toPoint()
+        self._press_pos = pos
+        self._press_branch = self._on_branch(pos)
+        self._drag_ok = self._on_handle(pos)
+        if self._press_branch:
+            # 三角区域先别展开：等松手且没拖动，才真的展开 / 收起
+            event.accept()
+            return
+        super().mousePressEvent(event)
+        if self._drag_ok:
+            self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
+        else:
+            self._hold.start()
+
+    def mouseMoveEvent(self, event):  # noqa: N802
+        if self._press_pos is not None and not self._drag_ok:
+            if (event.position().toPoint() - self._press_pos).manhattanLength() > 3:
+                # 还没长按就动了：这不算点击，也不再等他长按，省得误拖
+                self._hold.stop()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):  # noqa: N802
+        pos = event.position().toPoint()
+        branch = self._press_branch
+        moved = self._press_pos is not None and (pos - self._press_pos).manhattanLength() > 3
+        self._hold.stop()
+        self._press_pos = None
+        self._press_branch = False
+        self._drag_ok = False
+        self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+        if branch:
+            if not moved:
+                item = self.itemAt(pos)
+                if item is not None:
+                    item.setExpanded(not item.isExpanded())
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def startDrag(self, actions):  # noqa: N802
+        if not self._drag_ok:
+            return
+        super().startDrag(actions)
 
 
 class MessageModel(QAbstractListModel):
@@ -310,6 +430,9 @@ class MessageListView(QListView):
 class MailReader(QTextBrowser):
     """只显示，不执行脚本；远程图片默认拦截。"""
 
+    # 正文里 km-show: / km-hide: 这类内部链接（会话视图的展开 / 收起）回给主窗口处理
+    internal_link = pyqtSignal(str)
+
     def __init__(self, palette: dict, parent=None):
         super().__init__(parent)
         self.p = palette
@@ -318,7 +441,15 @@ class MailReader(QTextBrowser):
         self.setOpenLinks(False)
         self.setFrameShape(QTextBrowser.Shape.NoFrame)
         self.document().setDocumentMargin(10)
+        self.anchorClicked.connect(self._on_anchor)
         self.apply_palette(palette)
+
+    def _on_anchor(self, url):
+        text = url.toString() if hasattr(url, "toString") else str(url)
+        if text.startswith("km-"):
+            self.internal_link.emit(text)
+            return
+        QDesktopServices.openUrl(url)
 
     def apply_palette(self, palette: dict):
         self.p = palette
