@@ -22,6 +22,12 @@
 - **三种外观风格**：明亮 / 暗黑 / 跟随系统，Windows「视图 → 外观风格」、安卓顶部「风格」切换；跟随系统时 Windows 每 3 秒对一次系统深浅色开关，安卓在回到前台时判定。
 - **开机自动启动**：Windows「文件 → 开机自动启动」勾选后，登录即在托盘静默收取（不弹窗），托盘常驻，可按间隔自动收信。
 
+### 托盘徽标
+
+未读数直接画在托盘图标右下角，暂停自动收信时 tooltip 会追加说明；双击图标在「还原窗口 / 收回托盘」间切换。
+
+![托盘徽标](docs/screenshots/windows-tray-badge.png)
+
 ### 快捷键（F1 随时看）
 
 `Ctrl+N` 写邮件 · `Ctrl+R` / `Ctrl+Shift+R` 回复 / 回复全部 · `Ctrl+Shift+F` 转发 · `Ctrl+Enter` 快速回复 · `S` 星标 · `Ctrl+U` 标为未读 · `E` 归档 · `Del` 删除 · `J` / `K` 下 / 上一封 · `F5` 立即收取 · `Ctrl+,` 偏好设置 · `Ctrl+Shift+A` 附件中心 · `F1` 说明
@@ -152,5 +158,6 @@ docs/screenshots/    界面截图
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。
+
 
 
