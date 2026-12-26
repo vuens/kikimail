@@ -24,7 +24,7 @@ from .dialogs import (
     AboutDialog, AccountDialog, AttachmentsDialog, ComposeDialog, OAuthClientsDialog, PreferencesDialog,
     RulePacksDialog, RulesDialog, ShortcutsDialog,
 )
-from .widgets import MailReader, MessageListView, app_icon, badge_icon, dot_icon
+from .widgets import BigBranchStyle, MailReader, MessageListView, app_icon, badge_icon, dot_icon
 
 _IMG_RE = re.compile(r"<img[^>]+src=[\"']?https?:", re.IGNORECASE)
 
@@ -163,7 +163,8 @@ class MainWindow(QMainWindow):
         self.tree = QTreeWidget()
         self.tree.setColumnCount(2)
         self.tree.setHeaderHidden(True)
-        self.tree.setIndentation(12)
+        self.tree.setStyle(BigBranchStyle(self.tree.style()))  # 展开三角自己画，画大一点
+        self.tree.setIndentation(24)
         self.tree.setRootIsDecorated(True)
         self.tree.setAnimated(True)
         self.tree.setUniformRowHeights(True)
@@ -590,10 +591,11 @@ class MainWindow(QMainWindow):
         self.tree.addTopLevelItem(section)
 
         for key, label, glyph in VIEWS:
+            # 聚合视图只显示未读数：没有未读就不显示数字（跟网易邮箱大师一致）
             if key == "inbox_all":
                 count = self.store.unread_total()
             else:
-                count = self.store.count_messages(key)
+                count = self.store.count_unread(key)
             item = QTreeWidgetItem([f"{glyph}  {label}", str(count) if count else ""])
             item.setData(0, Qt.ItemDataRole.UserRole, ("view", key))
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
@@ -605,11 +607,13 @@ class MainWindow(QMainWindow):
 
         for acc in accounts:
             color = acc["color"] or self.p["accent"]
-            top = QTreeWidgetItem([f"{acc['email']}", ""])
+            acc_unread = self.store.account_unread(acc["id"])
+            top = QTreeWidgetItem([f"{acc['email']}", str(acc_unread) if acc_unread else ""])
             top.setIcon(0, dot_icon(color))
-            top.setToolTip(0, acc["email"])
+            top.setToolTip(0, f"{acc['email']}　收件箱未读 {acc_unread} 封" if acc_unread else acc["email"])
             top.setData(0, Qt.ItemDataRole.UserRole, ("account", acc["id"]))
             top.setFlags(top.flags() | Qt.ItemFlag.ItemIsDragEnabled)
+            self._style_count(top, acc_unread)
             tf = QFont(top.font(0))
             tf.setBold(True)
             top.setFont(0, tf)
@@ -1554,26 +1558,43 @@ class MainWindow(QMainWindow):
         self.reload_sidebar_counts_only()
 
     def reload_sidebar_counts_only(self):
+        """只刷数字、不重建树：聚合视图、账户、账户下的文件夹全都要跟着变。
+
+        之前只遍历顶层、还漏了子项，所以在账户里的文件夹里标已读 / 删邮件之后，
+        聚合视图和侧栏数字都不动——这就是「聚合视图不同步」的原因。
+        """
         stats = self.store.folder_stats()
+        unread_total = self.store.unread_total()
+
+        def set_count(item: QTreeWidgetItem, n: int):
+            item.setText(1, str(n) if n else "")
+
         for i in range(self.tree.topLevelItemCount()):
             item = self.tree.topLevelItem(i)
             data = item.data(0, Qt.ItemDataRole.UserRole)
-            if data and data[0] == "folder":
-                unread, _ = stats.get(data[1], (0, 0))
-                item.setText(1, str(unread) if unread else "")
-            elif data and data[0] == "view":
-                key = data[1]
-                if key == "inbox_all":
-                    n = self.store.unread_total()
-                elif key == "unread":
-                    n = self.store.count_messages("unread")
-                elif key == "flagged":
-                    n = self.store.count_messages("flagged")
-                elif key == "attach":
-                    n = self.store.count_messages("attach")
-                else:
-                    n = self.store.count_messages("all")
-                item.setText(1, str(n) if n else "")
+            if not data:
+                continue
+            kind, value = data
+            if kind == "view":
+                n = unread_total if value == "inbox_all" else self.store.count_unread(value)
+                set_count(item, n)
+                self._style_count(item, n)
+            elif kind == "account":
+                set_count(item, self.store.account_unread(int(value)))
+                self._style_count(item, self.store.account_unread(int(value)))
+                for j in range(item.childCount()):
+                    child = item.child(j)
+                    cdata = child.data(0, Qt.ItemDataRole.UserRole)
+                    if not cdata or cdata[0] != "folder":
+                        continue
+                    unread, _total = stats.get(int(cdata[1]), (0, 0))
+                    set_count(child, unread)
+                    self._style_count(child, unread)
+            elif kind == "folder":
+                unread, _total = stats.get(int(value), (0, 0))
+                set_count(item, unread)
+                self._style_count(item, unread)
+        self._update_counts()
 
     # ------------------------------------------------------------ 邮件动作
     def _mark_seen(self, row: dict, seen: bool = True):

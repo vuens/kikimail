@@ -631,6 +631,24 @@ class Store:
         ).fetchone()
         return int(row["n"] or 0)
 
+    def count_unread(self, view: str) -> int:
+        """某个聚合视图里还有多少封未读（侧栏数字只显示未读，没未读就不显示）。"""
+        cond = self._VIEW_SQL.get(view, "1=1")
+        row = self.conn().execute(
+            "SELECT COUNT(*) AS n FROM messages m JOIN folders f ON m.folder_id=f.id "
+            "WHERE " + cond + " AND m.seen=0"
+        ).fetchone()
+        return int(row["n"] or 0)
+
+    def account_unread(self, account_id: int) -> int:
+        """某个账户收件箱里的未读数（侧栏账户那一行右边的数字）。"""
+        row = self.conn().execute(
+            "SELECT COUNT(*) AS n FROM messages m JOIN folders f ON m.folder_id=f.id "
+            "WHERE m.account_id=? AND f.role='inbox' AND m.seen=0",
+            (int(account_id),),
+        ).fetchone()
+        return int(row["n"] or 0)
+
     def unread_total(self) -> int:
         row = self.conn().execute(
             "SELECT COUNT(*) AS n FROM messages m JOIN folders f ON m.folder_id=f.id "

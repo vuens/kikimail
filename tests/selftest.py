@@ -666,9 +666,15 @@ def test_sidebar_and_sync():
         })
     scoped = store.scope_ids(folder_id=inbox)
     check("作用域取到 4 封", len(scoped) == 4, str(len(scoped)))
+    # 侧栏数字只显示未读：先确认统计口径，再全标已读看它归零
+    check("视图未读统计", store.count_unread("inbox_all") == 4, str(store.count_unread("inbox_all")))
+    check("账户未读统计", store.account_unread(acc) == 4, str(store.account_unread(acc)))
+    check("视图总数仍在", store.count_messages("inbox_all") == 4, str(store.count_messages("inbox_all")))
     n = store.mark_all_read(folder_id=inbox)
     check("全标已读数量", n == 4, str(n))
     check("未读清零", store.unread_total() == 0, str(store.unread_total()))
+    check("视图未读跟着归零", store.count_unread("inbox_all") == 0, str(store.count_unread("inbox_all")))
+    check("账户未读跟着归零", store.account_unread(acc) == 0, str(store.account_unread(acc)))
 
     store.set_folder_muted(junk, True)
     check("静音写入", store.muted_folders() == {junk}, str(store.muted_folders()))

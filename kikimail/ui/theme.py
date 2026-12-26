@@ -141,7 +141,8 @@ def stylesheet(p: dict) -> str:
         background: {p['accent_soft']};
         color: {p['accent']};
     }}
-    QTreeWidget::branch {{ background: transparent; }}
+    /* 注意：这里不要写 QTreeWidget::branch 的样式。一旦给它设了任何属性，
+       展开三角就交给样式表画，BigBranchStyle 里那个自己画的大三角就不生效了。 */
     QListView {{
         background: {p['panel']};
         border: none;

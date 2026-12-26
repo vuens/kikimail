@@ -5,9 +5,15 @@ from __future__ import annotations
 import re
 from html import escape as html_escape
 
-from PyQt6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import QListView, QStyle, QStyledItemDelegate, QTextBrowser, QWidget
+from PyQt6.QtCore import (
+    QAbstractListModel, QModelIndex, QPointF, QRect, QRectF, QSize, Qt, pyqtSignal,
+)
+from PyQt6.QtGui import (
+    QBrush, QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap, QPolygonF,
+)
+from PyQt6.QtWidgets import (
+    QListView, QProxyStyle, QStyle, QStyledItemDelegate, QTextBrowser, QWidget,
+)
 
 from ..mailparse import fmt_date
 
@@ -66,6 +72,41 @@ def badge_icon(count: int, size: int = 64) -> QIcon:
     painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), text)
     painter.end()
     return QIcon(pm)
+
+
+class BigBranchStyle(QProxyStyle):
+    """侧栏账户前面的展开三角自己画，比系统默认那个大一圈、颜色跟主题走。"""
+
+    def drawPrimitive(self, element, option, painter, widget=None):  # noqa: N802
+        if element == QStyle.PrimitiveElement.PE_IndicatorBranch:
+            state = option.state
+            if not (state & QStyle.StateFlag.State_Children):
+                return
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            rect = option.rect
+            span = max(7.0, min(13.0, min(rect.width(), rect.height()) * 0.55))
+            half = span / 2
+            cx, cy = rect.center().x() + 0.5, rect.center().y() + 0.5
+            if state & QStyle.StateFlag.State_Selected:
+                color = option.palette.highlightedText().color()
+            else:
+                color = option.palette.text().color()
+                color.setAlpha(200)
+            if state & QStyle.StateFlag.State_Open:
+                poly = QPolygonF([QPointF(cx - half, cy - half * 0.55),
+                                  QPointF(cx + half, cy - half * 0.55),
+                                  QPointF(cx, cy + half * 0.95)])
+            else:
+                poly = QPolygonF([QPointF(cx - half * 0.55, cy - half),
+                                  QPointF(cx - half * 0.55, cy + half),
+                                  QPointF(cx + half * 0.95, cy)])
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(color))
+            painter.drawPolygon(poly)
+            painter.restore()
+            return
+        super().drawPrimitive(element, option, painter, widget)
 
 
 class MessageModel(QAbstractListModel):
