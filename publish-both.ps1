@@ -182,9 +182,23 @@ if (-not $SkipRelease) {
     $assets = @()
     if (Test-Path -LiteralPath $zip) { $assets += (Get-Item -LiteralPath $zip) } else { Write-Host "    ! 缺 zip，Release 只传 apk" -ForegroundColor Yellow }
     if (Test-Path -LiteralPath $apk) { $assets += (Get-Item -LiteralPath $apk) } else { Write-Host "    ! 缺 apk，Release 只传 zip" -ForegroundColor Yellow }
+    # 除带版本号的包，再各传一份不带版本号的同名副本并标 latest，
+    # 下载地址才不会每版都变（GitHub 上用 asset label 标注，Gitee 没有 label，靠文件名 + Release 说明）。
+    $latestAssets = @()
+    $latestMap = @(
+        @{ Src = $zip; Name = "KikiMail-win64.zip" },
+        @{ Src = $apk; Name = "KikiMail.apk" }
+    )
+    foreach ($m in $latestMap) {
+        if (-not (Test-Path -LiteralPath $m.Src)) { continue }
+        $dst = Join-Path (Join-Path $here "release") $m.Name
+        Copy-Item -LiteralPath $m.Src -Destination $dst -Force
+        $latestAssets += (Get-Item -LiteralPath $dst)
+    }
     $note = "KikiMail $appVersion（$buildTag）`n`n详见 README 与仓库提交记录。"
     $notes = Join-Path $here "docs\release-notes-$tag.md"
     if (Test-Path -LiteralPath $notes) { $note = Get-Content -LiteralPath $notes -Raw }
+    $note = $note.TrimEnd() + "`n`n不带版本号的 KikiMail-win64.zip / KikiMail.apk 与本版带版本号的包内容一致，固定下载地址用它们（标注 latest）。"
 
     Step "标签 $tag"
     if (-not (git tag --list $tag)) { git tag -a $tag -m "KikiMail $appVersion" | Out-Host }
@@ -206,6 +220,21 @@ if (-not $SkipRelease) {
         if ($existing) { Info "附件已存在：$($f.Name)"; continue }
         $up = Invoke-RestMethod -Method Post -Uri "https://uploads.github.com/repos/$ghOwner/$ghRepo/releases/$($rel.id)/assets?name=$($f.Name)" -Headers $ghHeaders -ContentType "application/octet-stream" -InFile $f.FullName
         Info "上传 $($up.name) $($up.size)"
+    }
+    foreach ($f in $latestAssets) {
+        $existing = $rel.assets | Where-Object { $_.name -eq $f.Name }
+        if ($existing) {
+            if ($existing.label -ne "latest") {
+                $patch = @{ label = "latest" } | ConvertTo-Json -Compress
+                Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$ghOwner/$ghRepo/releases/assets/$($existing.id)" -Headers $ghHeaders -Body $patch -ContentType "application/json" | Out-Null
+                Info "已补标 latest：$($f.Name)"
+            } else {
+                Info "附件已存在：$($f.Name)（latest）"
+            }
+            continue
+        }
+        $up = Invoke-RestMethod -Method Post -Uri "https://uploads.github.com/repos/$ghOwner/$ghRepo/releases/$($rel.id)/assets?name=$($f.Name)&label=latest" -Headers $ghHeaders -ContentType "application/octet-stream" -InFile $f.FullName
+        Info "上传 $($up.name)（latest）$($up.size)"
     }
 
     if ($geToken) {
@@ -253,6 +282,23 @@ if (-not $SkipRelease) {
                     break
                 } catch {
                     # Gitee 附件接口偶发 500，等两秒重试
+                    if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+                    else { Write-Host "    ! Gitee 附件失败 $($f.Name)：$($_.Exception.Message)" -ForegroundColor Yellow }
+                }
+            }
+            if (-not $uploaded) { Write-Host "    ! $($f.Name) 没传成功，请手动补传" -ForegroundColor Yellow }
+        }
+        foreach ($f in $latestAssets) {
+            if (-not $grel.id) { break }
+            if ($grel.assets | Where-Object { $_.name -eq $f.Name }) { Info "附件已存在：$($f.Name)（latest）"; continue }
+            $uploaded = $false
+            foreach ($attempt in 1..3) {
+                try {
+                    $up = Invoke-RestMethod -Method Post -Uri "$geApi/$($grel.id)/attach_files" -Headers $geHeaders -Form @{ file = $f } -ErrorAction Stop
+                    Info "上传 $($up.name)（latest）"
+                    $uploaded = $true
+                    break
+                } catch {
                     if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
                     else { Write-Host "    ! Gitee 附件失败 $($f.Name)：$($_.Exception.Message)" -ForegroundColor Yellow }
                 }

@@ -4,6 +4,8 @@
 
 一套逻辑两种实现：Windows 端 Python + PyQt6 + SQLite，安卓端纯 Java + 手写 UI + SQLite，两端表结构一致，邮件全部存在本机，不经过任何第三方服务器。
 
+下载：每版 Release 里除了带版本号的包（`KikiMail-1.4.8-win64.zip`、`KikiMail-1.4.8.apk`），还会放一份**不带版本号**的 `KikiMail-win64.zip` / `KikiMail.apk` 并标 `latest`，内容和本版一致，适合收藏固定地址。
+
 ![Windows 主界面](docs/screenshots/windows-main.png)
 
 ## 功能
