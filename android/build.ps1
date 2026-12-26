@@ -16,8 +16,8 @@ param(
     [string]$SdkRoot = $(if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { $env:ANDROID_HOME }),
     [string]$BuildTools = "34.0.0",
     [string]$Platform = "android-34",
-    [string]$VersionName = "1.0.0",
-    [int]$VersionCode = 1,
+    [string]$VersionName = "",
+    [int]$VersionCode = 0,
     [string]$MinSdk = "26",
     [string]$TargetSdk = "34"
 )
@@ -56,6 +56,17 @@ try {
 
     $javac = Join-Path $java "bin\javac.exe"
     $keytool = Join-Path $java "bin\keytool.exe"
+
+    # 版本号默认取 AndroidManifest.xml，避免包名和清单对不上
+    $manifest = Join-Path $here "AndroidManifest.xml"
+    if (-not $VersionName) {
+        $m = Select-String -Path $manifest -Pattern 'android:versionName="([^"]+)"'
+        if ($m) { $VersionName = $m.Matches[0].Groups[1].Value } else { $VersionName = "1.0.0" }
+    }
+    if ($VersionCode -le 0) {
+        $m = Select-String -Path $manifest -Pattern 'android:versionCode="([^"]+)"'
+        if ($m) { $VersionCode = [int]$m.Matches[0].Groups[1].Value } else { $VersionCode = 1 }
+    }
     Write-Host "JDK    : $java"
     Write-Host "SDK    : $sdk"
     Write-Host "版本   : $VersionName ($VersionCode)"

@@ -219,9 +219,42 @@ def test_provider():
     check("自定义域名", c["imap_host"] == "imap.some-corp.cn", c["imap_host"])
 
 
+def test_theme():
+    from kikimail.ui import theme
+
+    check("主题三态齐全", [k for k, _ in theme.MODES] == ["light", "dark", "auto"])
+    check("主题中文名", theme.mode_label("dark") == "暗黑", theme.mode_label("dark"))
+    check("主题默认跟随系统", theme.DEFAULT_MODE == "auto")
+    check("非法值回落 auto", theme.normalize("blue") == "auto", theme.normalize("blue"))
+    check("空值回落 auto", theme.normalize(None) == "auto")
+    check("light 解析", theme.resolve("light")["name"] == "light")
+    check("dark 解析", theme.resolve("dark")["name"] == "dark")
+    check("auto 跟随系统", theme.resolve("auto")["name"] == theme.system_mode(),
+          f"{theme.resolve('auto')['name']} vs {theme.system_mode()}")
+    check("系统模式取值合法", theme.system_mode() in ("light", "dark"))
+    light_keys = set(theme.LIGHT)
+    dark_keys = set(theme.DARK)
+    check("两套配色字段一致", light_keys == dark_keys, str(light_keys ^ dark_keys))
+    check("配色都有样式表", "QLineEdit" in theme.stylesheet(theme.LIGHT)
+          and "QLineEdit" in theme.stylesheet(theme.DARK))
+
+
+def test_autostart():
+    from kikimail import autostart
+
+    cmd = autostart.command_line()
+    check("自启命令行含 --minimized", "--minimized" in cmd, cmd)
+    check("自启命令行含 --sync", "--sync" in cmd, cmd)
+    check("自启命令行带引号", cmd.startswith('"'), cmd)
+    check("自启任务名固定", autostart.TASK_NAME == "KikiMail-Autostart", autostart.TASK_NAME)
+    check("自启状态查询返回布尔", isinstance(autostart.enabled(), bool))
+    check("可执行文件存在", os.path.exists(autostart.executable()), autostart.executable())
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
-               test_store, test_build_message, test_provider):
+               test_store, test_build_message, test_provider, test_theme,
+               test_autostart):
         print(f"▶ {fn.__name__}")
         fn()
     print()

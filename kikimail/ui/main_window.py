@@ -5,14 +5,14 @@ from __future__ import annotations
 import re
 
 from PyQt6.QtCore import QSize, Qt, QTimer
-from PyQt6.QtGui import QAction, QColor, QFont
+from PyQt6.QtGui import QAction, QActionGroup, QColor, QFont
 from PyQt6.QtWidgets import (
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu,
     QMessageBox, QPushButton, QSizePolicy, QSplitter, QStatusBar, QSystemTrayIcon,
     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .. import workers
+from .. import autostart, workers
 from ..config import VIEWS, ROLE_ORDER
 from ..db import group_conversations
 from ..mailparse import fmt_full_date, fmt_size
@@ -25,10 +25,12 @@ _IMG_RE = re.compile(r"<img[^>]+src=[\"']?https?:", re.IGNORECASE)
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, store, palette: dict | None = None):
+    def __init__(self, store, palette: dict | None = None, mode: str | None = None):
         super().__init__()
         self.store = store
-        self.p = palette or theme.LIGHT
+        self.mode = theme.normalize(mode or store.get_setting("theme", theme.DEFAULT_MODE))
+        self.p = palette or theme.resolve(self.mode)
+        self.theme_actions: dict = {}
         self.current_view: str | None = "inbox_all"
         self.current_folder_id: int | None = None
         self.current_account_id: int | None = None
@@ -54,6 +56,12 @@ class MainWindow(QMainWindow):
         self.reload_sidebar()
         self.reload_messages()
         self._update_counts()
+
+        # 跟随系统：每 3 秒对一次系统深色开关，变了就换配色
+        self._theme_timer = QTimer(self)
+        self._theme_timer.setInterval(3000)
+        self._theme_timer.timeout.connect(self._poll_system_theme)
+        self._sync_theme_timer()
 
         self.auto_timer = QTimer(self)
         self.auto_timer.timeout.connect(self.sync_all)
@@ -283,6 +291,12 @@ class MainWindow(QMainWindow):
         m_file.addSeparator()
         m_file.addAction(self._action("收取全部邮件", self.sync_all, "F5"))
         m_file.addSeparator()
+        act_boot = self._action("开机自动启动", self.toggle_autostart)
+        act_boot.setCheckable(True)
+        act_boot.setChecked(autostart.enabled())
+        self.act_autostart = act_boot
+        m_file.addAction(act_boot)
+        m_file.addSeparator()
         m_file.addAction(self._action("退出", self.close, "Ctrl+Q"))
 
         m_mail = bar.addMenu("邮件")
@@ -304,20 +318,16 @@ class MainWindow(QMainWindow):
         act_conv.setChecked(self.conversation_mode)
         self.act_conv = act_conv
         m_view.addAction(act_conv)
-        act_dark = self._action("深色主题", self.toggle_theme)
-        act_dark.setCheckable(True)
-        act_dark.setChecked(self.p.get("name") == "dark")
-        self.act_dark = act_dark
-        m_view.addAction(act_dark)
+        m_view.addMenu(self._build_theme_menu(m_view))
         m_view.addSeparator()
         m_view.addAction(self._action("刷新列表", self.reload_messages, "F9"))
 
         m_help = bar.addMenu("帮助")
         m_help.addAction(self._action(f"关于 {APP_NAME}…", self.show_about))
 
-    @staticmethod
-    def _action(text: str, slot, shortcut: str | None = None) -> QAction:
-        act = QAction(text)
+    def _action(self, text: str, slot, shortcut: str | None = None) -> QAction:
+        # 必须挂到窗口上：无父的 QAction 会被 Python 回收，菜单项凭空消失
+        act = QAction(text, self)
         act.triggered.connect(lambda *_: slot())
         if shortcut:
             act.setShortcut(shortcut)
@@ -334,12 +344,37 @@ class MainWindow(QMainWindow):
         menu.addAction(self._action("写邮件", self.compose))
         menu.addAction(self._action("收取全部", self.sync_all))
         menu.addSeparator()
+        appearance = QMenu("外观风格", menu)
+        for key, _label in theme.MODES:
+            act = self.theme_actions.get(key)
+            if act is not None:
+                appearance.addAction(act)
+        menu.addMenu(appearance)
+        if getattr(self, "act_autostart", None) is not None:
+            menu.addAction(self.act_autostart)
+        menu.addSeparator()
         menu.addAction(self._action("退出", self._quit))
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._tray_activated)
         self.tray.show()
 
     # ------------------------------------------------------------ 主题
+    def _build_theme_menu(self, parent) -> QMenu:
+        menu = QMenu("外观风格", parent)
+        group = QActionGroup(self)
+        group.setExclusive(True)
+        self.theme_group = group
+        self.theme_actions = {}
+        for key, label in theme.MODES:
+            act = QAction(label, self)
+            act.setCheckable(True)
+            act.setChecked(key == self.mode)
+            act.triggered.connect(lambda *_, k=key: self.set_theme_mode(k))
+            group.addAction(act)
+            menu.addAction(act)
+            self.theme_actions[key] = act
+        return menu
+
     def apply_palette(self, palette: dict):
         self.p = palette
         self.setStyleSheet(theme.stylesheet(palette))
@@ -349,12 +384,51 @@ class MainWindow(QMainWindow):
         self.count_label.setStyleSheet(f"color:{palette['text_sub']}")
         self.version_label.setStyleSheet(f"color:{palette['text_sub']}")
 
-    def toggle_theme(self):
-        new = theme.DARK if self.p.get("name") != "dark" else theme.LIGHT
-        self.store.set_setting("theme", new["name"])
-        self.act_dark.setChecked(new["name"] == "dark")
-        self.apply_palette(new)
+    def set_theme_mode(self, mode: str, persist: bool = True):
+        """切换外观风格：light / dark / auto（跟随系统）。"""
+        self.mode = theme.normalize(mode)
+        if persist:
+            self.store.set_setting("theme", self.mode)
+        act = self.theme_actions.get(self.mode)
+        if act is not None and not act.isChecked():
+            act.setChecked(True)
+        self.apply_palette(theme.resolve(self.mode))
         self.reload_sidebar()
+        self._sync_theme_timer()
+        self.status_label.setText(f"外观风格：{theme.mode_label(self.mode)}")
+
+    def _sync_theme_timer(self):
+        if self.mode == "auto":
+            if not self._theme_timer.isActive():
+                self._theme_timer.start()
+        else:
+            self._theme_timer.stop()
+
+    def _poll_system_theme(self):
+        """跟随系统：系统切换深浅色后自动跟着换。"""
+        if self.mode != "auto":
+            self._theme_timer.stop()
+            return
+        want = theme.system_mode()
+        if self.p.get("name") != want:
+            self.apply_palette(theme.resolve("auto"))
+            self.reload_sidebar()
+
+    def toggle_theme(self):
+        """兼容旧入口：在明亮/暗黑之间来回切。"""
+        self.set_theme_mode("light" if self.p.get("name") == "dark" else "dark")
+
+    # ------------------------------------------------------------ 开机自启
+    def toggle_autostart(self):
+        want = self.act_autostart.isChecked()
+        ok, message = autostart.apply(want)
+        if not ok:
+            self.act_autostart.setChecked(not want)
+        self.act_autostart.setChecked(autostart.enabled())
+        self.set_status(message)
+        if not ok and self.tray is not None:
+            self.tray.showMessage(APP_NAME, message,
+                                  QSystemTrayIcon.MessageIcon.Warning, 4000)
 
     # ------------------------------------------------------------ 侧栏
     def reload_sidebar(self):

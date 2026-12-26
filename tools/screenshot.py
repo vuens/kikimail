@@ -38,7 +38,7 @@ def main():
     store = Store()
     seed(store)
 
-    win = MainWindow(store, theme.LIGHT)
+    win = MainWindow(store, mode="light")
     win.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
     win.resize(1360, 840)
     win.show()
@@ -54,11 +54,11 @@ def main():
     print("saved", OUT / "windows-main.png")
 
     # 深色主题
-    win.toggle_theme()
+    win.set_theme_mode("dark", persist=False)
     pump(20)
     win.grab().save(str(OUT / "windows-main-dark.png"))
     print("saved", OUT / "windows-main-dark.png")
-    win.toggle_theme()
+    win.set_theme_mode("light", persist=False)
     pump(10)
 
     acc = AccountDialog(store, None, win)

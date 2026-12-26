@@ -16,8 +16,14 @@ import sys
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="kikimail", description="KikiMail 多账户邮件客户端")
     parser.add_argument("--demo", action="store_true", help="使用演示数据启动")
-    parser.add_argument("--theme", choices=["light", "dark"], help="强制主题")
+    parser.add_argument("--theme", choices=["light", "dark", "auto"], help="外观风格（auto 跟随系统）")
     parser.add_argument("--sync", action="store_true", help="启动后立即收取邮件")
+    parser.add_argument("--minimized", action="store_true",
+                        help="启动后不显示窗口，直接缩到托盘（开机自启用）")
+    parser.add_argument("--install-autostart", action="store_true",
+                        help="登记开机自动启动（登录时在托盘静默启动）后退出")
+    parser.add_argument("--remove-autostart", action="store_true",
+                        help="取消开机自动启动后退出")
     parser.add_argument("--home", help="自定义数据目录")
     args = parser.parse_args(argv)
 
@@ -36,6 +42,12 @@ def main(argv=None) -> int:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
         encoding="utf-8",
     )
+
+    from . import autostart
+    if args.install_autostart or args.remove_autostart:
+        ok, message = autostart.apply(bool(args.install_autostart))
+        print(message)
+        return 0 if ok else 1
 
     from PyQt6.QtCore import QTimer
     from PyQt6.QtGui import QFont
@@ -62,9 +74,13 @@ def main(argv=None) -> int:
 
         seed(store)
 
-    theme_name = args.theme or store.get_setting("theme", "light")
-    window = MainWindow(store, theme.DARK if theme_name == "dark" else theme.LIGHT)
-    window.show()
+    mode = args.theme or store.get_setting("theme", theme.DEFAULT_MODE)
+    window = MainWindow(store, mode=mode)
+    if args.minimized and window.tray is not None:
+        # 开机自启：不弹窗，托盘里常驻收信
+        window.hide()
+    else:
+        window.show()
     if args.sync or store.get_setting("sync_on_start", "0") == "1":
         QTimer.singleShot(500, window.sync_all)
     return app.exec()

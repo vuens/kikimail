@@ -14,7 +14,8 @@
 - **写信 / 回复 / 转发**：多账户切换发件人，抄送、附件、签名；发送后自动留档到「已发送」并 APPEND 回服务器。
 - **正文安全**：HTML 邮件默认拦截远程图片（防追踪像素），点「显示图片」再加载。
 - **本地存储**：SQLite 单文件，密码用系统能力加密（Windows DPAPI / 安卓 AES + 设备标识派生密钥）。
-- **深浅两套主题**，托盘常驻，可按间隔自动收信。
+- **三种外观风格**：明亮 / 暗黑 / 跟随系统，Windows「视图 → 外观风格」、安卓顶部「风格」切换；跟随系统时 Windows 每 3 秒对一次系统深浅色开关，安卓在回到前台时判定。
+- **开机自动启动**：Windows「文件 → 开机自动启动」勾选后，登录即在托盘静默收取（不弹窗），托盘常驻，可按间隔自动收信。
 
 | 账户管理 | 规则编辑 |
 | --- | --- |
@@ -23,6 +24,10 @@
 | 写邮件 | 深色主题 |
 | --- | --- |
 | ![写信](docs/screenshots/windows-compose.png) | ![深色](docs/screenshots/windows-main-dark.png) |
+
+| 外观风格 | 开机自动启动 |
+| --- | --- |
+| ![外观风格](docs/screenshots/windows-theme.png) | ![开机自动启动](docs/screenshots/windows-file-menu.png) |
 
 ## 支持的邮箱
 
@@ -41,16 +46,27 @@
 
 ## Windows 版
 
-**直接用**：解压 `KikiMail-1.0.0-win64.zip`，双击 `KikiMail.exe`。免安装，数据在 `%LOCALAPPDATA%\KikiMail`。
+**直接用**：解压 `KikiMail-1.1.0-win64.zip`，双击 `KikiMail.exe`。免安装，数据在 `%LOCALAPPDATA%\KikiMail`。
 
 **源码运行**：
 
 ```powershell
 pip install -r requirements.txt
-python main.py               # 正常启动
-python main.py --demo        # 演示数据（3 个假账户、15 封邮件），不碰真实邮箱
-python main.py --theme dark  # 强制深色
+python main.py                    # 正常启动
+python main.py --demo             # 演示数据（3 个假账户、15 封邮件），不碰真实邮箱
+python main.py --theme dark       # 强制深色，可选 light / dark / auto
+python main.py --minimized        # 不显示窗口，直接进托盘（开机自启用）
 ```
+
+**开机自动启动**：菜单「文件 → 开机自动启动」勾上即可，等价于命令行：
+
+```powershell
+KikiMail.exe --install-autostart   # 登记，等价命令行开关
+KikiMail.exe --remove-autostart    # 取消
+```
+
+实现方式：优先建「登录时运行」的计划任务 `KikiMail-Autostart`（延迟 10 秒）；没有管理员权限时自动退到当前用户的启动项 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `KikiMail` 值，两种都不需要管理员。
+图形程序无法注册成 Windows 系统服务（session 0 没有桌面，窗口起不来），所以走登录自启 + 托盘常驻，效果上等价于后台常驻收信。
 
 **自己打包**：
 
@@ -60,15 +76,15 @@ pwsh -File build.ps1         # 自检 → PyInstaller 单文件 exe → release\
 
 ## 安卓版
 
-`KikiMail-1.0.0.apk`，最低 Android 8.0（API 26），只申请 `INTERNET` 权限。
+`KikiMail-1.1.0.apk`，最低 Android 8.0（API 26），只申请 `INTERNET` 权限。
 
 ```bash
-adb install -r KikiMail-1.0.0.apk
+adb install -r KikiMail-1.1.0.apk
 ```
 
 也可以把 APK 传到手机上点开安装（需允许「安装未知来源应用」）。
 
-界面：顶部是聚合视图 chip（全部 / 收件箱 / 未读 / 星标 / 附件 / 单账户），下面是搜索框和邮件列表；点开读信，长按列表项可标已读、加星、删除；底部是「写邮件 / 账户 / 规则」。
+界面：顶部是聚合视图 chip（全部 / 收件箱 / 未读 / 星标 / 附件 / 单账户），下面是搜索框和邮件列表；点开读信，长按列表项可标已读、加星、删除；底部是「写邮件 / 账户 / 规则」；顶栏「风格」里选明亮 / 暗黑 / 跟随系统。
 
 **自己编译**（不用 Gradle，只要 JDK 17 + Android SDK build-tools 34）：
 
@@ -101,15 +117,17 @@ java -cp build\coretest com.kikimail.app.CoreTest
 - 安卓端是「打开即收 + 手动下拉/点刷新」，没有后台常驻推送和通知栏提醒；Windows 端可按间隔自动收信。
 - 不支持 Exchange / 企业 IMAP 的特殊扩展（如 Gmail 的 All Mail 归并）。
 - 附件可下载到本机（Windows），安卓端目前只显示附件名与正文，不带附件发送。
+- 安卓切外观风格会重建界面（列表回到顶部）；「跟随系统」只在打开 / 回到前台时判定，没有后台监听。
+- Windows 开机自启是登录级（计划任务或启动项），不是系统服务；要开机不登录就收信，得另做无界面守护进程。
 
 ## 目录
 
 ```
-kikimail/            Windows 端 Python 包（config / db / netmail / rules / workers / ui）
+kikimail/            Windows 端 Python 包（config / db / netmail / rules / workers / autostart / ui）
 main.py              Windows 入口，也是打包入口
 build.ps1            Windows 打包脚本
-tests/selftest.py    Windows 端自检（58 项）
-tools/               截图与图标脚本
+tests/selftest.py    Windows 端自检（75 项）
+tools/               截图脚本（screenshot.py 主界面、shot_menu.py 菜单）
 android/app/src/     安卓端 Java 源码（Imap / Smtp / Mime / Db / Rules / Sync / Ui / Crypto / 三个 Activity）
 android/build.ps1    安卓打包脚本（aapt2 + javac + d8 + apksigner）
 android/test/        安卓协议层桌面自测（51 项）

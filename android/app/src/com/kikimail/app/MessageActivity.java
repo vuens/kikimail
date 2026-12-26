@@ -29,6 +29,7 @@ public class MessageActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        Ui.prepare(this);
         super.onCreate(savedInstanceState);
         Ui.statusBar(this);
         db = App.I.db;
@@ -84,14 +85,14 @@ public class MessageActivity extends Activity {
         root.addView(header);
 
         web = new WebView(this);
-        web.setBackgroundColor(Color.WHITE);
+        web.setBackgroundColor(Ui.CARD);
         plain = Ui.text(this, "", 14, Ui.TEXT, false);
         plain.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 10));
         plain.setMovementMethod(LinkMovementMethod.getInstance());
         plain.setTextIsSelectable(true);
 
         textScroll = new ScrollView(this);
-        textScroll.setBackgroundColor(Color.WHITE);
+        textScroll.setBackgroundColor(Ui.CARD);
         textScroll.addView(plain, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -141,11 +142,9 @@ public class MessageActivity extends Activity {
     }
 
     private String wrapHtml(String html) {
-        return "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
-                + "<style>body{font-size:15px;line-height:1.7;color:#1e2430;margin:12px;}"
-                + "img{max-width:100%;height:auto}a{color:#2f6fed}"
-                + "blockquote{color:#59647a;border-left:3px solid #e2e8f2;margin-left:4px;padding-left:10px}"
-                + "pre{white-space:pre-wrap}</style></head><body>" + html + "</body></html>";
+        return Ui.htmlDocument(html,
+                "table{color:" + Ui.hex(Ui.TEXT) + "}"
+                        + "@media (prefers-color-scheme: dark){body{background:transparent}}");
     }
 
     private void fetchBody() {

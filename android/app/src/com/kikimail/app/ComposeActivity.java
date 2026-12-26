@@ -31,6 +31,7 @@ public class ComposeActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        Ui.prepare(this);
         super.onCreate(savedInstanceState);
         Ui.statusBar(this);
         db = App.I.db;

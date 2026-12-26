@@ -48,6 +48,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        Ui.prepare(this);
         super.onCreate(savedInstanceState);
         Ui.statusBar(this);
         db = App.I.db;
@@ -63,6 +64,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // 跟随系统：系统切换深色后回来要跟着变
+        if (Ui.resolveDark(this) != Ui.isDark()) {
+            recreate();
+            return;
+        }
         reload();
     }
 
@@ -81,6 +87,10 @@ public class MainActivity extends Activity {
         titleBox.addView(sub);
         head.addView(titleBox, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView themeBtn = Ui.text(this, "风格", 13, Color.WHITE, false);
+        themeBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6));
+        themeBtn.setOnClickListener(v -> Ui.showThemeDialog(this, this::recreate));
+        head.addView(themeBtn);
         TextView refresh = Ui.text(this, "⟳", 22, Color.WHITE, true);
         refresh.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4));
         refresh.setOnClickListener(v -> syncAll(true));
@@ -605,7 +615,7 @@ public class MainActivity extends Activity {
             boolean unseen = m.seen == 0;
 
             LinearLayout outer = Ui.row(c);
-            outer.setBackgroundColor(unseen ? 0xFFF7FAFF : Ui.CARD);
+            outer.setBackgroundColor(unseen ? Ui.ROW_ALT : Ui.CARD);
 
             View bar = new View(c);
             try {

@@ -44,6 +44,74 @@ DARK = {
 
 FONT_FAMILY = "Microsoft YaHei UI"
 
+# 三种外观风格：明亮 / 暗黑 / 跟随系统
+MODES = (
+    ("light", "明亮"),
+    ("dark", "暗黑"),
+    ("auto", "跟随系统"),
+)
+MODE_KEYS = tuple(key for key, _ in MODES)
+MODE_LABELS = dict(MODES)
+DEFAULT_MODE = "auto"
+
+_PALETTES = {"light": LIGHT, "dark": DARK}
+
+
+def _windows_dark() -> bool | None:
+    """读注册表：AppsUseLightTheme=0 表示系统是深色。读不到返回 None。"""
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        ) as key:
+            value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+            return int(value) == 0
+    except Exception:
+        return None
+
+
+def _qt_dark() -> bool | None:
+    """Qt 6.5+ 的 colorScheme 兜底（非 Windows 或注册表读不到时用）。"""
+    try:
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QGuiApplication
+
+        scheme = getattr(QGuiApplication.styleHints(), "colorScheme", None)
+        if scheme is None:
+            return None
+        return scheme() == Qt.ColorScheme.Dark
+    except Exception:
+        return None
+
+
+def system_is_dark() -> bool:
+    dark = _windows_dark()
+    if dark is None:
+        dark = _qt_dark()
+    return bool(dark)
+
+
+def system_mode() -> str:
+    return "dark" if system_is_dark() else "light"
+
+
+def normalize(mode: str | None) -> str:
+    value = (mode or DEFAULT_MODE).strip().lower()
+    return value if value in MODE_KEYS else DEFAULT_MODE
+
+
+def resolve(mode: str | None) -> dict:
+    """把 light / dark / auto 解析成实际配色。"""
+    value = normalize(mode)
+    name = system_mode() if value == "auto" else value
+    return _PALETTES.get(name, LIGHT)
+
+
+def mode_label(mode: str | None) -> str:
+    return MODE_LABELS.get(normalize(mode), MODE_LABELS[DEFAULT_MODE])
+
 
 def stylesheet(p: dict) -> str:
     return f"""
