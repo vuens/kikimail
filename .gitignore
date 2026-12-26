@@ -1,0 +1,30 @@
+# 源码
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 打包产物
+build/
+dist/
+release/
+*.spec
+
+# 安卓构建中间件与产物
+android/build/
+android/dist/
+android/keystore/
+android/.gradle/
+
+# 本地数据（邮件库、密钥、日志、演示数据）
+*.db
+*.db-journal
+mail.db
+secret.key
+kikimail.log
+demo/
+
+# 系统与编辑器
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

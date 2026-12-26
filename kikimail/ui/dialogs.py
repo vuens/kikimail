@@ -1,0 +1,884 @@
+"""账户、规则、写信、关于 等对话框。"""
+
+from __future__ import annotations
+
+import os
+import re
+
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QIcon
+from PyQt6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
+)
+
+from .. import secret, workers
+from ..config import DEFAULT_COLORS, PROVIDERS, guess_provider
+from ..mailparse import fmt_full_date
+from ..netmail import ROLE_LABEL
+from ..rules import ACTIONS, FIELDS, OPS, describe_rule
+from ..version import APP_NAME, APP_NAME_CN, APP_BUILD, APP_VERSION
+
+
+# ------------------------------------------------------------------ 账户
+class AccountDialog(QDialog):
+    def __init__(self, store, account: dict | None = None, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.account = dict(account) if account else None
+        self._manual = bool(account)
+        self._task = None
+        self.setWindowTitle(("编辑账户" if account else "添加邮箱账户") + f" · {APP_NAME}")
+        self.setMinimumWidth(560)
+        self._build()
+        if account:
+            self._load(account)
+
+    def _build(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 20, 22, 18)
+        root.setSpacing(12)
+
+        title = QLabel("编辑邮箱账户" if self.account else "添加邮箱账户")
+        title.setObjectName("h1")
+        root.addWidget(title)
+        tip = QLabel("支持 Gmail、Outlook / Live / Hotmail、QQ、163、126、iCloud、自定义 IMAP 等，"
+                     "同一账号的密码只用本机加密保存。")
+        tip.setObjectName("sub")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(9)
+
+        self.email = QLineEdit()
+        self.email.setPlaceholderText("name@live.com / name@gmail.com / name@qq.com")
+        self.display = QLineEdit()
+        self.display.setPlaceholderText("发信时显示的名字，可留空")
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password.setPlaceholderText("密码 / 授权码 / 应用专用密码")
+        self.provider_hint = QLabel("")
+        self.provider_hint.setObjectName("sub")
+        self.provider_hint.setWordWrap(True)
+
+        self.imap_host = QLineEdit()
+        self.imap_port = QSpinBox()
+        self.imap_port.setRange(1, 65535)
+        self.imap_port.setValue(993)
+        self.smtp_host = QLineEdit()
+        self.smtp_port = QSpinBox()
+        self.smtp_port.setRange(1, 65535)
+        self.smtp_port.setValue(465)
+        self.smtp_mode = QComboBox()
+        self.smtp_mode.addItems(["SSL（465）", "STARTTLS（587）"])
+        self.sync_days = QSpinBox()
+        self.sync_days.setRange(1, 3650)
+        self.sync_days.setValue(30)
+        self.signature = QPlainTextEdit()
+        self.signature.setFixedHeight(64)
+        self.signature.setPlaceholderText("签名（可选）")
+
+        imap_row = QHBoxLayout()
+        imap_row.addWidget(self.imap_host, 1)
+        imap_row.addWidget(self.imap_port)
+        smtp_row = QHBoxLayout()
+        smtp_row.addWidget(self.smtp_host, 1)
+        smtp_row.addWidget(self.smtp_port)
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(self.smtp_mode)
+        mode_row.addWidget(QLabel("同步最近"))
+        mode_row.addWidget(self.sync_days)
+        mode_row.addWidget(QLabel("天"))
+
+        form.addRow("邮箱地址", self.email)
+        form.addRow("显示名称", self.display)
+        form.addRow("密码/授权码", self.password)
+        form.addRow("", self.provider_hint)
+        form.addRow("IMAP 服务器", self._wrap(imap_row))
+        form.addRow("SMTP 服务器", self._wrap(smtp_row))
+        form.addRow("发信加密", self._wrap(mode_row))
+        form.addRow("签名", self.signature)
+        root.addLayout(form)
+
+        self.status = QLabel("")
+        self.status.setObjectName("sub")
+        self.status.setWordWrap(True)
+        root.addWidget(self.status)
+
+        buttons = QHBoxLayout()
+        self.btn_test = QPushButton("测试连接")
+        self.btn_test.clicked.connect(self.on_test)
+        self.btn_save = QPushButton("保存")
+        self.btn_save.setObjectName("primary")
+        self.btn_save.clicked.connect(self.on_save)
+        btn_cancel = QPushButton("取消")
+        btn_cancel.clicked.connect(self.reject)
+        buttons.addWidget(self.btn_test)
+        buttons.addStretch(1)
+        buttons.addWidget(btn_cancel)
+        buttons.addWidget(self.btn_save)
+        root.addLayout(buttons)
+
+        self.email.editingFinished.connect(self._fill_provider)
+
+    @staticmethod
+    def _wrap(layout) -> QWidget:
+        w = QWidget()
+        layout.setContentsMargins(0, 0, 0, 0)
+        w.setLayout(layout)
+        return w
+
+    # --- 数据
+    def _fill_provider(self):
+        email = self.email.text().strip()
+        if not email or self._manual:
+            return
+        preset = guess_provider(email)
+        self.imap_host.setText(preset.get("imap_host", ""))
+        self.imap_port.setValue(int(preset.get("imap_port") or 993))
+        self.smtp_host.setText(preset.get("smtp_host", ""))
+        self.smtp_port.setValue(int(preset.get("smtp_port") or 465))
+        starttls = int(preset.get("starttls") or 0)
+        self.smtp_mode.setCurrentIndex(1 if starttls else 0)
+        hint = preset.get("hint") or ""
+        self.provider_hint.setText(hint)
+        if not self.display.text().strip():
+            self.display.setText(email.split("@")[0])
+
+    def _load(self, acc: dict):
+        self.email.setText(acc.get("email", ""))
+        self.display.setText(acc.get("display_name", ""))
+        self.password.setPlaceholderText("已保存（留空则不修改）")
+        self.imap_host.setText(acc.get("imap_host", ""))
+        self.imap_port.setValue(int(acc.get("imap_port") or 993))
+        self.smtp_host.setText(acc.get("smtp_host", ""))
+        self.smtp_port.setValue(int(acc.get("smtp_port") or 465))
+        self.smtp_mode.setCurrentIndex(1 if int(acc.get("starttls") or 0) else 0)
+        self.sync_days.setValue(int(acc.get("sync_days") or 30))
+        self.signature.setPlainText(acc.get("signature") or "")
+        self.email.setReadOnly(False)
+
+    def values(self) -> dict:
+        email = self.email.text().strip()
+        password = self.password.text()
+        data = {
+            "id": (self.account or {}).get("id"),
+            "email": email,
+            "display_name": self.display.text().strip(),
+            "provider": guess_provider(email).get("label", "自定义"),
+            "imap_host": self.imap_host.text().strip(),
+            "imap_port": self.imap_port.value(),
+            "smtp_host": self.smtp_host.text().strip(),
+            "smtp_port": self.smtp_port.value(),
+            "smtp_ssl": 0 if self.smtp_mode.currentIndex() == 1 else 1,
+            "starttls": 1 if self.smtp_mode.currentIndex() == 1 else 0,
+            "username": email,
+            "color": (self.account or {}).get("color") or DEFAULT_COLORS[0],
+            "signature": self.signature.toPlainText().strip(),
+            "sync_days": self.sync_days.value(),
+        }
+        if password:
+            data["secret"] = secret.encrypt(password)
+        elif self.account:
+            data["secret"] = self.account.get("secret", "")
+        else:
+            data["secret"] = ""
+        data["password"] = password or (secret.decrypt(data["secret"]) if data["secret"] else "")
+        return data
+
+    def _validate(self, data: dict) -> str | None:
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", data["email"]):
+            return "邮箱地址格式不对"
+        if not data.get("password"):
+            return "请填写密码或授权码"
+        if not data["imap_host"]:
+            return "IMAP 服务器不能为空"
+        if not data["smtp_host"]:
+            return "SMTP 服务器不能为空"
+        return None
+
+    def on_test(self):
+        data = self.values()
+        err = self._validate(data)
+        if err:
+            self.status.setText(f"⚠ {err}")
+            return
+        self.status.setText("正在连接…")
+        self.btn_test.setEnabled(False)
+        self._task = workers.submit(workers.verify_account_dict, data)
+        self._task.signals.done.connect(self._on_test_ok)
+        self._task.signals.failed.connect(self._on_test_fail)
+
+    def _on_test_ok(self, result: dict):
+        self.btn_test.setEnabled(True)
+        self.status.setText("✅ " + (result.get("text") or "连接成功"))
+
+    def _on_test_fail(self, message: str):
+        self.btn_test.setEnabled(True)
+        self.status.setText("❌ " + message)
+
+    def on_save(self):
+        data = self.values()
+        err = self._validate(data)
+        if err:
+            self.status.setText(f"⚠ {err}")
+            return
+        if self._task is not None:
+            pass
+        data.pop("password", None)
+        acc_id = self.store.save_account(data)
+        self.accepted_id = acc_id
+        self.accept()
+
+
+# ------------------------------------------------------------------ 规则
+class ConditionRow(QWidget):
+    changed = pyqtSignal()
+    removed = pyqtSignal(object)
+
+    def __init__(self, cond: dict | None = None, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.field = QComboBox()
+        for key, label in FIELDS.items():
+            self.field.addItem(label, key)
+        self.op = QComboBox()
+        for key, label in OPS.items():
+            self.op.addItem(label, key)
+        self.value = QLineEdit()
+        self.value.setPlaceholderText("要匹配的内容")
+        self.attach_value = QComboBox()
+        self.attach_value.addItems(["有附件", "无附件"])
+        self.attach_value.hide()
+        btn = QPushButton("✕")
+        btn.setObjectName("ghost")
+        btn.setFixedWidth(32)
+        btn.clicked.connect(lambda: self.removed.emit(self))
+        lay.addWidget(self.field, 2)
+        lay.addWidget(self.op, 2)
+        lay.addWidget(self.value, 3)
+        lay.addWidget(self.attach_value, 3)
+        lay.addWidget(btn)
+
+        if cond:
+            idx = self.field.findData(cond.get("field"))
+            if idx >= 0:
+                self.field.setCurrentIndex(idx)
+            idx = self.op.findData(cond.get("op"))
+            if idx >= 0:
+                self.op.setCurrentIndex(idx)
+            if cond.get("field") == "has_attachment":
+                self.attach_value.setCurrentIndex(0 if str(cond.get("value")).lower() in ("1", "true", "yes", "是", "有") else 1)
+            else:
+                self.value.setText(str(cond.get("value") or ""))
+        self.field.currentIndexChanged.connect(self._sync_mode)
+        self.op.currentIndexChanged.connect(lambda *_: self.changed.emit())
+        self.value.textChanged.connect(lambda *_: self.changed.emit())
+        self.attach_value.currentIndexChanged.connect(lambda *_: self.changed.emit())
+        self._sync_mode()
+
+    def _sync_mode(self, *args):
+        is_attach = self.field.currentData() == "has_attachment"
+        is_num = self.field.currentData() == "size"
+        self.value.setVisible(not is_attach)
+        self.attach_value.setVisible(is_attach)
+        self.op.setEnabled(not is_attach)
+        if is_attach:
+            self.op.setCurrentIndex(self.op.findData("equals"))
+        self.value.setPlaceholderText("KB，例如 500" if is_num else "要匹配的内容")
+        self.changed.emit()
+
+    def value_dict(self) -> dict:
+        field = self.field.currentData()
+        if field == "has_attachment":
+            return {"field": field, "op": "equals", "value": "1" if self.attach_value.currentIndex() == 0 else "0"}
+        return {"field": field, "op": self.op.currentData(), "value": self.value.text().strip()}
+
+
+class ActionRow(QWidget):
+    changed = pyqtSignal()
+    removed = pyqtSignal(object)
+
+    def __init__(self, action: dict | None = None, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.kind = QComboBox()
+        for key, label in ACTIONS.items():
+            self.kind.addItem(label, key)
+        self.value = QLineEdit()
+        self.value.setPlaceholderText("文件夹名或标签名")
+        btn = QPushButton("✕")
+        btn.setObjectName("ghost")
+        btn.setFixedWidth(32)
+        btn.clicked.connect(lambda: self.removed.emit(self))
+        lay.addWidget(self.kind, 2)
+        lay.addWidget(self.value, 4)
+        lay.addWidget(btn)
+        if action:
+            idx = self.kind.findData(action.get("type"))
+            if idx >= 0:
+                self.kind.setCurrentIndex(idx)
+            self.value.setText(str(action.get("value") or ""))
+        self.kind.currentIndexChanged.connect(self._sync)
+        self.value.textChanged.connect(lambda *_: self.changed.emit())
+        self._sync()
+
+    def _sync(self, *args):
+        need = self.kind.currentData() in ("label", "move")
+        self.value.setVisible(need)
+        self.changed.emit()
+
+    def value_dict(self) -> dict:
+        kind = self.kind.currentData()
+        out = {"type": kind}
+        if kind in ("label", "move"):
+            out["value"] = self.value.text().strip()
+        return out
+
+
+class RuleEditDialog(QDialog):
+    def __init__(self, store, rule: dict | None = None, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.rule = rule
+        self.setWindowTitle("过滤规则")
+        self.setMinimumWidth(680)
+        self.setMinimumHeight(560)
+        self._build()
+        if rule:
+            self._load(rule)
+        self._refresh_preview()
+
+    def _build(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(10)
+
+        head = QHBoxLayout()
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("规则名称，例如「老板的邮件加星」")
+        self.enabled = QCheckBox("启用")
+        self.enabled.setChecked(True)
+        head.addWidget(QLabel("名称"))
+        head.addWidget(self.name, 1)
+        head.addWidget(self.enabled)
+        root.addLayout(head)
+
+        row = QHBoxLayout()
+        self.account = QComboBox()
+        self.account.addItem("全部账户", None)
+        for acc in self.store.accounts():
+            self.account.addItem(acc["email"], acc["id"])
+        self.match_all = QComboBox()
+        self.match_all.addItems(["满足全部条件", "满足任一条件"])
+        self.priority = QSpinBox()
+        self.priority.setRange(1, 999)
+        self.priority.setValue(100)
+        row.addWidget(QLabel("适用账户"))
+        row.addWidget(self.account, 1)
+        row.addWidget(self.match_all)
+        row.addWidget(QLabel("优先级"))
+        row.addWidget(self.priority)
+        root.addLayout(row)
+
+        root.addWidget(self._section("条件"))
+        self.cond_box = QVBoxLayout()
+        self.cond_box.setSpacing(6)
+        cond_holder = QWidget()
+        cond_holder.setLayout(self.cond_box)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(cond_holder)
+        scroll.setMinimumHeight(120)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        root.addWidget(scroll, 2)
+        add_cond = QPushButton("+ 添加条件")
+        add_cond.setObjectName("ghost")
+        add_cond.clicked.connect(lambda: self.add_condition())
+        root.addWidget(add_cond, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        root.addWidget(self._section("动作"))
+        self.act_box = QVBoxLayout()
+        self.act_box.setSpacing(6)
+        act_holder = QWidget()
+        act_holder.setLayout(self.act_box)
+        root.addWidget(act_holder)
+        add_act = QPushButton("+ 添加动作")
+        add_act.setObjectName("ghost")
+        add_act.clicked.connect(lambda: self.add_action())
+        root.addWidget(add_act, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        self.preview = QLabel("")
+        self.preview.setObjectName("sub")
+        self.preview.setWordWrap(True)
+        root.addWidget(self.preview)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        save = QPushButton("保存规则")
+        save.setObjectName("primary")
+        save.clicked.connect(self.on_save)
+        btns.addWidget(cancel)
+        btns.addWidget(save)
+        root.addLayout(btns)
+
+        self.name.textChanged.connect(lambda *_: self._refresh_preview())
+        self.match_all.currentIndexChanged.connect(lambda *_: self._refresh_preview())
+        self.account.currentIndexChanged.connect(lambda *_: self._refresh_preview())
+
+    @staticmethod
+    def _section(text: str) -> QLabel:
+        lb = QLabel(text)
+        lb.setObjectName("section")
+        return lb
+
+    def _load(self, rule: dict):
+        self.name.setText(rule.get("name") or "")
+        self.enabled.setChecked(bool(rule.get("enabled", 1)))
+        self.match_all.setCurrentIndex(0 if rule.get("match_all", 1) else 1)
+        self.priority.setValue(int(rule.get("priority") or 100))
+        if rule.get("account_id"):
+            idx = self.account.findData(rule["account_id"])
+            if idx >= 0:
+                self.account.setCurrentIndex(idx)
+        for cond in rule.get("conditions") or []:
+            self.add_condition(cond)
+        for act in rule.get("actions") or []:
+            self.add_action(act)
+
+    def add_condition(self, cond: dict | None = None):
+        row = ConditionRow(cond)
+        row.changed.connect(self._refresh_preview)
+        row.removed.connect(lambda w: self._remove_row(w, self.cond_box))
+        self.cond_box.addWidget(row)
+        self._refresh_preview()
+
+    def add_action(self, action: dict | None = None):
+        row = ActionRow(action)
+        row.changed.connect(self._refresh_preview)
+        row.removed.connect(lambda w: self._remove_row(w, self.act_box))
+        self.act_box.addWidget(row)
+        self._refresh_preview()
+
+    def _remove_row(self, widget, layout):
+        layout.removeWidget(widget)
+        widget.setParent(None)
+        widget.deleteLater()
+        self._refresh_preview()
+
+    def conditions(self) -> list[dict]:
+        out = []
+        for i in range(self.cond_box.count()):
+            item = self.cond_box.itemAt(i).widget()
+            if isinstance(item, ConditionRow):
+                out.append(item.value_dict())
+        return out
+
+    def actions(self) -> list[dict]:
+        out = []
+        for i in range(self.act_box.count()):
+            item = self.act_box.itemAt(i).widget()
+            if isinstance(item, ActionRow):
+                d = item.value_dict()
+                if d.get("type") == "move" and not d.get("value"):
+                    continue
+                out.append(d)
+        return out
+
+    def current_rule(self) -> dict:
+        return {
+            "id": (self.rule or {}).get("id"),
+            "name": self.name.text().strip() or "未命名规则",
+            "enabled": 1 if self.enabled.isChecked() else 0,
+            "priority": self.priority.value(),
+            "match_all": 0 if self.match_all.currentIndex() == 1 else 1,
+            "account_id": self.account.currentData(),
+            "conditions": self.conditions(),
+            "actions": self.actions(),
+        }
+
+    def _refresh_preview(self, *args):
+        self.preview.setText("预览：" + describe_rule(self.current_rule()))
+
+    def on_save(self):
+        rule = self.current_rule()
+        if not rule["conditions"]:
+            QMessageBox.warning(self, "缺少条件", "至少添加一个条件。")
+            return
+        if not rule["actions"]:
+            QMessageBox.warning(self, "缺少动作", "至少添加一个动作。")
+            return
+        self.store.save_rule(rule)
+        self.accept()
+
+
+class RulesDialog(QDialog):
+    applied = pyqtSignal()
+
+    def __init__(self, store, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.setWindowTitle("邮件过滤规则")
+        self.setMinimumSize(720, 460)
+        self._build()
+        self.reload()
+
+    def _build(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(10)
+        title = QLabel("邮件过滤规则")
+        title.setObjectName("h1")
+        root.addWidget(title)
+        tip = QLabel("收取新邮件时自动执行；也可以点「立即应用到收件箱」跑一遍历史邮件。规则按优先级从上到下匹配。")
+        tip.setObjectName("sub")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+
+        self.list = QListWidget()
+        self.list.itemDoubleClicked.connect(lambda *_: self.edit())
+        root.addWidget(self.list, 1)
+
+        row = QHBoxLayout()
+        for text, slot in (("新建规则", self.add), ("编辑", self.edit), ("删除", self.remove),
+                           ("上移", lambda: self.move(-1)), ("下移", lambda: self.move(1))):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        row.addStretch(1)
+        apply_btn = QPushButton("立即应用到收件箱")
+        apply_btn.clicked.connect(self.apply_existing)
+        close = QPushButton("关闭")
+        close.setObjectName("primary")
+        close.clicked.connect(self.accept)
+        row.addWidget(apply_btn)
+        row.addWidget(close)
+        root.addLayout(row)
+
+    def reload(self):
+        self.list.clear()
+        rules = self.store.rules()
+        if not rules:
+            item = QListWidgetItem("（还没有规则，点「新建规则」开始）")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.list.addItem(item)
+            return
+        for i, rule in enumerate(rules, 1):
+            state = "" if rule.get("enabled") else "  （已停用）"
+            text = f"{i}. {rule.get('name')}{state}\n      {describe_rule(rule)}"
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, rule["id"])
+            item.setForeground(QColor("#1e2430"))
+            item.setFont(QFont("Microsoft YaHei UI", 10))
+            self.list.addItem(item)
+
+    def _current_rule(self) -> dict | None:
+        item = self.list.currentItem()
+        if item is None:
+            return None
+        rid = item.data(Qt.ItemDataRole.UserRole)
+        for rule in self.store.rules():
+            if rule["id"] == rid:
+                return rule
+        return None
+
+    def add(self):
+        dlg = RuleEditDialog(self.store, None, self)
+        if dlg.exec():
+            self.reload()
+
+    def edit(self):
+        rule = self._current_rule()
+        if not rule:
+            return
+        dlg = RuleEditDialog(self.store, rule, self)
+        if dlg.exec():
+            self.reload()
+
+    def remove(self):
+        rule = self._current_rule()
+        if not rule:
+            return
+        if QMessageBox.question(self, "删除规则", f"确定删除「{rule['name']}」？") == QMessageBox.StandardButton.Yes:
+            self.store.delete_rule(rule["id"])
+            self.reload()
+
+    def move(self, delta: int):
+        rule = self._current_rule()
+        if not rule:
+            return
+        rules = self.store.rules()
+        idx = next((i for i, r in enumerate(rules) if r["id"] == rule["id"]), None)
+        if idx is None:
+            return
+        new_idx = max(0, min(len(rules) - 1, idx + delta))
+        if new_idx == idx:
+            return
+        rules[idx], rules[new_idx] = rules[new_idx], rules[idx]
+        for i, r in enumerate(rules):
+            r["priority"] = (i + 1) * 10
+            self.store.save_rule(r)
+        self.reload()
+
+    def apply_existing(self):
+        from ..rules import match_rule
+
+        rules = self.store.rules()
+        if not rules:
+            QMessageBox.information(self, "没有规则", "先建一条规则。")
+            return
+        rows = self.store.query_messages(view="inbox_all", limit=2000)
+        hit = 0
+        for row in rows:
+            for rule in rules:
+                if match_rule(rule, row):
+                    hit += 1
+                    for act in rule.get("actions") or []:
+                        kind = act.get("type")
+                        if kind == "mark_read":
+                            self.store.set_flags(row["id"], seen=1)
+                        elif kind == "mark_unread":
+                            self.store.set_flags(row["id"], seen=0)
+                        elif kind == "star":
+                            self.store.set_flags(row["id"], flagged=1)
+                        elif kind == "unstar":
+                            self.store.set_flags(row["id"], flagged=0)
+                        elif kind == "label" and act.get("value"):
+                            labels = [x for x in (row.get("labels") or "").split(",") if x]
+                            if act["value"] not in labels:
+                                labels.append(act["value"])
+                            self.store.set_flags(row["id"], labels=",".join(labels))
+                    break
+        self.store.refresh_counts()
+        self.applied.emit()
+        QMessageBox.information(self, "执行完成", f"已对 {hit} 封邮件命中规则并执行动作。")
+
+
+# ------------------------------------------------------------------ 写信
+class ComposeDialog(QDialog):
+    sent = pyqtSignal()
+
+    def __init__(self, store, account_id: int | None = None, draft: dict | None = None, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.draft = draft or {}
+        self.attachments: list[tuple[str, bytes, str]] = []
+        self._task = None
+        self.setWindowTitle("写邮件 · " + APP_NAME)
+        self.setMinimumSize(760, 620)
+        self._build(account_id)
+        self._apply_draft()
+
+    def _build(self, account_id):
+        from PyQt6.QtWidgets import QSplitter  # 局部引用避免顶部导入过重
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(8)
+
+        head = QHBoxLayout()
+        head.addWidget(QLabel("发件人"))
+        self.from_combo = QComboBox()
+        for acc in self.store.accounts():
+            self.from_combo.addItem(f"{acc['display_name'] or acc['email']}  <{acc['email']}>", acc["id"])
+        if account_id:
+            idx = self.from_combo.findData(account_id)
+            if idx >= 0:
+                self.from_combo.setCurrentIndex(idx)
+        head.addWidget(self.from_combo, 2)
+        head.addWidget(QLabel("收件人"))
+        self.to_edit = QLineEdit()
+        self.to_edit.setPlaceholderText("多个地址用逗号分隔")
+        head.addWidget(self.to_edit, 4)
+        root.addLayout(head)
+
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("抄送"))
+        self.cc_edit = QLineEdit()
+        row2.addWidget(self.cc_edit, 1)
+        row2.addWidget(QLabel("主题"))
+        self.subject_edit = QLineEdit()
+        row2.addWidget(self.subject_edit, 2)
+        root.addLayout(row2)
+
+        fmt = QHBoxLayout()
+        for label, slot in (("B", lambda: self._fmt("bold")), ("I", lambda: self._fmt("italic")),
+                            ("U", lambda: self._fmt("underline"))):
+            b = QPushButton(label)
+            b.setObjectName("ghost")
+            b.setFixedWidth(34)
+            b.clicked.connect(slot)
+            fmt.addWidget(b)
+        self.attach_btn = QPushButton("添加附件")
+        self.attach_btn.setObjectName("ghost")
+        self.attach_btn.clicked.connect(self.add_files)
+        fmt.addWidget(self.attach_btn)
+        self.attach_list = QListWidget()
+        self.attach_list.setFixedHeight(58)
+        self.attach_list.hide()
+        fmt.addWidget(self.attach_list, 1)
+        root.addLayout(fmt)
+
+        self.body = QTextEdit()
+        self.body.setAcceptRichText(True)
+        self.body.setPlaceholderText("正文…")
+        root.addWidget(self.body, 1)
+
+        self.status = QLabel("")
+        self.status.setObjectName("sub")
+        root.addWidget(self.status)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        self.send_btn = QPushButton("发送")
+        self.send_btn.setObjectName("primary")
+        self.send_btn.clicked.connect(self.on_send)
+        btns.addWidget(cancel)
+        btns.addWidget(self.send_btn)
+        root.addLayout(btns)
+        _ = QSplitter  # 保留引用，避免 lint 报警
+
+    def _fmt(self, kind: str):
+        cursor = self.body.textCursor()
+        fmt = cursor.charFormat()
+        if kind == "bold":
+            fmt.setFontWeight(QFont.Weight.Normal if fmt.fontWeight() > QFont.Weight.Normal else QFont.Weight.Bold)
+        elif kind == "italic":
+            fmt.setFontItalic(not fmt.fontItalic())
+        elif kind == "underline":
+            fmt.setFontUnderline(not fmt.fontUnderline())
+        cursor.mergeCharFormat(fmt)
+        self.body.mergeCurrentCharFormat(fmt)
+
+    def add_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "选择附件")
+        for path in paths:
+            try:
+                data = open(path, "rb").read()
+            except OSError as exc:
+                QMessageBox.warning(self, "读取失败", str(exc))
+                continue
+            name = os.path.basename(path)
+            mime = "application/octet-stream"
+            if name.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
+                mime = "image/" + name.rsplit(".", 1)[-1].lower().replace("jpg", "jpeg")
+            elif name.lower().endswith(".pdf"):
+                mime = "application/pdf"
+            elif name.lower().endswith(".txt"):
+                mime = "text/plain"
+            self.attachments.append((name, data, mime))
+            self.attach_list.addItem(f"{name}   {len(data) / 1024:.1f} KB")
+            self.attach_list.show()
+
+    def _apply_draft(self):
+        d = self.draft
+        if d.get("to"):
+            self.to_edit.setText(d["to"] if isinstance(d["to"], str) else ", ".join(d["to"]))
+        if d.get("cc"):
+            self.cc_edit.setText(d["cc"] if isinstance(d["cc"], str) else ", ".join(d["cc"]))
+        if d.get("subject"):
+            self.subject_edit.setText(d["subject"])
+        if d.get("body_html"):
+            self.body.setHtml(d["body_html"])
+        elif d.get("body_text"):
+            self.body.setPlainText(d["body_text"])
+
+    @staticmethod
+    def _split(text: str) -> list[str]:
+        return [x.strip() for x in re.split(r"[,;，；\s]+", text or "") if x.strip()]
+
+    def on_send(self):
+        to_list = self._split(self.to_edit.text())
+        if not to_list:
+            self.status.setText("⚠ 请填写收件人")
+            return
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", to_list[0]):
+            self.status.setText("⚠ 收件人地址格式不对")
+            return
+        account_id = self.from_combo.currentData()
+        if not account_id:
+            self.status.setText("⚠ 先添加一个邮箱账户")
+            return
+        body_html = self.body.toHtml()
+        body_text = self.body.toPlainText()
+        if not body_text.strip():
+            self.status.setText("⚠ 正文是空的")
+            return
+        signature = ""
+        acc = self.store.account(account_id)
+        if acc is not None and (acc["signature"] or "").strip():
+            signature = "\n\n" + acc["signature"].strip()
+        draft = {
+            "to": to_list,
+            "cc": self._split(self.cc_edit.text()),
+            "subject": self.subject_edit.text().strip() or "（无主题）",
+            "body_text": body_text + signature,
+            "body_html": self._with_signature(body_html, signature),
+            "attachments": self.attachments,
+            "in_reply_to": self.draft.get("in_reply_to", ""),
+            "references": self.draft.get("references", ""),
+        }
+        self.send_btn.setEnabled(False)
+        self.status.setText("正在发送…")
+        self._task = workers.submit(workers.send_mail, self.store, account_id, draft)
+        self._task.signals.done.connect(self._on_sent)
+        self._task.signals.failed.connect(self._on_fail)
+
+    @staticmethod
+    def _with_signature(html: str, signature: str) -> str:
+        if not signature:
+            return html
+        esc = (signature.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+               .replace("\n", "<br>"))
+        return html + f"<div style='color:#8a94a6;margin-top:18px'>{esc}</div>"
+
+    def _on_sent(self, result: dict):
+        self.sent.emit()
+        QMessageBox.information(self, "已发送", f"邮件已发送给 {result.get('to','')}。")
+        self.accept()
+
+    def _on_fail(self, message: str):
+        self.send_btn.setEnabled(True)
+        self.status.setText("❌ " + message)
+
+
+# ------------------------------------------------------------------ 关于
+class AboutDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("关于 " + APP_NAME)
+        self.setFixedWidth(460)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 22, 24, 18)
+        root.setSpacing(10)
+        title = QLabel(f"{APP_NAME_CN} · {APP_NAME}")
+        title.setObjectName("h1")
+        root.addWidget(title)
+        ver = QLabel(f"版本 {APP_VERSION}（构建 {APP_BUILD}）")
+        ver.setObjectName("sub")
+        root.addWidget(ver)
+        body = QLabel(
+            "一个本地优先的多账户邮件客户端：\n"
+            "• 多邮箱聚合收件箱（Gmail / Outlook·Live / QQ / 163 / iCloud / 自定义 IMAP）\n"
+            "• 会话聚合、未读/星标/附件分类、全文搜索\n"
+            "• 过滤规则：按发件人/主题/正文/附件自动分类、加星、加标签、移动\n"
+            "• 密码用 Windows DPAPI 本机加密，不上传任何第三方服务器\n"
+        )
+        body.setWordWrap(True)
+        root.addWidget(body)
+        close = QPushButton("关闭")
+        close.setObjectName("primary")
+        close.clicked.connect(self.accept)
+        root.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)

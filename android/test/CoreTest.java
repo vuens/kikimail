@@ -1,0 +1,425 @@
+package com.kikimail.app;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * 安卓端核心逻辑的桌面自测：起假的 IMAP / SMTP 服务器，跑真实协议代码。
+ * 只依赖 JDK，不需要模拟器：
+ *   javac -d build/test app/src/com/kikimail/app/{Mime,Imap,Smtp}.java test/CoreTest.java
+ *   java -cp build/test com.kikimail.app.CoreTest
+ */
+public class CoreTest {
+
+    private static int pass = 0;
+    private static int fail = 0;
+
+    private static void ok(String name, boolean cond) {
+        if (cond) {
+            pass++;
+        } else {
+            fail++;
+            System.out.println("FAIL  " + name);
+        }
+    }
+
+    private static void eq(String name, Object got, Object want) {
+        boolean same = got == null ? want == null : got.equals(want);
+        if (!same) System.out.println("      得到 " + got + " / 期望 " + want);
+        ok(name, same);
+    }
+
+    private static void contains(String name, String haystack, String needle) {
+        boolean has = haystack != null && haystack.contains(needle);
+        if (!has) System.out.println("      「" + haystack + "」不含「" + needle + "」");
+        ok(name, has);
+    }
+
+    public static void main(String[] args) throws Exception {
+        System.out.println("== KikiMail 安卓核心自测 ==");
+        mimeTests();
+        imapTests();
+        smtpTests();
+        System.out.println();
+        System.out.println("通过 " + pass + " 项，失败 " + fail + " 项");
+        if (fail > 0) System.exit(1);
+    }
+
+    // ------------------------------------------------------------ MIME
+    private static String b64(String text) {
+        return Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String sampleMessage() {
+        return "From: =?UTF-8?B?" + b64("张三") + "?= <zhangsan@example.com>\r\n"
+                + "To: me@example.com\r\n"
+                + "Cc: cc@example.com\r\n"
+                + "Subject: =?UTF-8?B?" + b64("你好，测试邮件") + "?=\r\n"
+                + "Date: Fri, 26 Dec 2026 10:00:00 +0800\r\n"
+                + "Message-Id: <abc123@example.com>\r\n"
+                + "MIME-Version: 1.0\r\n"
+                + "Content-Type: multipart/alternative; boundary=\"b1\"\r\n"
+                + "\r\n"
+                + "--b1\r\n"
+                + "Content-Type: text/plain; charset=UTF-8\r\n"
+                + "Content-Transfer-Encoding: base64\r\n"
+                + "\r\n"
+                + b64("你好，这是正文。") + "\r\n"
+                + "--b1\r\n"
+                + "Content-Type: text/html; charset=UTF-8\r\n"
+                + "Content-Transfer-Encoding: quoted-printable\r\n"
+                + "\r\n"
+                + "<p>=E4=BD=A0=E5=A5=BD</p>\r\n"
+                + "--b1--\r\n";
+    }
+
+    private static String sampleWithAttachment() {
+        return "From: Li <li@example.com>\r\n"
+                + "To: me@example.com\r\n"
+                + "Subject: 带附件\r\n"
+                + "Date: Fri, 26 Dec 2026 09:00:00 +0800\r\n"
+                + "Content-Type: multipart/mixed; boundary=\"mix\"\r\n"
+                + "\r\n"
+                + "--mix\r\n"
+                + "Content-Type: text/plain; charset=GB18030\r\n"
+                + "Content-Transfer-Encoding: base64\r\n"
+                + "\r\n"
+                + Base64.getEncoder().encodeToString("正文".getBytes(java.nio.charset.Charset.forName("GB18030"))) + "\r\n"
+                + "--mix\r\n"
+                + "Content-Type: application/pdf; name=\"=?UTF-8?B?" + b64("报告") + "?=.pdf\"\r\n"
+                + "Content-Disposition: attachment; filename=\"=?UTF-8?B?" + b64("报告") + "?=.pdf\"\r\n"
+                + "Content-Transfer-Encoding: base64\r\n"
+                + "\r\n"
+                + Base64.getEncoder().encodeToString(new byte[]{1, 2, 3, 4, 5}) + "\r\n"
+                + "--mix--\r\n";
+    }
+
+    private static void mimeTests() {
+        Mime.Parsed p = Mime.parse(sampleMessage().getBytes(StandardCharsets.UTF_8));
+        eq("MIME 主题解码", p.subject, "你好，测试邮件");
+        eq("MIME 发件人姓名", p.fromName, "张三");
+        eq("MIME 发件人地址", p.fromAddr, "zhangsan@example.com");
+        eq("MIME 抄送", p.cc, "cc@example.com");
+        eq("MIME Message-ID", p.messageId, "<abc123@example.com>");
+        ok("MIME 日期解析", p.dateTs > 0);
+        contains("MIME 纯文本正文", p.text, "你好，这是正文。");
+        contains("MIME HTML 正文", p.html, "你好");
+        contains("MIME 摘要", p.snippet, "你好");
+        ok("MIME 无附件", !p.hasAttachment());
+
+        Mime.Parsed a = Mime.parse(sampleWithAttachment().getBytes(StandardCharsets.UTF_8));
+        eq("附件数量", String.valueOf(a.attachments.size()), "1");
+        eq("附件文件名（编码字）", a.attachments.isEmpty() ? "" : a.attachments.get(0).filename, "报告.pdf");
+        eq("附件字节数", a.attachments.isEmpty() ? -1 : a.attachments.get(0).data.length, 5);
+        eq("GB18030 正文", a.text.trim(), "正文");
+
+        eq("编码字 Q 编码", Mime.decodeHeader("=?utf-8?Q?=E4=BD=A0=E5=A5=BD?="), "你好");
+        eq("线程键 去 Re 前缀", Mime.threadKey("Re: 项目进度", null), "项目进度");
+        eq("线程键 转发链", Mime.threadKey("Fwd: Re: 项目进度", null), "项目进度");
+        eq("HTML 转文本", Mime.htmlToText("<div>a<br>b</div>").replaceAll("\\s+", ""), "ab");
+        eq("无主题兜底", Mime.parse("From: x@y.com\r\n\r\nbody".getBytes(StandardCharsets.UTF_8)).subject, "（无主题）");
+        eq("MUTF-7 解码", Imap.decodeMutf7("&XfJT0ZAB-"), "已发送");
+        eq("角色识别 收件箱", Imap.detectRole("INBOX"), "inbox");
+        eq("角色识别 垃圾箱", Imap.detectRole("垃圾邮件"), "junk");
+    }
+
+    // ------------------------------------------------------------ 假 IMAP 服务器
+    private static String readLine(InputStream in) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        int c;
+        while ((c = in.read()) != -1) {
+            if (c == '\n') break;
+            if (c == '\r') continue;
+            buf.write(c);
+        }
+        if (c == -1 && buf.size() == 0) return null;
+        return new String(buf.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] readN(InputStream in, int n) throws IOException {
+        byte[] data = new byte[n];
+        int off = 0;
+        while (off < n) {
+            int r = in.read(data, off, n - off);
+            if (r < 0) break;
+            off += r;
+        }
+        return data;
+    }
+
+    private static class FakeImap implements Runnable {
+        final ServerSocket server;
+        final List<String> commands = Collections.synchronizedList(new ArrayList<String>());
+        volatile byte[] appended;
+        volatile String error;
+
+        FakeImap() throws IOException {
+            server = new ServerSocket(0);
+        }
+
+        int port() {
+            return server.getLocalPort();
+        }
+
+        @Override
+        public void run() {
+            try (Socket s = server.accept()) {
+                InputStream in = new BufferedInputStream(s.getInputStream());
+                OutputStream out = s.getOutputStream();
+                write(out, "* OK [CAPABILITY IMAP4rev1] KikiMail fake ready\r\n");
+                String headers = sampleHeaders();
+                String full = sampleMessage();
+                while (true) {
+                    String line = readLine(in);
+                    if (line == null) break;
+                    commands.add(line);
+                    int sp = line.indexOf(' ');
+                    String tag = sp < 0 ? line : line.substring(0, sp);
+                    String cmd = sp < 0 ? "" : line.substring(sp + 1);
+                    String upper = cmd.toUpperCase(Locale.US);
+                    if (upper.startsWith("LOGIN")) {
+                        write(out, tag + " OK LOGIN completed\r\n");
+                    } else if (upper.startsWith("ID")) {
+                        write(out, "* ID (\"name\" \"fake\")\r\n" + tag + " OK ID completed\r\n");
+                    } else if (upper.startsWith("LIST")) {
+                        write(out, "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n"
+                                + "* LIST (\\Sent) \"/\" \"&XfJT0ZAB-\"\r\n"
+                                + "* LIST (\\Drafts) \"/\" \"Drafts\"\r\n"
+                                + "* LIST (\\Trash) \"/\" \"Trash\"\r\n"
+                                + "* LIST (\\Junk) \"/\" \"Junk\"\r\n"
+                                + tag + " OK LIST completed\r\n");
+                    } else if (upper.startsWith("SELECT")) {
+                        write(out, "* 2 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n" + tag + " OK SELECT completed\r\n");
+                    } else if (upper.startsWith("UID SEARCH")) {
+                        write(out, "* SEARCH 101 102\r\n" + tag + " OK SEARCH completed\r\n");
+                    } else if (upper.startsWith("UID FETCH") && upper.contains("HEADER.FIELDS")) {
+                        byte[] h = headers.getBytes(StandardCharsets.UTF_8);
+                        for (int uid : new int[]{101, 102}) {
+                            write(out, "* " + (uid - 100) + " FETCH (UID " + uid
+                                    + " FLAGS (\\Seen) RFC822.SIZE 2048 INTERNALDATE \"26-Dec-2026 10:00:00 +0800\""
+                                    + " BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" 20 1"
+                                    + " NIL NIL NIL NIL) BODY[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID)] {"
+                                    + h.length + "}\r\n");
+                            out.write(h);
+                            write(out, ")\r\n");
+                        }
+                        write(out, tag + " OK FETCH completed\r\n");
+                    } else if (upper.startsWith("UID FETCH")) {
+                        byte[] f = full.getBytes(StandardCharsets.UTF_8);
+                        write(out, "* 1 FETCH (UID 101 BODY[] {" + f.length + "}\r\n");
+                        out.write(f);
+                        write(out, ")\r\n" + tag + " OK FETCH completed\r\n");
+                    } else if (upper.startsWith("UID STORE")) {
+                        write(out, "* 1 FETCH (UID 101 FLAGS (\\Seen \\Flagged))\r\n" + tag + " OK STORE completed\r\n");
+                    } else if (upper.startsWith("UID COPY")) {
+                        write(out, tag + " OK COPY completed\r\n");
+                    } else if (upper.startsWith("APPEND")) {
+                        int open = cmd.indexOf('{');
+                        int close = cmd.lastIndexOf('}');
+                        int n = open > 0 && close > open
+                                ? Integer.parseInt(cmd.substring(open + 1, close).trim()) : 0;
+                        write(out, "+ Ready for literal data\r\n");
+                        appended = readN(in, n);
+                        readLine(in);
+                        write(out, tag + " OK APPEND completed\r\n");
+                    } else if (upper.startsWith("EXPUNGE")) {
+                        write(out, "* 2 EXPUNGE\r\n" + tag + " OK EXPUNGE completed\r\n");
+                    } else if (upper.startsWith("LOGOUT")) {
+                        write(out, "* BYE bye\r\n" + tag + " OK LOGOUT completed\r\n");
+                        break;
+                    } else {
+                        write(out, tag + " BAD unknown command\r\n");
+                    }
+                }
+            } catch (Exception e) {
+                error = e.toString();
+            }
+        }
+
+        private static void write(OutputStream out, String text) throws IOException {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        }
+    }
+
+    private static String sampleHeaders() {
+        return "From: =?UTF-8?B?" + b64("张三") + "?= <zhangsan@example.com>\r\n"
+                + "To: me@example.com\r\n"
+                + "Cc: cc@example.com\r\n"
+                + "Subject: =?UTF-8?B?" + b64("你好，测试邮件") + "?=\r\n"
+                + "Date: Fri, 26 Dec 2026 10:00:00 +0800\r\n"
+                + "Message-Id: <abc123@example.com>\r\n\r\n";
+    }
+
+    private static void imapTests() throws Exception {
+        FakeImap server = new FakeImap();
+        Thread t = new Thread(server);
+        t.setDaemon(true);
+        t.start();
+
+        Imap imap = new Imap();
+        imap.connectPlainForTest("127.0.0.1", server.port(), 5000);
+        ok("IMAP 登录", imap.login("me@example.com", "pass").ok);
+        List<String> folders = imap.listFolders();
+        eq("IMAP 文件夹数量", folders.size(), 5);
+        ok("IMAP 中文文件夹（MUTF-7）", folders.contains("已发送"));
+        ok("IMAP SELECT", imap.select("INBOX"));
+        List<Integer> uids = imap.uidSearch("ALL");
+        eq("IMAP UID SEARCH", uids.toString(), "[101, 102]");
+
+        List<Imap.Header> headers = imap.fetchHeaders(uids);
+        eq("IMAP 抓头部条数", headers.size(), 2);
+        if (!headers.isEmpty()) {
+            eq("IMAP UID 解析", headers.get(0).uid, 101);
+            ok("IMAP \\Seen 标记", headers.get(0).seen);
+            eq("IMAP RFC822.SIZE", headers.get(0).size, 2048);
+            Mime.Parsed hp = Mime.parse(headers.get(0).rawHeaders);
+            eq("IMAP 头部主题", hp.subject, "你好，测试邮件");
+        }
+
+        byte[] raw = imap.fetchRaw(101);
+        ok("IMAP 抓整封", raw.length > 100);
+        Mime.Parsed mp = Mime.parse(raw);
+        eq("IMAP 整封主题", mp.subject, "你好，测试邮件");
+        contains("IMAP 整封正文", mp.text, "你好，这是正文。");
+
+        imap.storeFlag(101, "\\Flagged", true);
+        ok("IMAP 打星标", true);
+        ok("IMAP 复制到文件夹", imap.copyTo(101, "Trash"));
+        ok("IMAP APPEND", imap.append("&XfJT0ZAB-", sampleMessage().getBytes(StandardCharsets.UTF_8), true));
+        ok("IMAP APPEND 内容", server.appended != null
+                && server.appended.length == sampleMessage().getBytes(StandardCharsets.UTF_8).length);
+        imap.deleteUid(101);
+        imap.logout();
+        ok("IMAP 假服务器无异常", server.error == null);
+    }
+
+    // ------------------------------------------------------------ 假 SMTP 服务器
+    private static class FakeSmtp implements Runnable {
+        final ServerSocket server;
+        volatile byte[] data;
+        volatile String error;
+        final List<String> commands = Collections.synchronizedList(new ArrayList<String>());
+
+        FakeSmtp() throws IOException {
+            server = new ServerSocket(0);
+        }
+
+        int port() {
+            return server.getLocalPort();
+        }
+
+        @Override
+        public void run() {
+            try (Socket s = server.accept()) {
+                InputStream in = new BufferedInputStream(s.getInputStream());
+                OutputStream out = s.getOutputStream();
+                write(out, "220 fake ESMTP KikiMail\r\n");
+                while (true) {
+                    String line = readLine(in);
+                    if (line == null) break;
+                    commands.add(line);
+                    String upper = line.toUpperCase(Locale.US);
+                    if (upper.startsWith("EHLO") || upper.startsWith("HELO")) {
+                        write(out, "250-fake greets you\r\n250-AUTH LOGIN PLAIN\r\n250 8BITMIME\r\n");
+                    } else if (upper.startsWith("AUTH LOGIN")) {
+                        write(out, "334 VXNlcm5hbWU6\r\n");
+                        commands.add("__user=" + readLine(in));
+                        write(out, "334 UGFzc3dvcmQ6\r\n");
+                        commands.add("__pass=" + readLine(in));
+                        write(out, "235 Authentication succeeded\r\n");
+                    } else if (upper.startsWith("MAIL FROM")) {
+                        write(out, "250 OK\r\n");
+                    } else if (upper.startsWith("RCPT TO")) {
+                        write(out, "250 OK\r\n");
+                    } else if (upper.equals("DATA")) {
+                        write(out, "354 End data with <CR><LF>.<CR><LF>\r\n");
+                        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                        int b;
+                        while ((b = in.read()) != -1) {
+                            buf.write(b);
+                            byte[] arr = buf.toByteArray();
+                            int n = arr.length;
+                            if (n >= 5 && arr[n - 5] == '\r' && arr[n - 4] == '\n' && arr[n - 3] == '.'
+                                    && arr[n - 2] == '\r' && arr[n - 1] == '\n') {
+                                data = java.util.Arrays.copyOf(arr, n - 5);
+                                break;
+                            }
+                        }
+                        write(out, "250 OK queued\r\n");
+                    } else if (upper.startsWith("QUIT")) {
+                        write(out, "221 Bye\r\n");
+                        break;
+                    } else {
+                        write(out, "500 unknown\r\n");
+                    }
+                }
+            } catch (Exception e) {
+                error = e.toString();
+            }
+        }
+
+        private static void write(OutputStream out, String text) throws IOException {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        }
+    }
+
+    private static void smtpTests() throws Exception {
+        FakeSmtp server = new FakeSmtp();
+        Thread t = new Thread(server);
+        t.setDaemon(true);
+        t.start();
+
+        Smtp smtp = new Smtp();
+        smtp.connectPlainForTest("127.0.0.1", server.port(), 5000);
+        smtp.login("me@example.com", "授权码");
+        ok("SMTP AUTH LOGIN 成功", true);
+
+        Smtp.Message m = new Smtp.Message();
+        m.from = "me@example.com";
+        m.fromName = "我";
+        m.to = Collections.singletonList("zhangsan@example.com");
+        m.cc = Collections.singletonList("cc@example.com");
+        m.subject = "你好，测试发送";
+        m.text = "第一行\n.开头的行\n第三行";
+        m.html = "<div>第一行<br>.开头的行<br>第三行</div>";
+        byte[] raw = Smtp.buildRaw(m);
+        String text = new String(raw, StandardCharsets.UTF_8);
+        contains("主题按 RFC2047 编码", text, "Subject: =?UTF-8?B?");
+        contains("multipart/alternative", text, "multipart/alternative");
+        contains("Message-ID", text, "Message-ID: <");
+
+        smtp.sendRaw(m.from, m.to, raw);
+        ok("SMTP 服务端无异常", server.error == null);
+        ok("SMTP 收到 DATA", server.data != null && server.data.length > 100);
+        if (server.data != null) {
+            String got = new String(server.data, StandardCharsets.UTF_8);
+            Mime.Parsed parsed = Mime.parse(server.data);
+            eq("服务器收到的主题", parsed.subject, "你好，测试发送");
+            contains("服务器收到的正文", parsed.text, "第一行");
+            contains("服务器收到的 HTML", parsed.html, "<div>");
+        }
+
+        // 行首的点必须转义成两个点，否则服务器会提前结束 DATA
+        smtp.sendRaw(m.from, m.to, "Subject: dot\r\n\r\n.dot 开头的行\r\n普通行\r\n"
+                .getBytes(StandardCharsets.UTF_8));
+        ok("DATA 行首点已转义", server.data != null
+                && new String(server.data, StandardCharsets.UTF_8).contains("\r\n..dot 开头的行"));
+        smtp.quit();
+        boolean sawAuth = false;
+        for (String c : server.commands) if (c.startsWith("__user=")) sawAuth = true;
+        ok("AUTH 用户名已发送", sawAuth);
+    }
+}

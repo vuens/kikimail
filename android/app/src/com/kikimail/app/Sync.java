@@ -1,0 +1,247 @@
+package com.kikimail.app;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/** 同步编排：拉取服务器 → 入库 → 跑规则。 */
+public class Sync {
+
+    public interface Progress {
+        void onProgress(String text);
+    }
+
+    public static class Result {
+        public int newCount;
+        public String error = "";
+        public boolean ok() {
+            return error == null || error.isEmpty();
+        }
+    }
+
+    public static class SendResult {
+        public boolean ok;
+        public String error = "";
+    }
+
+    private static final String[] SYNC_ROLES = {"inbox", "sent", "drafts", "junk", "trash"};
+
+    public static Result syncAccount(Db db, Db.Account acc, int days, Progress cb) {
+        Result result = new Result();
+        Imap imap = new Imap();
+        try {
+            if (cb != null) cb.onProgress("连接 " + acc.email + " …");
+            imap.connect(acc.imapHost, acc.imapPort, 30000);
+            Imap.Reply login = imap.login(acc.username.isEmpty() ? acc.email : acc.username, App.password(acc));
+            if (!login.ok) {
+                result.error = friendly(login.joined());
+                return result;
+            }
+            List<String> names = imap.listFolders();
+            Map<String, Db.Folder> folders = new LinkedHashMap<>();
+            for (String name : names) {
+                String role = Imap.detectRole(name);
+                String display = displayName(name, role);
+                long fid = db.ensureFolder(acc.id, name, display, role);
+                Db.Folder f = new Db.Folder();
+                f.id = fid;
+                f.accountId = acc.id;
+                f.name = name;
+                f.display = display;
+                f.role = role;
+                folders.put(name, f);
+            }
+            List<Db.Rule> rules = db.rules();
+            String since = new SimpleDateFormat("dd-MMM-yyyy", Locale.US)
+                    .format(sinceDate(days));
+
+            for (Db.Folder folder : folders.values()) {
+                if (!contains(SYNC_ROLES, folder.role)) continue;
+                if (cb != null) cb.onProgress("收取「" + folder.display + "」…");
+                if (!imap.select(folder.name)) continue;
+                List<Integer> uids = imap.uidSearch("(SINCE " + since + ")");
+                List<Integer> have = db.existingUids(folder.id);
+                List<Integer> fresh = new ArrayList<>();
+                for (Integer uid : uids) if (!have.contains(uid)) fresh.add(uid);
+                for (int i = 0; i < fresh.size(); i += 40) {
+                    List<Integer> chunk = fresh.subList(i, Math.min(fresh.size(), i + 40));
+                    for (Imap.Header h : imap.fetchHeaders(chunk)) {
+                        Db.Mail mail = toMail(acc, folder, h);
+                        boolean isNew = db.upsertMessage(mail);
+                        if (isNew) result.newCount++;
+                        if (isNew && "inbox".equals(folder.role) && !rules.isEmpty()) {
+                            Rules.apply(db, rules, mail);
+                        }
+                    }
+                }
+            }
+            if (cb != null) cb.onProgress("完成，新增 " + result.newCount + " 封");
+        } catch (Exception e) {
+            result.error = friendly(String.valueOf(e.getMessage()));
+        } finally {
+            imap.close();
+        }
+        return result;
+    }
+
+    private static Db.Mail toMail(Db.Account acc, Db.Folder folder, Imap.Header h) {
+        Map<String, String> headers = Mime.parseHeaders(h.rawHeaders);
+        Db.Mail m = new Db.Mail();
+        m.accountId = acc.id;
+        m.folderId = folder.id;
+        m.uid = h.uid;
+        m.messageId = headers.containsKey("message-id") ? headers.get("message-id") : "";
+        String subject = Mime.decodeHeader(headers.get("subject"));
+        m.subject = subject == null || subject.trim().isEmpty() ? "（无主题）" : subject;
+        String[] from = Mime.parseAddress(headers.get("from"));
+        m.fromName = from[0];
+        m.fromAddr = from[1];
+        m.to = Mime.decodeHeader(headers.get("to"));
+        m.cc = Mime.decodeHeader(headers.get("cc"));
+        m.dateTs = Mime.parseDate(headers.get("date"));
+        if (m.dateTs == 0) m.dateTs = System.currentTimeMillis();
+        m.size = h.size;
+        m.seen = h.seen ? 1 : 0;
+        m.flagged = h.flagged ? 1 : 0;
+        m.hasAttachment = h.hasAttachment ? 1 : 0;
+        m.snippet = "";
+        m.threadKey = Mime.threadKey(m.subject, m.messageId);
+        return m;
+    }
+
+    /** 取正文。 */
+    public static String fetchBody(Db db, Db.Mail mail, Db.Account acc) {
+        Imap imap = new Imap();
+        try {
+            imap.connect(acc.imapHost, acc.imapPort, 30000);
+            Imap.Reply login = imap.login(acc.username.isEmpty() ? acc.email : acc.username, App.password(acc));
+            if (!login.ok) return friendly(login.joined());
+            Db.Folder folder = db.folder(mail.folderId);
+            if (folder == null) return "找不到邮件所在文件夹";
+            if (!imap.select(folder.name)) return "无法打开文件夹 " + folder.name;
+            byte[] raw = imap.fetchRaw(mail.uid);
+            if (raw.length == 0) return "服务器没有返回这封邮件";
+            Mime.Parsed parsed = Mime.parse(raw);
+            StringBuilder names = new StringBuilder();
+            for (Mime.Part part : parsed.attachments) {
+                if (names.length() > 0) names.append('|');
+                names.append(part.filename);
+            }
+            db.saveBody(mail.id, parsed.text, parsed.html, parsed.snippet, names.toString());
+            return "";
+        } catch (Exception e) {
+            return friendly(String.valueOf(e.getMessage()));
+        } finally {
+            imap.close();
+        }
+    }
+
+    /** 发信，成功后按需保存到已发送。 */
+    public static SendResult send(Db db, Db.Account acc, Smtp.Message msg) {
+        SendResult r = new SendResult();
+        Smtp smtp = new Smtp();
+        try {
+            byte[] raw = Smtp.buildRaw(msg);
+            smtp.connect(acc.smtpHost, acc.smtpPort, acc.starttls == 1, 45000);
+            smtp.login(acc.username.isEmpty() ? acc.email : acc.username, App.password(acc));
+            List<String> rcpts = new ArrayList<>(msg.to);
+            rcpts.addAll(msg.cc);
+            smtp.sendRaw(msg.from, rcpts, raw);
+            r.ok = true;
+        } catch (Exception e) {
+            r.error = friendly(String.valueOf(e.getMessage()));
+        } finally {
+            smtp.quit();
+        }
+        if (!r.ok) return r;
+
+        // 本地留档 + 服务器 APPEND
+        Db.Folder sent = db.folderByRole(acc.id, "sent");
+        if (sent != null) {
+            Db.Mail m = new Db.Mail();
+            m.accountId = acc.id;
+            m.folderId = sent.id;
+            m.uid = (int) (-(System.currentTimeMillis() / 1000));
+            m.subject = msg.subject;
+            m.fromName = acc.displayName;
+            m.fromAddr = msg.from;
+            m.to = join(msg.to);
+            m.cc = join(msg.cc);
+            m.dateTs = System.currentTimeMillis();
+            m.seen = 1;
+            m.snippet = Mime.snippet(msg.text);
+            m.bodyText = msg.text;
+            m.bodyHtml = msg.html;
+            m.threadKey = Mime.threadKey(msg.subject, "");
+            db.upsertMessage(m);
+            if (acc.imapHost != null && !acc.imapHost.isEmpty()) {
+                Imap imap = new Imap();
+                try {
+                    imap.connect(acc.imapHost, acc.imapPort, 30000);
+                    if (imap.login(acc.username.isEmpty() ? acc.email : acc.username, App.password(acc)).ok) {
+                        imap.append(sent.name, Smtp.buildRaw(msg), true);
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    imap.close();
+                }
+            }
+        }
+        return r;
+    }
+
+    // ------------------------------------------------------------ 工具
+    private static Date sinceDate(int days) {
+        Calendar c = Calendar.getInstance();
+        c.add(Calendar.DAY_OF_YEAR, -Math.max(1, days));
+        return c.getTime();
+    }
+
+    private static boolean contains(String[] arr, String value) {
+        for (String s : arr) if (s.equals(value)) return true;
+        return false;
+    }
+
+    private static String displayName(String name, String role) {
+        switch (role) {
+            case "inbox":
+                return "收件箱";
+            case "sent":
+                return "已发送";
+            case "drafts":
+                return "草稿箱";
+            case "junk":
+                return "垃圾邮件";
+            case "trash":
+                return "已删除";
+            default:
+                int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('.'));
+                return slash >= 0 ? name.substring(slash + 1) : name;
+        }
+    }
+
+    private static String join(List<String> list) {
+        StringBuilder sb = new StringBuilder();
+        for (String s : list) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(s);
+        }
+        return sb.toString();
+    }
+
+    public static String friendly(String message) {
+        String low = message == null ? "" : message.toLowerCase(Locale.US);
+        if (low.contains("auth") || low.contains("login") || low.contains("credentials")) {
+            return "登录被拒绝：请检查账号密码；QQ/163/126 用「授权码」，Gmail 用「应用专用密码」，Outlook 用「应用密码」。";
+        }
+        if (low.contains("unknownhost") || low.contains("failed to connect") || low.contains("timeout")) {
+            return "连不上邮件服务器，请检查网络或服务器地址。";
+        }
+        return message == null ? "未知错误" : message;
+    }
+}

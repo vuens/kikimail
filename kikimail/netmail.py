@@ -1,0 +1,422 @@
+"""IMAP / SMTP 访问层。
+
+只做协议，不认识数据库。同步编排在 workers.py 里。
+"""
+
+from __future__ import annotations
+
+import datetime
+import imaplib
+import re
+import smtplib
+import socket
+import ssl
+import time
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid, parsedate_to_datetime
+
+from .version import APP_VERSION
+
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+          "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+_LITERAL = re.compile(rb"\{(\d+)\}\r?\n")
+_UID = re.compile(rb"\bUID (\d+)")
+_FLAGS = re.compile(rb"\bFLAGS \(([^)]*)\)")
+_SIZE = re.compile(rb"RFC822\.SIZE (\d+)")
+_INTERNAL = re.compile(rb'INTERNALDATE "([^"]+)"')
+_FOLDER_LINE = re.compile(rb'\((?P<flags>[^)]*)\)\s+(?P<sep>"[^"]*"|NIL)\s+(?P<name>.+)$')
+
+
+class MailError(RuntimeError):
+    pass
+
+
+# ------------------------------------------------------------------ 编码工具
+def imap_utf7_decode(value: str) -> str:
+    """IMAP 修改版 UTF-7 解码（&XfJT0ZAB- 之类）。"""
+    if not value or "&" not in value:
+        return value
+    out, i = [], 0
+    while i < len(value):
+        ch = value[i]
+        if ch != "&":
+            out.append(ch)
+            i += 1
+            continue
+        j = value.find("-", i)
+        if j < 0:
+            out.append(value[i:])
+            break
+        chunk = value[i + 1:j]
+        if not chunk:
+            out.append("&")
+        else:
+            b64 = chunk.replace(",", "/")
+            b64 += "=" * (-len(b64) % 4)
+            try:
+                import base64
+                out.append(base64.b64decode(b64).decode("utf-16-be", errors="replace"))
+            except Exception:
+                out.append(value[i:j + 1])
+        i = j + 1
+    return "".join(out)
+
+
+def imap_utf7_encode(value: str) -> str:
+    if all(ord(c) < 128 for c in value):
+        return value
+    import base64
+    out, buf = [], []
+
+    def flush():
+        if not buf:
+            return
+        raw = "".join(buf).encode("utf-16-be")
+        b64 = base64.b64encode(raw).decode().rstrip("=").replace("/", ",")
+        out.append("&" + b64 + "-")
+        buf.clear()
+
+    for ch in value:
+        if ord(ch) < 128:
+            flush()
+            out.append("&" if ch == "&" else ch)
+            if ch == "&":
+                out.append("-")
+        else:
+            buf.append(ch)
+    flush()
+    return "".join(out)
+
+
+def _q(name: str) -> str:
+    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _friendly(exc: Exception) -> str:
+    text = str(exc)
+    if isinstance(exc, imaplib.IMAP4.error):
+        low = text.lower()
+        if "application-specific password" in low or "invalid credentials" in low or "login fail" in low or "auth" in low:
+            return "登录被拒绝：账号或密码不对；QQ/163/126 需要「授权码」，Gmail/Outlook 需要「应用专用密码」。"
+        if "unsafe login" in low:
+            return "服务器要求发送客户端标识（QQ 邮箱常见），已尝试自动处理，仍失败请用授权码。"
+    return text
+
+
+def detect_role(name: str) -> str:
+    n = (name or "").strip()
+    low = n.lower()
+    if low in ("inbox", "收件箱"):
+        return "inbox"
+    if any(k in low for k in ("sent", "已发送", "已发邮件", "已发")) and "草稿" not in low:
+        return "sent"
+    if any(k in low for k in ("draft", "草稿")):
+        return "drafts"
+    if any(k in low for k in ("trash", "deleted", "已删除", "废纸篓", "回收站")):
+        return "trash"
+    if any(k in low for k in ("junk", "spam", "垃圾", "广告")):
+        return "junk"
+    if any(k in low for k in ("archive", "归档", "all mail", "所有邮件")):
+        return "archive"
+    return "custom"
+
+
+ROLE_LABEL = {
+    "inbox": "收件箱", "sent": "已发送", "drafts": "草稿箱",
+    "trash": "已删除", "junk": "垃圾邮件", "archive": "归档", "custom": "",
+}
+
+
+# ------------------------------------------------------------------ IMAP
+class ImapSession:
+    def __init__(self, account: dict):
+        self.acc = account
+        self.conn: imaplib.IMAP4_SSL | None = None
+        self._id_sent = False
+
+    # --- 连接
+    def open(self) -> "ImapSession":
+        host = (self.acc.get("imap_host") or "").strip()
+        port = int(self.acc.get("imap_port") or 993)
+        if not host:
+            raise MailError("没有配置 IMAP 服务器地址")
+        ctx = ssl.create_default_context()
+        try:
+            self.conn = imaplib.IMAP4_SSL(host, port, ssl_context=ctx, timeout=45)
+        except (socket.gaierror, OSError, ssl.SSLError) as exc:
+            raise MailError(f"连不上 {host}:{port}（{exc}）") from exc
+        user = (self.acc.get("username") or self.acc.get("email") or "").strip()
+        pwd = (self.acc.get("password") or "").strip()
+        if not pwd:
+            raise MailError("账户没有可用密码，请重新填写")
+        try:
+            self.conn.login(user, pwd)
+        except imaplib.IMAP4.error as exc:
+            raise MailError(_friendly(exc)) from exc
+        self._send_id()
+        return self
+
+    def _send_id(self):
+        """QQ / 网易要求客户端先报 ID，否则报 Unsafe Login。"""
+        if self._id_sent or self.conn is None:
+            return
+        payload = f'("name" "KikiMail" "version" "{APP_VERSION}" "vendor" "kikimail" "support-email" "kikimail@localhost")'
+        try:
+            self.conn.xatom("ID", payload)
+        except Exception:
+            pass
+        self._id_sent = True
+
+    def close(self):
+        if self.conn is None:
+            return
+        try:
+            try:
+                self.conn.close()
+            except Exception:
+                pass
+            self.conn.logout()
+        except Exception:
+            pass
+        finally:
+            self.conn = None
+
+    def __enter__(self):
+        return self.open()
+
+    def __exit__(self, *exc):
+        self.close()
+
+    # --- 文件夹
+    def list_folders(self) -> list[dict]:
+        assert self.conn is not None
+        try:
+            typ, data = self.conn.list()
+        except imaplib.IMAP4.error as exc:
+            raise MailError(_friendly(exc)) from exc
+        out = []
+        for line in data or []:
+            if not isinstance(line, (bytes, bytearray)):
+                continue
+            m = _FOLDER_LINE.search(line)
+            if not m:
+                continue
+            raw_name = m.group("name").decode("utf-8", errors="replace").strip()
+            if raw_name.startswith('"') and raw_name.endswith('"'):
+                raw_name = raw_name[1:-1]
+            name = imap_utf7_decode(raw_name)
+            if name.upper() == "INBOX" or name.lower() == "inbox":
+                name = "INBOX"
+            role = detect_role(name)
+            display = name.split("/")[-1].split(".")[-1]
+            if role in ROLE_LABEL and ROLE_LABEL[role]:
+                display = ROLE_LABEL[role]
+            out.append({"name": name, "display": display, "role": role})
+        return out
+
+    def select(self, name: str, readonly: bool = True):
+        assert self.conn is not None
+        typ, data = self.conn.select(_q(name), readonly=readonly)
+        if typ != "OK":
+            raise MailError(f"无法打开文件夹 {name}：{data}")
+        return data
+
+    def search_since(self, days: int) -> list[int]:
+        assert self.conn is not None
+        since = datetime.date.today() - datetime.timedelta(days=max(days, 1))
+        stamp = f"{since.day:02d}-{MONTHS[since.month - 1]}-{since.year}"
+        typ, data = self.conn.uid("SEARCH", None, f"(SINCE {stamp})")
+        if typ != "OK":
+            return []
+        raw = data[0] or b""
+        return [int(x) for x in raw.split() if x.isdigit()]
+
+    def search_all(self, limit: int = 200) -> list[int]:
+        assert self.conn is not None
+        typ, data = self.conn.uid("SEARCH", None, "ALL")
+        if typ != "OK":
+            return []
+        uids = [int(x) for x in (data[0] or b"").split() if x.isdigit()]
+        return uids[-limit:]
+
+    # --- 抓取
+    @staticmethod
+    def _assemble(data) -> bytes:
+        out = bytearray()
+        for item in data or []:
+            if isinstance(item, tuple):
+                if item[0]:
+                    out += item[0]
+                if len(item) > 1 and item[1]:
+                    out += item[1]
+            elif isinstance(item, (bytes, bytearray)):
+                out += item
+        return bytes(out)
+
+    @staticmethod
+    def _split_items(blob: bytes) -> list[tuple[bytes, bytes]]:
+        items, pos, meta_start = [], 0, 0
+        while True:
+            m = _LITERAL.search(blob, pos)
+            if not m:
+                break
+            n = int(m.group(1))
+            start = m.end()
+            items.append((blob[meta_start:m.start()], blob[start:start + n]))
+            pos = start + n
+            meta_start = pos
+        return items
+
+    def fetch_headers(self, uids: list[int], chunk: int = 60, progress=None) -> list[dict]:
+        assert self.conn is not None
+        out: list[dict] = []
+        for i in range(0, len(uids), chunk):
+            part = uids[i:i + chunk]
+            typ, data = self.conn.uid(
+                "FETCH", ",".join(str(u) for u in part),
+                "(UID FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE "
+                "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID CONTENT-TYPE)])",
+            )
+            if typ != "OK":
+                continue
+            blob = self._assemble(data)
+            for meta, literal in self._split_items(blob):
+                uid_m = _UID.findall(meta)
+                if not uid_m:
+                    continue
+                uid = int(uid_m[-1])
+                flags = (_FLAGS.findall(meta) or [b""])[-1].decode("latin-1")
+                size_m = _SIZE.findall(meta)
+                size = int(size_m[-1]) if size_m else 0
+                dt_m = _INTERNAL.findall(meta)
+                date_ts = 0
+                if dt_m:
+                    try:
+                        date_ts = int(parsedate_to_datetime(dt_m[-1].decode()).timestamp())
+                    except Exception:
+                        date_ts = 0
+                low = meta.lower()
+                has_att = b"attachment" in low or b'"filename"' in low or b'"name"' in low
+                out.append({
+                    "uid": uid,
+                    "raw_header": literal,
+                    "flags": flags,
+                    "size": size,
+                    "internal_date": date_ts,
+                    "has_attachment": 1 if has_att else 0,
+                })
+            if progress:
+                progress(min(i + chunk, len(uids)), len(uids))
+        return out
+
+    def fetch_raw(self, uid: int) -> bytes:
+        assert self.conn is not None
+        typ, data = self.conn.uid("FETCH", str(uid), "(BODY.PEEK[])")
+        if typ != "OK":
+            raise MailError(f"取信失败 UID={uid}")
+        blob = self._assemble(data)
+        items = self._split_items(blob)
+        if items:
+            return items[0][1]
+        return blob
+
+    # --- 状态
+    def mark_seen(self, uid: int, seen: bool = True):
+        assert self.conn is not None
+        op = "+FLAGS" if seen else "-FLAGS"
+        self.conn.uid("STORE", str(uid), op, "(\\Seen)")
+
+    def mark_flagged(self, uid: int, flagged: bool = True):
+        assert self.conn is not None
+        op = "+FLAGS" if flagged else "-FLAGS"
+        self.conn.uid("STORE", str(uid), op, "(\\Flagged)")
+
+    def copy_to(self, uid: int, folder: str):
+        assert self.conn is not None
+        typ, _ = self.conn.uid("COPY", str(uid), _q(folder))
+        return typ == "OK"
+
+    def delete(self, uid: int):
+        assert self.conn is not None
+        self.conn.uid("STORE", str(uid), "+FLAGS", "(\\Deleted)")
+        try:
+            self.conn.expunge()
+        except Exception:
+            pass
+
+    def append(self, folder: str, raw: bytes, seen: bool = True):
+        assert self.conn is not None
+        flags = "(\\Seen)" if seen else "()"
+        typ, data = self.conn.append(_q(folder), flags, imaplib.Time2Internaldate(time.time()), raw)
+        return typ == "OK"
+
+
+# ------------------------------------------------------------------ SMTP
+class SmtpSession:
+    def __init__(self, account: dict):
+        self.acc = account
+
+    def send(self, msg: EmailMessage):
+        host = (self.acc.get("smtp_host") or "").strip()
+        port = int(self.acc.get("smtp_port") or 465)
+        if not host:
+            raise MailError("没有配置 SMTP 服务器地址")
+        user = (self.acc.get("username") or self.acc.get("email") or "").strip()
+        pwd = (self.acc.get("password") or "").strip()
+        ctx = ssl.create_default_context()
+        conn = None
+        try:
+            if int(self.acc.get("smtp_ssl", 1) or 0) == 1 and not int(self.acc.get("starttls") or 0):
+                conn = smtplib.SMTP_SSL(host, port, context=ctx, timeout=45)
+            else:
+                conn = smtplib.SMTP(host, port, timeout=45)
+                conn.ehlo()
+                conn.starttls(context=ctx)
+                conn.ehlo()
+            conn.login(user, pwd)
+            conn.send_message(msg)
+        except smtplib.SMTPAuthenticationError as exc:
+            raise MailError("SMTP 认证失败：请确认密码/授权码；Outlook 需要「应用密码」，Gmail 需要「应用专用密码」。") from exc
+        except (smtplib.SMTPException, OSError) as exc:
+            raise MailError(f"发送失败：{exc}") from exc
+        finally:
+            try:
+                if conn is not None:
+                    conn.quit()
+            except Exception:
+                pass
+
+
+# ------------------------------------------------------------------ 组装信
+def build_message(from_addr: str, from_name: str, to_addrs: list[str], cc_addrs: list[str],
+                  subject: str, body_text: str, body_html: str | None = None,
+                  attachments: list[tuple[str, bytes, str]] | None = None,
+                  reply_to: str = "", references: str = "") -> EmailMessage:
+    msg = EmailMessage()
+    msg["From"] = f"{from_name} <{from_addr}>" if from_name else from_addr
+    msg["To"] = ", ".join(to_addrs)
+    if cc_addrs:
+        msg["Cc"] = ", ".join(cc_addrs)
+    msg["Subject"] = subject
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=(from_addr.split("@")[-1] or "kikimail.local"))
+    if reply_to:
+        msg["In-Reply-To"] = reply_to
+    if references:
+        msg["References"] = references
+    msg.set_content(body_text or "")
+    if body_html:
+        msg.add_alternative(body_html, subtype="html")
+    for filename, data, mime in attachments or []:
+        maintype, _, subtype = (mime or "application/octet-stream").partition("/")
+        msg.add_attachment(data, maintype=maintype or "application", subtype=subtype or "octet-stream",
+                           filename=filename)
+    return msg
+
+
+def test_account(account: dict) -> str:
+    """验证账号可用，返回一句话说明。失败抛 MailError。"""
+    with ImapSession(account) as sess:
+        folders = sess.list_folders()
+        names = [f["display"] for f in folders]
+        return f"IMAP 登录成功，共 {len(names)} 个文件夹：{'、'.join(names[:6])}"
