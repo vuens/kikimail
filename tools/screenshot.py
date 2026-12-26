@@ -55,11 +55,28 @@ def main():
     win.grab().save(str(OUT / "windows-main.png"))
     print("saved", OUT / "windows-main.png")
 
-    # 深色主题
+    # 深色主题 + 正文翻译（译文在原文上方）
     win.set_theme_mode("dark", persist=False)
     pump(20)
     win.grab().save(str(OUT / "windows-main-dark.png"))
     print("saved", OUT / "windows-main-dark.png")
+
+    win._translation = (
+        "王工：\n\n口径确认没问题。我这边周三零点前把线路快照和回退脚本准备好，"
+        "割接窗口内保持电话畅通；如果 03:20 还没恢复，就按预案回退到原路由。\n\n演示用户"
+    )
+    win._translation_lang = "英文"
+    win.btn_translate.setText("原文")
+    win._rerender_reader()
+    pump(20)
+    win.grab().save(str(OUT / "windows-translate.png"))
+    print("saved", OUT / "windows-translate.png")
+
+    win._translation = ""
+    win._translation_lang = ""
+    win.btn_translate.setText("翻译")
+    win._rerender_reader()
+    pump(10)
     win.set_theme_mode("light", persist=False)
     pump(10)
 

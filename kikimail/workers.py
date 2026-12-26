@@ -10,7 +10,7 @@ import traceback
 
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 
-from . import otp, secret
+from . import otp, secret, translate
 from .mailparse import html_to_text, parse_header_block, parse_mail, snippet_of
 from .netmail import ImapSession, MailError, SmtpSession, build_message, test_account
 from .rules import run_rules
@@ -65,10 +65,16 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
 
     say(f"正在连接 {acc['email']} …")
     sess = ImapSession(acc).open()
-    result = {"account_id": account_id, "new": 0, "moved": 0, "folders": 0, "email": acc["email"],
-              "codes": []}
+    result = {"account_id": account_id, "new": 0, "new_notify": 0, "moved": 0,
+              "folders": 0, "email": acc["email"], "codes": [], "flushed": 0}
     otp_budget = 3  # 一次同步最多为几封新邮件去抓正文找验证码
+    muted_folders = store.muted_folders()
     try:
+        # 先把上次没同步成功的本地操作补到服务器上（删信、已读、星标、移动）
+        try:
+            result["flushed"] = flush_pending(store, account_id, sess)
+        except MailError:
+            pass
         folders = sess.list_folders()
         known: dict[str, dict] = {}
         for f in folders:
@@ -76,7 +82,7 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
             known[f["name"]] = {"id": fid, "name": f["name"], "display": f["display"], "role": f["role"]}
 
         rules = store.rules()
-        moved_ids: list[tuple[int, int]] = []
+        pending_moves: list[tuple[str, int, str]] = []
         for name, info in known.items():
             if info["role"] not in ROLE_SYNC:
                 continue
@@ -88,7 +94,8 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
             except MailError:
                 continue
             have = store.existing_uids(info["id"])
-            fresh = [u for u in uids if u not in have]
+            dead = store.deleted_uids(account_id, name)
+            fresh = [u for u in uids if u not in have and u not in dead]
             if not fresh:
                 continue
             headers = sess.fetch_headers(fresh, progress=lambda a, b: say(f"「{info['display']}」{a}/{b}"))
@@ -116,6 +123,8 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
                 mid, is_new = store.upsert_message(rec)
                 if is_new:
                     result["new"] += 1
+                    if info["id"] not in muted_folders:
+                        result["new_notify"] += 1
                     if info["role"] == "inbox":
                         code = otp.extract_code(meta["subject"])
                         if not code and otp_budget > 0 and int(h["size"] or 0) < 3 << 20:
@@ -127,7 +136,7 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
                                 )
                             except Exception:  # 抓正文失败不影响收信
                                 code = ""
-                        if code:
+                        if code and info["id"] not in muted_folders:
                             result["codes"].append({
                                 "id": mid,
                                 "code": code,
@@ -159,8 +168,27 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
                         hit = target
                     if hit:
                         store.move_message(mid, hit)
-                        moved_ids.append((mid, hit))
+                        target_name = next((v["name"] for v in known.values() if v["id"] == hit), "")
+                        if target_name and int(h["uid"] or 0) > 0:
+                            pending_moves.append((info["name"], int(h["uid"]), target_name))
                         result["moved"] += 1
+
+        # 规则搬过家的邮件，服务器上也要跟着搬，否则下次收信又从收件箱冒出来
+        if pending_moves:
+            by_src: dict[str, list[tuple[int, str]]] = {}
+            for src, uid, dst in pending_moves:
+                by_src.setdefault(src, []).append((uid, dst))
+            for src, items in by_src.items():
+                try:
+                    sess.select(src, readonly=False)
+                except MailError:
+                    continue
+                for uid, dst in items:
+                    try:
+                        sess.copy_to(uid, dst)
+                        sess.delete(uid)
+                    except MailError:
+                        continue
 
         store.refresh_counts()
         store.set_setting("last_sync", time.strftime("%Y-%m-%d %H:%M:%S"))
@@ -295,20 +323,226 @@ def server_action(store, msg_id: int, action: str, value: str | None = None, pro
     with ImapSession(acc) as sess:
         sess.select(folder["name"], readonly=False)
         uid = int(row["uid"])
-        if action == "seen":
-            sess.mark_seen(uid, True)
-        elif action == "unseen":
-            sess.mark_seen(uid, False)
-        elif action == "flag":
-            sess.mark_flagged(uid, True)
-        elif action == "unflag":
-            sess.mark_flagged(uid, False)
-        elif action == "move" and value:
-            sess.copy_to(uid, value)
-            sess.delete(uid)
-        elif action == "delete":
-            sess.delete(uid)
+        try:
+            if action == "seen":
+                sess.mark_seen(uid, True)
+            elif action == "unseen":
+                sess.mark_seen(uid, False)
+            elif action == "flag":
+                sess.mark_flagged(uid, True)
+            elif action == "unflag":
+                sess.mark_flagged(uid, False)
+            elif action == "move" and value:
+                sess.copy_to(uid, value)
+                sess.delete(uid)
+            elif action == "delete":
+                sess.delete(uid)
+        except MailError:
+            # 网络/服务器不给面子：先记下来，下次收信时补做
+            store.queue_op(action, row["account_id"], folder["name"], uid=uid, value=value or "")
+            return {"action": action, "queued": True}
     return {"action": action}
+
+
+def translate_mail(store, msg_id: int, target: str = "", progress=None) -> dict:
+    """把一封邮件正文译成 target（空则自动：中文→英文，其它→中文），结果落库缓存。"""
+    row = store.message(int(msg_id))
+    if row is None:
+        raise MailError("这封邮件已经不在本地了")
+    row = dict(row)
+    text = translate.body_text_of(row)
+    if not text:
+        raise MailError("这封邮件还没有正文，先打开它下载正文再翻译")
+    lang = translate.pick_target(text, target)
+    cached = store.get_translation(int(msg_id), lang)
+    if cached:
+        return {"text": cached, "lang": lang, "cached": True}
+    if progress:
+        progress(f"正在翻译成{translate.LANGS.get(lang, lang)}…")
+    out = translate.translate_text(text, lang)
+    store.save_translation(int(msg_id), lang, out)
+    return {"text": out, "lang": lang, "cached": False}
+
+
+def _open_for_folder(store, folder_id: int, readonly: bool = False):
+    folder = store.folder(folder_id)
+    if folder is None:
+        raise MailError("文件夹不存在")
+    acc = dict(store.account(folder["account_id"]) or {})
+    if not acc:
+        raise MailError("账户不存在")
+    acc["password"] = secret.decrypt(acc.get("secret") or "")
+    sess = ImapSession(acc).open()
+    sess.select(folder["name"], readonly=readonly)
+    return sess, folder
+
+
+def purge_message(store, account_id: int, folder_name: str, uid: int, progress=None) -> dict:
+    """本地删掉的那封，到服务器上真删掉（不然下次收信又回来）。"""
+    acc = dict(store.account(account_id) or {})
+    if not acc or int(uid) <= 0:
+        return {"skipped": True}
+    acc["password"] = secret.decrypt(acc.get("secret") or "")
+    try:
+        with ImapSession(acc) as sess:
+            sess.select(folder_name, readonly=False)
+            sess.delete_many([int(uid)])
+    except MailError:
+        store.queue_op("delete", account_id, folder_name, uid=int(uid))
+        return {"deleted": 0, "queued": True}
+    return {"deleted": 1}
+
+
+def bulk_seen(store, folder_id: int, uids: list[int], progress=None) -> dict:
+    uids = [int(u) for u in uids if int(u) > 0]
+    if not uids:
+        return {"seen": 0}
+    sess, folder = _open_for_folder(store, folder_id)
+    try:
+        try:
+            sess.mark_seen_many(uids, True)
+        except MailError:
+            store.queue_op("seen_many", folder["account_id"], folder["name"],
+                           uids=",".join(str(u) for u in uids))
+            return {"seen": 0, "queued": True}
+    finally:
+        sess.close()
+    return {"seen": len(uids)}
+
+
+def bulk_trash(store, folder_id: int, uids: list[int], progress=None) -> dict:
+    """普通文件夹里的批量删除：服务器上挪进「已删除」，跟单封删除同一套语义。"""
+    uids = [int(u) for u in uids if int(u) > 0]
+    folder = store.folder(folder_id)
+    if not uids or folder is None:
+        return {"moved": 0}
+    trash = store.folder_by_role(int(folder["account_id"]), "trash")
+    if trash is None:
+        return bulk_purge(store, folder_id, uids, progress)
+    sess, _folder = _open_for_folder(store, folder_id)
+    try:
+        try:
+            for uid in uids:
+                sess.copy_to(uid, trash["name"])
+            sess.delete_many(uids)
+        except MailError:
+            store.queue_op("trash_many", int(folder["account_id"]), folder["name"],
+                           uids=",".join(str(u) for u in uids), value=trash["name"])
+            return {"moved": 0, "queued": True}
+    finally:
+        sess.close()
+    return {"moved": len(uids)}
+
+
+def bulk_purge(store, folder_id: int, uids: list[int], progress=None) -> dict:
+    uids = [int(u) for u in uids if int(u) > 0]
+    if not uids:
+        return {"deleted": 0}
+    sess, folder = _open_for_folder(store, folder_id)
+    try:
+        try:
+            sess.delete_many(uids)
+        except MailError:
+            store.queue_op("delete_many", folder["account_id"], folder["name"],
+                           uids=",".join(str(u) for u in uids))
+            return {"deleted": 0, "queued": True}
+    finally:
+        sess.close()
+    return {"deleted": len(uids)}
+
+
+def create_folder(store, account_id: int, name: str, progress=None) -> dict:
+    name = (name or "").strip()
+    if not name:
+        raise MailError("文件夹名不能为空")
+    acc = dict(store.account(account_id) or {})
+    if not acc:
+        raise MailError("账户不存在")
+    acc["password"] = secret.decrypt(acc.get("secret") or "")
+    with ImapSession(acc) as sess:
+        sess.create(name)
+    fid = store.ensure_folder(account_id, name, name, "custom")
+    return {"folder_id": fid, "name": name}
+
+
+def rules_on_scope(store, folder_id=None, account_id=None, view=None, progress=None) -> dict:
+    """把现有邮件按规则重跑一遍（整理本地；服务器上的位置等下次收信/操作再对齐）。"""
+    rows = store.query_messages(view=view, folder_id=folder_id, account_id=account_id, limit=5000)
+    rules = store.rules()
+    if not rules:
+        return {"matched": 0, "scanned": 0}
+    moved = 0
+    matched = 0
+    for row in rows:
+        msg = dict(row)
+        msg["account_email"] = row.get("account_email") or ""
+        known = {}
+        for f in store.folders(msg["account_id"]):
+            known[f["display"]] = f["id"]
+            known[f["name"]] = f["id"]
+
+        hits = run_rules(store, rules, msg, apply_move=lambda v, k=known: k.get(v))
+        if hits:
+            matched += 1
+        target = msg.get("_target_folder")
+        if not target:
+            continue
+        if target == "__junk__":
+            hit = next((f["id"] for f in store.folders(msg["account_id"]) if f["role"] == "junk"), None)
+        elif target == "__trash__":
+            hit = next((f["id"] for f in store.folders(msg["account_id"]) if f["role"] == "trash"), None)
+        else:
+            hit = target
+        if hit and int(hit) != int(msg["folder_id"]):
+            store.move_message(msg["id"], hit)
+            moved += 1
+    store.refresh_counts()
+    return {"matched": matched, "moved": moved, "scanned": len(rows)}
+
+
+def _apply_op(store, sess, op) -> None:
+    """把一条待补做的操作在服务器上执行掉。"""
+    kind = op["kind"]
+    uids = [int(x) for x in (op["uids"] or "").split(",") if x.strip().isdigit()]
+    if kind == "seen_many":
+        sess.mark_seen_many(uids, True)
+    elif kind == "delete_many":
+        sess.delete_many(uids)
+    elif kind == "trash_many" and op["value"]:
+        for uid in uids:
+            sess.copy_to(uid, op["value"])
+        sess.delete_many(uids)
+    elif kind == "seen":
+        sess.mark_seen_many([int(op["uid"])], True)
+    elif kind == "unseen":
+        sess.mark_seen_many([int(op["uid"])], False)
+    elif kind == "flag":
+        sess.mark_flagged(int(op["uid"]), True)
+    elif kind == "unflag":
+        sess.mark_flagged(int(op["uid"]), False)
+    elif kind == "delete":
+        sess.delete_many([int(op["uid"])])
+    elif kind == "move" and op["value"]:
+        sess.copy_to(int(op["uid"]), op["value"])
+        sess.delete(int(op["uid"]))
+    else:
+        return
+
+
+def flush_pending(store, account_id: int, sess, progress=None) -> int:
+    """补做上次没成功的服务器操作（同账户）。"""
+    done = 0
+    for op in store.pending_ops(300):
+        if int(op["account_id"]) != int(account_id):
+            continue
+        try:
+            sess.select(op["folder_name"], readonly=False)
+            _apply_op(store, sess, op)
+            store.drop_op(op["id"])
+            done += 1
+        except MailError:
+            break
+    return done
 
 
 def verify_account(store, account_id: int, progress=None) -> dict:

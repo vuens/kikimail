@@ -9,12 +9,12 @@ from html import escape
 from PyQt6.QtCore import QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QActionGroup, QColor, QFont
 from PyQt6.QtWidgets import (
-    QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu,
-    QMessageBox, QPushButton, QSizePolicy, QSplitter, QStatusBar, QSystemTrayIcon,
-    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
+    QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter, QStatusBar,
+    QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .. import autostart, workers
+from .. import autostart, translate, workers
 from ..config import DEFAULT_GROUP_MODE, GROUP_MODE_KEYS, GROUP_MODE_LABELS, ROLE_ORDER, VIEWS
 from ..db import group_conversations, group_senders
 from ..mailparse import fmt_full_date, fmt_size
@@ -47,6 +47,11 @@ class MainWindow(QMainWindow):
         self.group_mode = self._load_group_mode()
         self.acts_group: dict = {}
         self._expanded_account: int | None = None
+        self.focus_query: str = ""      # 单封邮件右键「聚合」后只看这一组
+        self.focus_label: str = ""
+        self.focus_mode: str = ""
+        self._translation: str = ""     # 当前阅读区正在显示的译文
+        self._translation_lang: str = ""
         self._codes: list = []
         self.tasks: set = set()
         self._search_timer = QTimer(self)
@@ -168,6 +173,13 @@ class MainWindow(QMainWindow):
         self.tree.currentItemChanged.connect(self._on_tree_select)
         # 手风琴：展开一个账户就把别的收起来
         self.tree.itemExpanded.connect(self._on_tree_expanded)
+        # 右键菜单 + 账户拖动排序
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._sidebar_menu)
+        self.tree.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.tree.setDragEnabled(True)
+        self.tree.setDropIndicatorShown(True)
+        self.tree.model().rowsMoved.connect(self._on_accounts_dragged)
         lay.addWidget(self.tree, 1)
 
         bottom = QHBoxLayout()
@@ -297,7 +309,11 @@ class MainWindow(QMainWindow):
         self.btn_snooze = QPushButton("稍后处理")
         self.btn_snooze.setObjectName("ghost")
         self.btn_snooze.clicked.connect(lambda: self._show_snooze_menu(self.btn_snooze))
-        for b in (self.btn_images, self.btn_reply, self.btn_forward, self.btn_star,
+        self.btn_translate = QPushButton("翻译")
+        self.btn_translate.setObjectName("ghost")
+        self.btn_translate.setToolTip("把正文译成中文（正文是中文就译成英文），译文显示在原文上方")
+        self.btn_translate.clicked.connect(self.translate_current)
+        for b in (self.btn_images, self.btn_translate, self.btn_reply, self.btn_forward, self.btn_star,
                   self.btn_unread, self.btn_snooze, self.btn_delete):
             actions.addWidget(b)
         actions.addStretch(1)
@@ -580,6 +596,7 @@ class MainWindow(QMainWindow):
                 count = self.store.count_messages(key)
             item = QTreeWidgetItem([f"{glyph}  {label}", str(count) if count else ""])
             item.setData(0, Qt.ItemDataRole.UserRole, ("view", key))
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
             self._style_count(item, count)
             item.setSizeHint(0, QSize(0, 34))
             self.tree.addTopLevelItem(item)
@@ -592,6 +609,7 @@ class MainWindow(QMainWindow):
             top.setIcon(0, dot_icon(color))
             top.setToolTip(0, acc["email"])
             top.setData(0, Qt.ItemDataRole.UserRole, ("account", acc["id"]))
+            top.setFlags(top.flags() | Qt.ItemFlag.ItemIsDragEnabled)
             tf = QFont(top.font(0))
             tf.setBold(True)
             top.setFont(0, tf)
@@ -604,6 +622,7 @@ class MainWindow(QMainWindow):
                 label = folder["display"] or folder["name"]
                 item = QTreeWidgetItem([f"    {label}", str(unread) if unread else ""])
                 item.setData(0, Qt.ItemDataRole.UserRole, ("folder", folder["id"]))
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
                 self._style_count(item, unread)
                 top.addChild(item)
                 if self.current_folder_id == folder["id"]:
@@ -646,6 +665,9 @@ class MainWindow(QMainWindow):
         data = current.data(0, Qt.ItemDataRole.UserRole)
         if not data:
             return
+        # 换了文件夹/账户/视图，之前右键点的聚合筛选自动失效
+        self.focus_query = ""
+        self.focus_label = ""
         kind, value = data
         if kind == "view":
             self.current_view = value
@@ -689,8 +711,268 @@ class MainWindow(QMainWindow):
             self._expanded_account = data[1]
             self.collapse_other_accounts(data[1], keep_open=True)
 
+    # ------------------------------------------------------------ 侧栏右键菜单
+    def _sidebar_menu(self, pos):
+        item = self.tree.itemAt(pos)
+        if item is None:
+            return
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not data:
+            return
+        kind, value = data
+        menu = QMenu(self)
+        if kind == "account":
+            self._account_menu(menu, int(value))
+        elif kind == "folder":
+            self._folder_menu(menu, int(value))
+        elif kind == "view":
+            self._view_menu(menu, str(value))
+        if menu.actions():
+            menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _account_menu(self, menu: QMenu, account_id: int):
+        acc = self.store.account(account_id)
+        if acc is None:
+            return
+        menu.addAction(self._action("收新邮件", lambda *_: self.sync_account(account_id)))
+        menu.addAction(self._action("收取历史邮件", lambda *_: self._sync_history(account_id)))
+        menu.addSeparator()
+        menu.addAction(self._action("复制邮箱地址", lambda *_: self._copy_text(acc["email"])))
+        menu.addAction(self._action("修改备注名…", lambda *_: self._rename_account(account_id)))
+        menu.addSeparator()
+        up = self._action("上移", lambda *_: self._move_account(account_id, -1))
+        down = self._action("下移", lambda *_: self._move_account(account_id, 1))
+        menu.addAction(up)
+        menu.addAction(down)
+        hint = menu.addAction("（也可以直接拖动邮箱名排序）")
+        hint.setEnabled(False)
+        menu.addSeparator()
+        menu.addAction(self._action("新建文件夹…", lambda *_: self._new_folder(account_id)))
+        menu.addAction(self._action("邮件批量删除…", lambda *_: self._bulk_clear(account_id=account_id,
+                                                                         label=f"账户 {acc['email']} 的全部本地邮件")))
+        menu.addSeparator()
+        menu.addAction(self._action("设置…", lambda *_: self.show_preferences()))
+        menu.addAction(self._action("删除这个账户…", lambda *_: self._delete_account(account_id)))
+
+    def _folder_menu(self, menu: QMenu, folder_id: int):
+        folder = self.store.folder(folder_id)
+        if folder is None:
+            return
+        menu.addAction(self._action("全标已读", lambda *_: self._bulk_seen(folder_id=folder_id)))
+        muted = folder_id in self.store.muted_folders()
+        act_notify = self._action("新邮件提醒", lambda *_: self._toggle_folder_mute(folder_id))
+        act_notify.setCheckable(True)
+        act_notify.setChecked(not muted)
+        menu.addSeparator()
+        menu.addAction(self._action("新建文件夹…", lambda *_: self._new_folder(folder["account_id"])))
+        menu.addSeparator()
+        menu.addAction(act_notify)
+        menu.addAction(self._action("邮件批量删除…", lambda *_: self._bulk_clear(
+            folder_id=folder_id, label=f"「{folder['display'] or folder['name']}」里的邮件")))
+        if folder["role"] in ("junk", "trash"):
+            menu.addAction(self._action("全部清空…", lambda *_: self._bulk_clear(
+                folder_id=folder_id, label=f"「{folder['display']}」全部邮件", purge=True)))
+        menu.addSeparator()
+        menu.addAction(self._action("设置自动分类规则…", lambda *_: RulesDialog(self.store, self).exec()))
+        menu.addAction(self._action("执行自动分类规则", lambda *_: self._run_rules(folder_id=folder_id)))
+
+    def _view_menu(self, menu: QMenu, view: str):
+        label = next((lab for key, lab, _g in VIEWS if key == view), view)
+        menu.addAction(self._action("全标已读", lambda *_: self._bulk_seen(view=view)))
+        if view in ("junk", "trash"):
+            menu.addAction(self._action("全部清空…", lambda *_: self._bulk_clear(
+                view=view, label=f"「{label}」里的全部邮件", purge=True)))
+        menu.addSeparator()
+        menu.addAction(self._action("新建文件夹…", lambda *_: self._new_folder(None)))
+        menu.addAction(self._action("执行自动分类规则", lambda *_: self._run_rules(view=view)))
+
+    # ------------------------------------------------------------ 侧栏动作
+    def _copy_text(self, text: str):
+        from PyQt6.QtGui import QGuiApplication
+
+        QGuiApplication.clipboard().setText(text or "")
+        self.set_status(f"已复制：{text}")
+
+    def _sync_history(self, account_id: int):
+        acc = self.store.account(account_id)
+        if acc is None:
+            return
+        task = workers.submit(workers.sync_account, self.store, account_id, 3650)
+        self._track(task)
+        self._new_total = 0
+        self._codes = []
+        self.set_status(f"正在补收 {acc['email']} 的历史邮件（近 10 年）…")
+        task.signals.progress.connect(self.set_status)
+        task.signals.done.connect(self._on_sync_done)
+        task.signals.failed.connect(lambda m, e=acc["email"]: self._on_sync_fail(e, m))
+
+    def _rename_account(self, account_id: int):
+        acc = self.store.account(account_id)
+        if acc is None:
+            return
+        name, ok = QInputDialog.getText(self, "修改备注名", "显示名称（留空则用邮箱地址）：",
+                                        text=acc["display_name"] or "")
+        if not ok:
+            return
+        self.store.rename_account(account_id, name.strip() or acc["email"])
+        self.reload_sidebar()
+        self.set_status("备注名已更新")
+
+    def _move_account(self, account_id: int, delta: int):
+        ids = [int(a["id"]) for a in self.store.accounts()]
+        if account_id not in ids:
+            return
+        index = ids.index(account_id)
+        target = max(0, min(len(ids) - 1, index + delta))
+        if target == index:
+            return
+        ids.insert(target, ids.pop(index))
+        self.store.reorder_accounts(ids)
+        self.reload_sidebar()
+        self.set_status("邮箱顺序已调整")
+
+    def _on_accounts_dragged(self, *_args):
+        """拖动后用树上的实际顺序写回数据库（顺便把误拖进账户里的项拎回顶层）。"""
+        order: list[int] = []
+        for i in range(self.tree.topLevelItemCount() - 1, -1, -1):
+            item = self.tree.topLevelItem(i)
+            data = item.data(0, Qt.ItemDataRole.UserRole)
+            if data and data[0] == "account":
+                order.append(int(data[1]))
+        order = list(reversed(order))
+        if order:
+            self.store.reorder_accounts(order)
+        self.reload_sidebar()
+
+    def _new_folder(self, account_id: int | None):
+        accounts = self.store.accounts()
+        if not accounts:
+            self._no_account_hint()
+            return
+        if account_id is None:
+            account = accounts[0] if len(accounts) == 1 else None
+            if account is None:
+                labels = [f"{a['email']}" for a in accounts]
+                choice, ok = QInputDialog.getItem(self, "新建文件夹", "在哪个账户下新建：", labels, 0, False)
+                if not ok:
+                    return
+                account = accounts[labels.index(choice)]
+            account_id = int(account["id"])
+        name, ok = QInputDialog.getText(self, "新建文件夹", "文件夹名：")
+        name = (name or "").strip()
+        if not ok or not name:
+            return
+        task = workers.submit(workers.create_folder, self.store, account_id, name)
+        self._track(task)
+        self.set_status(f"正在新建文件夹「{name}」…")
+        task.signals.done.connect(lambda _r: (self.reload_sidebar(), self.set_status(f"已新建「{name}」")))
+        task.signals.failed.connect(lambda m: self.set_status("新建文件夹失败：" + m))
+
+    def _toggle_folder_mute(self, folder_id: int):
+        muted = folder_id in self.store.muted_folders()
+        self.store.set_folder_muted(folder_id, not muted)
+        self.set_status("已关闭这个文件夹的新邮件提醒" if not muted else "已开启这个文件夹的新邮件提醒")
+
+    def _bulk_seen(self, **scope):
+        rows = self.store.scope_ids(**scope)
+        by_folder: dict[int, list[int]] = {}
+        for _mid, fid, uid in rows:
+            if uid > 0:
+                by_folder.setdefault(fid, []).append(uid)
+        n = self.store.mark_all_read(**scope)
+        for fid, uids in by_folder.items():
+            self._track(workers.submit(workers.bulk_seen, self.store, fid, uids))
+        self.store.refresh_counts()
+        self.reload_sidebar()
+        self.reload_messages_quiet()
+        self.set_status(f"已把 {n} 封标为已读")
+
+    def _bulk_clear(self, label: str, purge: bool = False, **scope):
+        rows = self.store.scope_ids(**scope)
+        if not rows:
+            self.set_status("这里没有邮件")
+            return
+        question = f"确定删除{label}？共 {len(rows)} 封。" + (
+            "\n（本地和服务器都会彻底删掉）" if purge else "\n（本地和服务器一起移到「已删除」）")
+        if QMessageBox.question(self, "邮件批量删除", question) != QMessageBox.StandardButton.Yes:
+            return
+        by_folder: dict[int, list[int]] = {}
+        for mid, fid, uid in rows:
+            if uid > 0:
+                by_folder.setdefault(fid, []).append(uid)
+        # 本地先动，服务器随后跟上（失败会在下次收信时自动补做）
+        for mid, fid, _uid in rows:
+            folder = self.store.folder(fid)
+            if folder is None:
+                continue
+            acc_trash = self.store.folder_by_role(int(folder["account_id"]), "trash")
+            if purge or acc_trash is None or int(acc_trash["id"]) == fid:
+                self.store.delete_message(mid)
+            else:
+                self.store.move_message(mid, acc_trash["id"])
+        for fid, uids in by_folder.items():
+            folder = self.store.folder(fid)
+            if folder is None:
+                continue
+            if purge:
+                for uid in uids:
+                    self.store.add_deleted_uid(int(folder["account_id"]), folder["name"], uid)
+                self._track(workers.submit(workers.bulk_purge, self.store, fid, uids))
+            else:
+                self._track(workers.submit(workers.bulk_trash, self.store, fid, uids))
+        self.store.refresh_counts()
+        self.current_row = None
+        self.current_message_id = None
+        self._rendered_id = None
+        self.reload_sidebar()
+        self.reload_messages()
+        self._update_tray_badge()
+        self.set_status(f"已删除 {len(rows)} 封（本地与服务器同步）")
+
+    def _run_rules(self, **scope):
+        task = workers.submit(workers.rules_on_scope, self.store,
+                              scope.get("folder_id"), scope.get("account_id"), scope.get("view"))
+        self._track(task)
+        self.set_status("正在按规则整理…")
+
+        def done(res):
+            self.store.refresh_counts()
+            self.reload_sidebar()
+            self.reload_messages_quiet()
+            self.set_status(f"规则整理完成：扫了 {res.get('scanned', 0)} 封，命中 {res.get('matched', 0)} 封，搬走 {res.get('moved', 0)} 封")
+
+        task.signals.done.connect(done)
+        task.signals.failed.connect(lambda m: self.set_status("整理失败：" + m))
+
+    def _delete_account(self, account_id: int):
+        acc = self.store.account(account_id)
+        if acc is None:
+            return
+        if QMessageBox.question(self, "删除账户",
+                                f"确定删除 {acc['email']}？\n本地邮件缓存会一起清空，服务器上的邮件不受影响。"
+                                ) != QMessageBox.StandardButton.Yes:
+            return
+        self.store.delete_account(account_id)
+        if self.current_account_id == account_id:
+            self.current_account_id = None
+        self._expanded_account = None
+        self.reload_sidebar()
+        self.reload_messages()
+        self.set_status("账户已删除")
+
     # ------------------------------------------------------------ 列表
+    def _search_text(self) -> str:
+        """搜索框内容 + 单封邮件右键选定的聚合条件，两者叠加。"""
+        parts = [self.search.text().strip(), (self.focus_query or "").strip()]
+        return " ".join(p for p in parts if p)
+
     def _scope_title(self) -> str:
+        base = self._scope_title_base()
+        if self.focus_label:
+            return f"{base} · 聚合：{self.focus_label}"
+        return base
+
+    def _scope_title_base(self) -> str:
         if self.current_folder_id:
             folder = self.store.folder(self.current_folder_id)
             if folder is not None:
@@ -711,7 +993,7 @@ class MainWindow(QMainWindow):
             view=self.current_view,
             folder_id=self.current_folder_id,
             account_id=self.current_account_id,
-            search=self.search.text().strip(),
+            search=self._search_text(),
             limit=800,
         )
         if self.group_mode != "none":
@@ -931,7 +1213,54 @@ class MainWindow(QMainWindow):
             snooze.addAction(self._action("取消稍后处理", lambda *_: self.snooze_current(0)))
         menu.addAction(self._action("归档", lambda *_: self.archive_current()))
         menu.addAction(self._action("删除", lambda *_: self.delete_current()))
+        menu.addSeparator()
+        menu.addAction(self._action("原文" if self._translation else "翻译邮件",
+                                    lambda *_: self.translate_current()))
+        menu.addSeparator()
+        group = menu.addMenu("聚合")
+        addr = (row.get("from_addr") or "").strip() or (row.get("from_name") or "").strip()
+        if addr:
+            group.addAction(self._action(f"聚合 {addr} 的所有邮件",
+                                         lambda *_: self._focus_by_sender(addr)))
+        group.addAction(self._action("聚合特定主题关键词的邮件…",
+                                     lambda *_: self._focus_by_subject(row.get("subject") or "")))
+        if self.focus_label:
+            group.addSeparator()
+            group.addAction(self._action("取消聚合筛选", lambda *_: self.clear_focus()))
         menu.exec(self.list.viewport().mapToGlobal(pos))
+
+    # ------------------------------------------------------------ 聚合到某个发件人 / 主题
+    def _focus_by_sender(self, addr: str):
+        addr = (addr or "").strip()
+        if not addr:
+            return
+        self.focus_query = f'from:"{addr}"'
+        self.focus_label = addr
+        self.focus_mode = "sender"
+        self.set_group_mode("sender")
+        self.set_status(f"只显示来自 {addr} 的邮件（右键可取消聚合）")
+
+    def _focus_by_subject(self, subject: str):
+        keyword, ok = QInputDialog.getText(self, "聚合特定主题关键词",
+                                           "主题里包含的关键词（同关键词的邮件合成一组）：",
+                                           text=(subject or "").strip())
+        keyword = (keyword or "").strip()
+        if not ok or not keyword:
+            return
+        self.focus_query = f'subject:"{keyword}"'
+        self.focus_label = f"主题含「{keyword}」"
+        self.focus_mode = "thread"
+        self.set_group_mode("thread")
+        self.set_status(f"只显示主题含「{keyword}」的邮件（右键可取消聚合）")
+
+    def clear_focus(self):
+        if not (self.focus_label or self.focus_query):
+            return
+        self.focus_query = ""
+        self.focus_label = ""
+        self.focus_mode = ""
+        self.reload_messages()
+        self.set_status("已取消聚合筛选")
 
     def show_preferences(self):
         dlg = PreferencesDialog(self.store, self)
@@ -982,6 +1311,10 @@ class MainWindow(QMainWindow):
         if was_unread:
             self._mark_seen(row)
         ids = row.get("ids") or [row["id"]]
+        self._translation = ""
+        self._translation_lang = ""
+        self._load_cached_translation(row)
+        self.btn_translate.setText("原文" if self._translation else "翻译")
         if self.group_mode == "thread" and len(ids) > 1:
             self._render_thread(ids)
             self.blocked = False
@@ -991,7 +1324,8 @@ class MainWindow(QMainWindow):
             text = row.get("body_text") or ""
             if html or text:
                 self.reader.allow_remote = False
-                self.reader.show_mail(row, html, text)
+                self.reader.show_mail(row, html, text, translation=self._translation,
+                                      translation_lang=self._translation_lang)
                 self.blocked = bool(_IMG_RE.search(html))
                 self.btn_images.setVisible(self.blocked)
             else:
@@ -1038,8 +1372,87 @@ class MainWindow(QMainWindow):
                     f"<div style='color:{self.p['text_sub']}'>（这封的正文还没下载，单独点开会拉取）</div>"
                 )
         self.reader.allow_remote = False
-        self.reader.show_mail({"subject": title}, "".join(blocks))
+        self.reader.show_mail({"subject": title}, "".join(blocks),
+                              translation=self._translation, translation_lang=self._translation_lang)
         return len(rows)
+
+    # ------------------------------------------------------------ 正文翻译
+    def _load_cached_translation(self, row: dict):
+        """同一封邮件读过译文就不再走网络：正文用同一个目标语言直接取缓存。"""
+        text = translate.body_text_of(row)
+        if not text:
+            return
+        lang = translate.pick_target(text)
+        cached = self.store.get_translation(int(row["id"]), lang)
+        if cached:
+            self._translation = cached
+            self._translation_lang = translate.LANGS.get(lang, lang)
+
+    def _rerender_reader(self):
+        row = self.current_row
+        if not row:
+            return
+        ids = row.get("ids") or []
+        if self.group_mode == "thread" and len(ids) > 1:
+            self._render_thread(ids)
+            return
+        html = row.get("body_html") or ""
+        text = row.get("body_text") or ""
+        if html or text:
+            self.reader.show_mail(row, html, text, translation=self._translation,
+                                  translation_lang=self._translation_lang)
+            self.btn_images.setVisible(bool(self.blocked))
+        else:
+            self.reader.show_mail(row, loading=True)
+
+    def translate_current(self):
+        """点「翻译」出译文，再点「原文」收起。译文按邮件缓存，第二次瞬间出来。"""
+        row = self.current_row
+        if not row:
+            self.set_status("先选中一封邮件")
+            return
+        if self._translation:
+            self._translation = ""
+            self._translation_lang = ""
+            self.btn_translate.setText("翻译")
+            self._rerender_reader()
+            self.set_status("已切回原文")
+            return
+        text = translate.body_text_of(row)
+        if not text:
+            self.set_status("这封邮件还没有正文，先打开它下载正文再翻译")
+            return
+        msg_id = int(row["id"])
+        lang = translate.pick_target(text)
+        cached = self.store.get_translation(msg_id, lang)
+        if cached:
+            self._translation = cached
+            self._translation_lang = translate.LANGS.get(lang, lang)
+            self.btn_translate.setText("原文")
+            self._rerender_reader()
+            self.set_status(f"译文已在上方 · 译成{translate.LANGS.get(lang, lang)}（缓存）")
+            return
+        task = workers.submit(workers.translate_mail, self.store, msg_id, "")
+        self._track(task)
+        self.btn_translate.setText("翻译中…")
+        self.set_status(f"正在翻译成{translate.LANGS.get(lang, lang)}…")
+        task.signals.progress.connect(self.set_status)
+
+        def done(res):
+            if self.current_message_id != msg_id:
+                return
+            self._translation = res.get("text") or ""
+            self._translation_lang = translate.LANGS.get(res.get("lang") or lang, lang)
+            self.btn_translate.setText("原文" if self._translation else "翻译")
+            self._rerender_reader()
+            self.set_status(f"译文已在上方 · 译成{self._translation_lang}（点「原文」收起）")
+
+        def failed(message):
+            self.btn_translate.setText("翻译")
+            self.set_status("翻译失败：" + message)
+
+        task.signals.done.connect(done)
+        task.signals.failed.connect(failed)
 
     def render_header(self, row: dict):
         subject = row.get("subject") or "（无主题）"
@@ -1107,7 +1520,8 @@ class MainWindow(QMainWindow):
             self.current_row = row
             self.render_header(row)
             self.reader.allow_remote = False
-            self.reader.show_mail(row, row.get("body_html") or "", row.get("body_text") or "")
+            self.reader.show_mail(row, row.get("body_html") or "", row.get("body_text") or "",
+                                  translation=self._translation, translation_lang=self._translation_lang)
             self.blocked = bool(_IMG_RE.search(row.get("body_html") or ""))
             self.btn_images.setVisible(self.blocked)
             if result.get("attachments"):
@@ -1130,7 +1544,7 @@ class MainWindow(QMainWindow):
         """只刷新列表里的状态（已读/星标），不打断阅读区。"""
         rows = self.store.query_messages(
             view=self.current_view, folder_id=self.current_folder_id,
-            account_id=self.current_account_id, search=self.search.text().strip(), limit=800,
+            account_id=self.current_account_id, search=self._search_text(), limit=800,
         )
         if self.group_mode != "none":
             rows = self._apply_group(rows)
@@ -1206,8 +1620,15 @@ class MainWindow(QMainWindow):
                 self._track(task)
             self.set_status("已移到「已删除」")
         else:
+            folder = self.store.folder(row["folder_id"])
+            uid = int(row.get("uid") or 0)
+            if folder is not None and uid > 0:
+                # 记墓碑：本地删掉的这封，下次收信不许再拉回来
+                self.store.add_deleted_uid(int(row["account_id"]), folder["name"], uid)
+                self._track(workers.submit(workers.purge_message, self.store,
+                                           int(row["account_id"]), folder["name"], uid))
             self.store.delete_message(row["id"])
-            self.set_status("已删除")
+            self.set_status("已从服务器删除" if uid > 0 else "已删除")
         self.current_row = None
         self.current_message_id = None
         self._rendered_id = None
@@ -1220,7 +1641,8 @@ class MainWindow(QMainWindow):
             return
         self.reader.allow_remote = True
         self.reader.show_mail(self.current_row, self.current_row.get("body_html") or "",
-                              self.current_row.get("body_text") or "")
+                              self.current_row.get("body_text") or "",
+                              translation=self._translation, translation_lang=self._translation_lang)
         self.btn_images.setVisible(False)
         self.set_status("已显示远程图片")
 
@@ -1400,6 +1822,7 @@ class MainWindow(QMainWindow):
         self.set_status(f"正在收取 {len(accounts)} 个账户…")
         self._pending = len(accounts)
         self._new_total = 0
+        self._new_notify = 0
         self._codes = []
         for acc in accounts:
             task = workers.submit(workers.sync_account, self.store, acc["id"])
@@ -1411,6 +1834,7 @@ class MainWindow(QMainWindow):
     def _on_sync_done(self, result: dict):
         new = int(result.get("new") or 0)
         self._new_total = getattr(self, "_new_total", 0) + new
+        self._new_notify = getattr(self, "_new_notify", 0) + int(result.get("new_notify") or 0)
         for rec in result.get("codes") or []:
             self._codes.append(rec)
         self._pending = max(0, getattr(self, "_pending", 1) - 1)
@@ -1424,9 +1848,10 @@ class MainWindow(QMainWindow):
             if self.tray is not None and self.store.get_setting("notify_tray", "1") == "1":
                 if self._codes:
                     self._notify_code()
-                elif new:
-                    self.notify("新邮件", f"收到 {self._new_total} 封新邮件", 4000)
+                elif self._new_notify:
+                    self.notify("新邮件", f"收到 {self._new_notify} 封新邮件", 4000)
             self._new_total = 0
+            self._new_notify = 0
 
     def _notify_code(self):
         """验证码邮件：右下角卡片直接把码亮出来，带一键复制。"""

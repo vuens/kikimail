@@ -342,6 +342,35 @@ class ImapSession:
         op = "+FLAGS" if seen else "-FLAGS"
         self.conn.uid("STORE", str(uid), op, "(\\Seen)")
 
+    def mark_seen_many(self, uids: list[int], seen: bool = True):
+        """一次 STORE 一批 UID，用于「全标已读」这种批量操作。"""
+        assert self.conn is not None
+        if not uids:
+            return
+        op = "+FLAGS" if seen else "-FLAGS"
+        for i in range(0, len(uids), 200):
+            part = uids[i:i + 200]
+            self.conn.uid("STORE", ",".join(str(u) for u in part), op, "(\\Seen)")
+
+    def delete_many(self, uids: list[int]):
+        assert self.conn is not None
+        if not uids:
+            return
+        for i in range(0, len(uids), 200):
+            part = uids[i:i + 200]
+            self.conn.uid("STORE", ",".join(str(u) for u in part), "+FLAGS", "(\\Deleted)")
+        try:
+            self.conn.expunge()
+        except Exception:
+            pass
+
+    def create(self, name: str):
+        assert self.conn is not None
+        typ, data = self.conn.create(_q(name))
+        if typ != "OK":
+            raise MailError(f"新建文件夹失败：{data}")
+        return True
+
     def mark_flagged(self, uid: int, flagged: bool = True):
         assert self.conn is not None
         op = "+FLAGS" if flagged else "-FLAGS"

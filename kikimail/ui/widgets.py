@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from html import escape as html_escape
 
 from PyQt6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
@@ -291,7 +292,8 @@ class MailReader(QTextBrowser):
             return None
         return super().loadResource(type_, url)
 
-    def show_mail(self, row: dict | None, body_html: str = "", body_text: str = "", loading: bool = False):
+    def show_mail(self, row: dict | None, body_html: str = "", body_text: str = "",
+                  loading: bool = False, translation: str = "", translation_lang: str = ""):
         if row is None:
             self.setHtml(
                 f"<div style='color:{self.p['text_sub']}; margin-top:60px; text-align:center;'>"
@@ -303,12 +305,27 @@ class MailReader(QTextBrowser):
                 f"<div style='color:{self.p['text_sub']}; margin-top:40px;'>正在下载正文…</div>"
             )
             return
+        head = self._translation_panel(translation, translation_lang) if translation else ""
         if body_html and body_html.strip():
-            self.setHtml(self._wrap(body_html))
+            self.setHtml(head + self._wrap(body_html))
         elif body_text:
-            self.setPlainText(body_text)
+            self.setHtml(head + self._wrap(
+                f"<div style='white-space:pre-wrap;'>{html_escape(body_text)}</div>"))
+        elif head:
+            self.setHtml(head)
         else:
             self.setHtml(f"<div style='color:{self.p['text_sub']}'>（这封邮件没有可显示的正文）</div>")
+
+    def _translation_panel(self, text: str, lang: str = "") -> str:
+        label = f"译文 · {lang}" if lang else "译文"
+        body = html_escape(text).replace("\n", "<br>")
+        return (
+            f"<div style='border-left:3px solid {self.p['accent']}; background:{self.p['hover']}; "
+            f"padding:10px 14px; margin:2px 0 16px 0; border-radius:4px;'>"
+            f"<div style='color:{self.p['text_sub']}; font-size:12px; margin-bottom:6px;'>{label}</div>"
+            f"<div style='font-size:14px; line-height:1.75;'>{body}</div></div>"
+            f"<div style='color:{self.p['text_sub']}; font-size:12px; margin:0 0 6px 0;'>原文</div>"
+        )
 
     def _wrap(self, html: str) -> str:
         base = f"""

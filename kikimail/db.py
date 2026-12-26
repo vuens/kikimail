@@ -90,6 +90,30 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS translations (
+    msg_id INTEGER NOT NULL,
+    lang TEXT NOT NULL,
+    text TEXT DEFAULT '',
+    ts INTEGER DEFAULT 0,
+    PRIMARY KEY (msg_id, lang)
+);
+CREATE TABLE IF NOT EXISTS deleted_uids (
+    account_id INTEGER NOT NULL,
+    folder_name TEXT NOT NULL,
+    uid INTEGER NOT NULL,
+    ts INTEGER DEFAULT 0,
+    PRIMARY KEY (account_id, folder_name, uid)
+);
+CREATE TABLE IF NOT EXISTS pending_ops (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    account_id INTEGER NOT NULL,
+    folder_name TEXT NOT NULL,
+    uid INTEGER DEFAULT 0,
+    uids TEXT DEFAULT '',
+    value TEXT DEFAULT '',
+    ts INTEGER DEFAULT 0
+);
 """
 
 _HEADER_PREFIX = re.compile(
@@ -191,6 +215,7 @@ class Store:
         for name, ddl in (
             ("oauth", "ALTER TABLE accounts ADD COLUMN oauth TEXT DEFAULT ''"),
             ("oauth_secret", "ALTER TABLE accounts ADD COLUMN oauth_secret TEXT DEFAULT ''"),
+            ("sort_index", "ALTER TABLE accounts ADD COLUMN sort_index INTEGER DEFAULT 0"),
         ):
             if name not in acc_cols:
                 c.execute(ddl)
@@ -240,7 +265,88 @@ class Store:
         return int(acc_id)
 
     def accounts(self) -> list[sqlite3.Row]:
-        return list(self.conn().execute("SELECT * FROM accounts ORDER BY id").fetchall())
+        return list(
+            self.conn().execute(
+                "SELECT * FROM accounts ORDER BY sort_index, id"
+            ).fetchall()
+        )
+
+    def reorder_accounts(self, ids: list[int]):
+        """按给定顺序写回 sort_index，用于侧栏拖动 / 上移下移排序。"""
+        c = self.conn()
+        for index, acc_id in enumerate(ids):
+            c.execute("UPDATE accounts SET sort_index=? WHERE id=?", (index, int(acc_id)))
+        c.commit()
+
+    def rename_account(self, acc_id: int, display: str):
+        c = self.conn()
+        c.execute("UPDATE accounts SET display_name=? WHERE id=?", (display, int(acc_id)))
+        c.commit()
+
+    # ------------------------------------------------------------ 批量操作
+    def _scope_where(self, folder_id=None, account_id=None, view=None):
+        where, args = [], []
+        if folder_id is not None:
+            where.append("m.folder_id=?")
+            args.append(int(folder_id))
+        elif view:
+            cond = self._VIEW_SQL.get(view)
+            if cond:
+                where.append(cond)
+        if account_id:
+            where.append("m.account_id=?")
+            args.append(int(account_id))
+        return ("WHERE " + " AND ".join(where)) if where else "", args
+
+    def scope_ids(self, folder_id=None, account_id=None, view=None) -> list[tuple[int, int, int]]:
+        """返回范围内的 (消息 id, 文件夹 id, uid)，uid>0 表示服务器上也有一份。"""
+        clause, args = self._scope_where(folder_id, account_id, view)
+        rows = self.conn().execute(
+            "SELECT m.id, m.folder_id, m.uid FROM messages m JOIN folders f ON m.folder_id=f.id "
+            + clause,
+            args,
+        ).fetchall()
+        return [(int(r["id"]), int(r["folder_id"]), int(r["uid"] or 0)) for r in rows]
+
+    def mark_all_read(self, folder_id=None, account_id=None, view=None) -> int:
+        clause, args = self._scope_where(folder_id, account_id, view)
+        extra = " AND m.seen=0" if clause else "WHERE m.seen=0"
+        c = self.conn()
+        cur = c.execute(
+            "UPDATE messages SET seen=1 WHERE id IN (SELECT m.id FROM messages m "
+            "JOIN folders f ON m.folder_id=f.id " + clause + extra + ")",
+            args,
+        )
+        c.commit()
+        return int(cur.rowcount or 0)
+
+    def clear_messages(self, folder_id=None, account_id=None, view=None) -> list[tuple[int, int]]:
+        """删除范围内的本地邮件，返回 [(文件夹 id, uid)] 供服务器端同步删除。"""
+        targets = self.scope_ids(folder_id, account_id, view)
+        c = self.conn()
+        for msg_id, _fid, _uid in targets:
+            c.execute("DELETE FROM messages WHERE id=?", (msg_id,))
+        c.commit()
+        return [(fid, uid) for _mid, fid, uid in targets if uid > 0]
+
+    # ------------------------------------------------------------ 文件夹提醒
+    def muted_folders(self) -> set[int]:
+        raw = self.get_setting("muted_folders", "")
+        out: set[int] = set()
+        for part in (raw or "").split(","):
+            part = part.strip()
+            if part.isdigit():
+                out.add(int(part))
+        return out
+
+    def set_folder_muted(self, folder_id: int, muted: bool):
+        ids = self.muted_folders()
+        if muted:
+            ids.add(int(folder_id))
+        else:
+            ids.discard(int(folder_id))
+        self.set_setting("muted_folders", ",".join(str(i) for i in sorted(ids)))
+
 
     def account(self, acc_id: int):
         return self.conn().execute("SELECT * FROM accounts WHERE id=?", (acc_id,)).fetchone()
@@ -330,8 +436,53 @@ class Store:
         ).fetchall()
         return {int(r["uid"]) for r in rows}
 
+    def add_deleted_uid(self, account_id: int, folder_name: str, uid: int):
+        """记一笔墓碑：这封已经在本地删掉了，下次收信别再拉回来。"""
+        if int(uid) <= 0:
+            return
+        c = self.conn()
+        c.execute(
+            "INSERT OR REPLACE INTO deleted_uids (account_id, folder_name, uid, ts) VALUES (?,?,?,?)",
+            (int(account_id), str(folder_name), int(uid), int(time.time())),
+        )
+        c.commit()
+
+    def deleted_uids(self, account_id: int, folder_name: str) -> set[int]:
+        rows = self.conn().execute(
+            "SELECT uid FROM deleted_uids WHERE account_id=? AND folder_name=?",
+            (int(account_id), str(folder_name)),
+        ).fetchall()
+        return {int(r["uid"]) for r in rows}
+
+    # ------------------------------------------------------------ 待补做的服务器操作
+    def queue_op(self, kind: str, account_id: int, folder_name: str,
+                 uid: int = 0, uids: str = "", value: str = ""):
+        """本地已经改完、但服务器那次操作没成功：记下来，下次收信时补做。"""
+        c = self.conn()
+        c.execute(
+            "INSERT INTO pending_ops (kind, account_id, folder_name, uid, uids, value, ts) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (kind, int(account_id), str(folder_name), int(uid or 0), uids or "", value or "", int(time.time())),
+        )
+        c.commit()
+
+    def pending_ops(self, limit: int = 300) -> list[sqlite3.Row]:
+        return list(self.conn().execute(
+            "SELECT * FROM pending_ops ORDER BY id LIMIT ?", (limit,)
+        ).fetchall())
+
+    def pending_op_count(self) -> int:
+        row = self.conn().execute("SELECT COUNT(*) AS n FROM pending_ops").fetchone()
+        return int(row["n"] or 0)
+
+    def drop_op(self, op_id: int):
+        c = self.conn()
+        c.execute("DELETE FROM pending_ops WHERE id=?", (int(op_id),))
+        c.commit()
+
     def upsert_message(self, m: dict) -> tuple[int, bool]:
-        """返回 (message_id, is_new)。同账号同文件夹同 uid 视为同一封。"""
+        """返回 (message_id, is_new)。同账号同文件夹同 uid 视为同一封；
+        服务器端 MOVE 后 uid 会变，所以同账号 + 同 Message-ID 也认作同一封，只更新位置，不新增副本。"""
         c = self.conn()
         uid = int(m.get("uid") or 0)
         if uid == 0:
@@ -341,6 +492,18 @@ class Store:
             "SELECT id FROM messages WHERE account_id=? AND folder_id=? AND uid=?",
             (m["account_id"], m["folder_id"], uid),
         ).fetchone()
+        if row is None and uid > 0 and (m.get("message_id") or "").strip():
+            row = c.execute(
+                "SELECT id FROM messages WHERE account_id=? AND message_id=? AND uid>0",
+                (m["account_id"], m["message_id"].strip()),
+            ).fetchone()
+            if row is not None:
+                c.execute(
+                    "UPDATE messages SET folder_id=?, uid=? WHERE id=?",
+                    (m["folder_id"], uid, row["id"]),
+                )
+                c.commit()
+                return int(row["id"]), False
         cols = [
             "account_id", "folder_id", "uid", "message_id", "subject", "from_name",
             "from_addr", "to_addrs", "cc_addrs", "date_ts", "size", "seen", "flagged",
@@ -364,6 +527,29 @@ class Store:
 
     def message(self, msg_id: int):
         return self.conn().execute("SELECT * FROM messages WHERE id=?", (msg_id,)).fetchone()
+
+    # ------------------------------------------------------------ 译文缓存
+    def save_translation(self, msg_id: int, lang: str, text: str):
+        c = self.conn()
+        c.execute(
+            "INSERT OR REPLACE INTO translations (msg_id, lang, text, ts) VALUES (?,?,?,?)",
+            (int(msg_id), str(lang), text or "", int(time.time())),
+        )
+        c.commit()
+
+    def get_translation(self, msg_id: int, lang: str) -> str:
+        row = self.conn().execute(
+            "SELECT text FROM translations WHERE msg_id=? AND lang=?", (int(msg_id), str(lang))
+        ).fetchone()
+        return (row["text"] or "") if row else ""
+
+    def drop_translation(self, msg_id: int, lang: str = ""):
+        c = self.conn()
+        if lang:
+            c.execute("DELETE FROM translations WHERE msg_id=? AND lang=?", (int(msg_id), str(lang)))
+        else:
+            c.execute("DELETE FROM translations WHERE msg_id=?", (int(msg_id),))
+        c.commit()
 
     def set_flags(self, msg_id: int, **flags):
         if not flags:

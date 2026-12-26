@@ -287,6 +287,8 @@ def test_query_syntax():
 
     sql, args = parse_query("from:张工")
     check("from 语法", "m.from_addr LIKE ?" in sql and args == ["%张工%", "%张工%"], sql)
+    sql, args = parse_query('from:"p@x.com"')
+    check("from 带引号+邮箱", "m.from_addr LIKE ?" in sql and args == ["%p@x.com%", "%p@x.com%"], str(args))
     sql, args = parse_query('subject:"环网 割接"')
     check("subject 带引号", "m.subject LIKE ?" in sql and args == ["%环网 割接%"], f"{sql} {args}")
     sql, _ = parse_query("has:attachment")
@@ -630,11 +632,168 @@ def test_otp():
     store.close()
 
 
+def test_sidebar_and_sync():
+    """1.4.6：账户排序/备注、作用域批量、文件夹静音、待补做操作队列、墓碑与去重。"""
+    store = Store(os.path.join(tempfile.mkdtemp(prefix="kk-side-"), "m.db"))
+    ids = []
+    for addr in ("a@x.com", "b@x.com", "c@x.com"):
+        ids.append(store.save_account({
+            "email": addr, "display_name": addr, "provider": "x.com",
+            "imap_host": "imap.x.com", "imap_port": 993, "smtp_host": "smtp.x.com",
+            "smtp_port": 465, "smtp_ssl": 1, "starttls": 0, "username": addr,
+            "secret": "", "color": "#2f6fed", "signature": "", "sync_days": 30,
+            "created_at": "2026-12-27 00:00:00"}))
+    check("三个账户", len(store.accounts()) == 3)
+    store.reorder_accounts([ids[2], ids[0], ids[1]])
+    check("拖动排序写回", [a["id"] for a in store.accounts()] == [ids[2], ids[0], ids[1]],
+          str([a["id"] for a in store.accounts()]))
+    store.rename_account(ids[0], "工作邮箱")
+    check("备注名", store.account(ids[0])["display_name"] == "工作邮箱")
+
+    acc = ids[0]
+    inbox = store.ensure_folder(acc, "INBOX", "收件箱", "inbox")
+    junk = store.ensure_folder(acc, "Junk", "垃圾邮件", "junk")
+    trash = store.ensure_folder(acc, "Trash", "已删除", "trash")
+    check("按角色取文件夹", int((store.folder_by_role(acc, "trash") or {"id": 0})["id"]) == trash)
+    for i in range(4):
+        store.upsert_message({
+            "account_id": acc, "folder_id": inbox, "uid": 500 + i,
+            "message_id": f"<b{i}@x>", "subject": f"主题{i}", "from_name": "某人",
+            "from_addr": "p@x.com", "to_addrs": "a@x.com", "date_ts": 1700002000 + i,
+            "size": 800, "seen": 0, "flagged": 0, "has_attachment": 0,
+            "snippet": "", "body_text": "", "body_html": "",
+            "thread_key": thread_key_of(f"主题{i}"), "labels": "",
+        })
+    scoped = store.scope_ids(folder_id=inbox)
+    check("作用域取到 4 封", len(scoped) == 4, str(len(scoped)))
+    n = store.mark_all_read(folder_id=inbox)
+    check("全标已读数量", n == 4, str(n))
+    check("未读清零", store.unread_total() == 0, str(store.unread_total()))
+
+    store.set_folder_muted(junk, True)
+    check("静音写入", store.muted_folders() == {junk}, str(store.muted_folders()))
+    store.set_folder_muted(junk, False)
+    check("静音撤销", store.muted_folders() == set())
+
+    # 墓碑：本地删掉的 uid 不再被拉回来
+    store.add_deleted_uid(acc, "INBOX", 500)
+    check("墓碑记录", 500 in store.deleted_uids(acc, "INBOX"))
+    check("墓碑只对本文件夹", store.deleted_uids(acc, "Junk") == set())
+
+    # 服务器 MOVE 后 uid 变了，Message-ID 相同应认作同一封，不产生副本
+    store.upsert_message({
+        "account_id": acc, "folder_id": trash, "uid": 900,
+        "message_id": "<b1@x>", "subject": "主题1", "from_name": "某人",
+        "from_addr": "p@x.com", "to_addrs": "a@x.com", "date_ts": 1700002001,
+        "size": 800, "seen": 1, "flagged": 0, "has_attachment": 0,
+        "snippet": "", "body_text": "", "body_html": "",
+        "thread_key": thread_key_of("主题1"), "labels": "",
+    })
+    total = len(store.query_messages(view="all")) + len(store.query_messages(view="trash"))
+    check("Message-ID 去重（不新增副本）", total == 4, str(total))
+    moved = [r for r in store.query_messages(view="trash") if r["message_id"] == "<b1@x>"]
+    check("去重后 uid 已更新", moved and int(moved[0]["uid"]) == 900, str(moved[:1]))
+
+    # 待补做操作队列
+    store.queue_op("seen", acc, "INBOX", uid=501)
+    store.queue_op("delete_many", acc, "INBOX", uids="502,503")
+    ops = store.pending_ops()
+    check("队列两条", len(ops) == 2, str(len(ops)))
+    check("队列计数", store.pending_op_count() == 2)
+    check("队列字段完整", ops[1]["uids"] == "502,503" and ops[0]["kind"] == "seen",
+          str(dict(ops[0])))
+    store.drop_op(ops[0]["id"])
+    check("补做后出队", store.pending_op_count() == 1)
+    store.close()
+
+
+def test_translate():
+    """1.4.6：正文翻译的分片、接口回退、中英自动判断与译文缓存（全离线，假接口）。"""
+    from kikimail import translate
+
+    check("认得出中文", translate.looks_chinese("这是一封中文邮件，内容写了不少字") is True)
+    check("认得出英文", translate.looks_chinese("Hello, this is a fairly long English sentence.") is False)
+    check("英文自动译中文", translate.pick_target("Hello there") == "zh-CN")
+    check("中文自动译英文", translate.pick_target("你好，这是一封邮件") == "en")
+    check("指定语言优先", translate.pick_target("Hello", "ja") == "ja")
+
+    long_cn = "第一句内容比较长。" * 60
+    chunks = translate.split_chunks(long_cn, 100)
+    check("分片后每片不超长", all(len(c) <= 100 for c in chunks), str([len(c) for c in chunks][:4]))
+    check("分片拼回不丢字", "".join(chunks) == long_cn, f"{len(''.join(chunks))} vs {len(long_cn)}")
+    check("短文本只有一片", translate.split_chunks("就一句。", 100) == ["就一句。"])
+    check("空文本不分片", translate.split_chunks("   ", 100) == [])
+
+    # 中文正文译成中文：直接返回，不联网
+    check("中文不用翻", translate.translate_text("这是一封中文邮件", "zh-CN") == "这是一封中文邮件")
+
+    calls: list[str] = []
+    old = translate._http_get
+
+    def google_ok(url, timeout=12.0):
+        calls.append(url)
+        return '[[["你好世界","hello world",null,null,3]]]'
+
+    def google_down_mm_ok(url, timeout=12.0):
+        calls.append(url)
+        if "translate.googleapis" in url:
+            raise translate.TranslateError("连不上")
+        return '{"responseStatus":200,"responseData":{"translatedText":"你好"}}'
+
+    try:
+        translate._http_get = google_ok
+        calls.clear()
+        check("Google 结果解析", translate.translate_text("hello world", "zh-CN") == "你好世界", str(calls))
+        translate._http_get = google_down_mm_ok
+        calls.clear()
+        check("首选失败自动换备用", translate.translate_text("Hello", "zh-CN") == "你好", str(calls))
+        check("两个接口都试过", len(calls) == 2, str(len(calls)))
+    finally:
+        translate._http_get = old
+
+    # 译文缓存 + workers.translate_mail 走缓存
+    from kikimail import workers
+
+    store = Store(os.path.join(tempfile.mkdtemp(prefix="kk-tr-"), "m.db"))
+    acc = store.save_account({
+        "email": "tr@x.com", "display_name": "tr", "imap_host": "h", "imap_port": 993,
+        "smtp_host": "h", "smtp_port": 465, "username": "tr", "secret": "", "color": "#123456",
+        "signature": "", "sync_days": 30, "created_at": "2026-12-27 00:00:00"})
+    fid = store.ensure_folder(acc, "INBOX", "收件箱", "inbox")
+    mid, _new = store.upsert_message({
+        "account_id": acc, "folder_id": fid, "uid": 9, "message_id": "<tr@x>",
+        "subject": "OTN", "from_name": "Wang", "from_addr": "w@x.com", "to_addrs": "tr@x.com",
+        "date_ts": 1700000000, "size": 10, "seen": 1, "flagged": 0, "has_attachment": 0,
+        "snippet": "", "body_text": "Hello, this is a test.", "body_html": "",
+        "thread_key": thread_key_of("OTN"), "labels": ""})
+    check("译文缓存空着", store.get_translation(mid, "zh-CN") == "")
+    old_fn = workers.translate.translate_text
+    workers.translate.translate_text = lambda text, target="zh-CN", timeout=12.0, progress=None: "你好，这是一次测试。"
+    try:
+        first = workers.translate_mail(store, mid)
+        second = workers.translate_mail(store, mid)
+    finally:
+        workers.translate.translate_text = old_fn
+    check("首次翻译不走缓存", first["cached"] is False, str(first))
+    check("译文落库", first["text"] == "你好，这是一次测试。")
+    check("第二次命中缓存", second["cached"] is True and second["text"] == first["text"], str(second))
+    store.drop_translation(mid)
+    check("缓存可以清掉", store.get_translation(mid, "zh-CN") == "")
+    # 没有正文时给的是明确错误，不是空译文
+    store.set_flags(mid, body_text="", body_html="")
+    try:
+        workers.translate_mail(store, mid)
+        check("无正文应当报错", False)
+    except Exception as exc:  # noqa: BLE001
+        check("无正文时提示下载正文", "正文" in str(exc), str(exc))
+    store.close()
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
                test_autostart, test_query_syntax, test_snooze_and_attach, test_oauth,
-               test_rulepack, test_otp):
+               test_rulepack, test_otp, test_sidebar_and_sync, test_translate):
         print(f"▶ {fn.__name__}")
         fn()
     print()
