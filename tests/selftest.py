@@ -710,6 +710,32 @@ def test_sidebar_and_sync():
           str(dict(ops[0])))
     store.drop_op(ops[0]["id"])
     check("补做后出队", store.pending_op_count() == 1)
+
+    # 常用邮箱：只把设为常用的账户收件箱放进「常用收件箱」
+    other = ids[1]
+    other_inbox = store.ensure_folder(other, "INBOX", "收件箱", "inbox")
+    store.upsert_message({
+        "account_id": other, "folder_id": other_inbox, "uid": 88, "message_id": "<o1@x>",
+        "subject": "另一个账户的信", "from_name": "某人", "from_addr": "q@x.com",
+        "to_addrs": "b@x.com", "date_ts": 1700002999, "size": 10, "seen": 0, "flagged": 0,
+        "has_attachment": 0, "snippet": "", "body_text": "", "body_html": "",
+        "thread_key": thread_key_of("另一个账户的信"), "labels": ""})
+    all_inboxes = len(store.query_messages(view="inbox_all"))
+    check("没设常用时退回全部收件箱", all_inboxes >= 2, str(all_inboxes))
+    check("刚开始没有常用", store.pinned_account_ids() == [], str(store.pinned_account_ids()))
+    store.set_account_pinned(acc, True)
+    check("常用写进去了", store.pinned_account_ids() == [acc], str(store.pinned_account_ids()))
+    pinned_rows = store.query_messages(view="inbox_all")
+    check("常用收件箱只含常用账户", all(int(r["account_id"]) == acc for r in pinned_rows),
+          str({int(r["account_id"]) for r in pinned_rows}))
+    check("常用收件箱条数变少", len(pinned_rows) < all_inboxes, f"{len(pinned_rows)} vs {all_inboxes}")
+    store.set_flags(pinned_rows[0]["id"], seen=0)
+    check("常用未读跟着变", store.count_unread("inbox_all") == 1, str(store.count_unread("inbox_all")))
+    store.set_flags(pinned_rows[0]["id"], seen=1)
+    check("常用未读清零", store.count_unread("inbox_all") == 0, str(store.count_unread("inbox_all")))
+    check("取消常用", store.toggle_account_pinned(acc) is False)
+    check("取消后回到全部收件箱", len(store.query_messages(view="inbox_all")) == all_inboxes,
+          str(len(store.query_messages(view="inbox_all"))))
     store.close()
 
 

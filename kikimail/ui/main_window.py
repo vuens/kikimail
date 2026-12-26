@@ -590,15 +590,21 @@ class MainWindow(QMainWindow):
         section.setFont(0, sf)
         self.tree.addTopLevelItem(section)
 
+        pinned_ids = set(self.store.pinned_account_ids())
         for key, label, glyph in VIEWS:
             # 聚合视图只显示未读数：没有未读就不显示数字（跟网易邮箱大师一致）
-            if key == "inbox_all":
-                count = self.store.unread_total()
-            else:
-                count = self.store.count_unread(key)
+            count = self.store.count_unread(key)
             item = QTreeWidgetItem([f"{glyph}  {label}", str(count) if count else ""])
             item.setData(0, Qt.ItemDataRole.UserRole, ("view", key))
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
+            if key == "inbox_all":
+                if pinned_ids:
+                    names = [a["email"] for a in accounts if int(a["id"]) in pinned_ids]
+                    item.setToolTip(0, "只显示常用邮箱的收件箱：" + "、".join(names)
+                                    + "\n（账户右键 → 设为常用）")
+                else:
+                    item.setToolTip(0, "还没有把邮箱设为常用，这里先显示所有邮箱的收件箱；"
+                                       "右键账户 → 设为常用，之后只显示常用的那几个")
             self._style_count(item, count)
             item.setSizeHint(0, QSize(0, 34))
             self.tree.addTopLevelItem(item)
@@ -608,9 +614,13 @@ class MainWindow(QMainWindow):
         for acc in accounts:
             color = acc["color"] or self.p["accent"]
             acc_unread = self.store.account_unread(acc["id"])
-            top = QTreeWidgetItem([f"{acc['email']}", str(acc_unread) if acc_unread else ""])
+            star = "★ " if int(acc["pinned"] or 0) else ""
+            top = QTreeWidgetItem([f"{star}{acc['email']}", str(acc_unread) if acc_unread else ""])
             top.setIcon(0, dot_icon(color))
-            top.setToolTip(0, f"{acc['email']}　收件箱未读 {acc_unread} 封" if acc_unread else acc["email"])
+            tip = f"{acc['email']}　收件箱未读 {acc_unread} 封" if acc_unread else acc["email"]
+            if star:
+                tip += "\n常用邮箱：收件箱已并入「常用收件箱」"
+            top.setToolTip(0, tip)
             top.setData(0, Qt.ItemDataRole.UserRole, ("account", acc["id"]))
             top.setFlags(top.flags() | Qt.ItemFlag.ItemIsDragEnabled)
             self._style_count(top, acc_unread)
@@ -741,6 +751,12 @@ class MainWindow(QMainWindow):
         menu.addAction(self._action("收新邮件", lambda *_: self.sync_account(account_id)))
         menu.addAction(self._action("收取历史邮件", lambda *_: self._sync_history(account_id)))
         menu.addSeparator()
+        pin = self._action("设为常用（收件箱进「常用收件箱」）",
+                           lambda *_: self._toggle_account_pinned(account_id))
+        pin.setCheckable(True)
+        pin.setChecked(bool(acc["pinned"]))
+        menu.addAction(pin)
+        menu.addSeparator()
         menu.addAction(self._action("复制邮箱地址", lambda *_: self._copy_text(acc["email"])))
         menu.addAction(self._action("修改备注名…", lambda *_: self._rename_account(account_id)))
         menu.addSeparator()
@@ -796,6 +812,18 @@ class MainWindow(QMainWindow):
 
         QGuiApplication.clipboard().setText(text or "")
         self.set_status(f"已复制：{text}")
+
+    def _toggle_account_pinned(self, account_id: int):
+        acc = self.store.account(account_id)
+        if acc is None:
+            return
+        on = self.store.toggle_account_pinned(account_id)
+        self.reload_sidebar()
+        self.reload_messages()
+        if on:
+            self.set_status(f"已把 {acc['email']} 设为常用，「常用收件箱」里会有它的收件箱")
+        else:
+            self.set_status(f"已取消 {acc['email']} 的常用")
 
     def _sync_history(self, account_id: int):
         acc = self.store.account(account_id)
@@ -1576,7 +1604,7 @@ class MainWindow(QMainWindow):
                 continue
             kind, value = data
             if kind == "view":
-                n = unread_total if value == "inbox_all" else self.store.count_unread(value)
+                n = self.store.count_unread(value)
                 set_count(item, n)
                 self._style_count(item, n)
             elif kind == "account":

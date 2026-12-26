@@ -123,6 +123,9 @@ def seed(store, reset: bool = False) -> None:
     ids = []
     for acc in ACCOUNTS:
         ids.append(store.save_account(dict(acc, secret="", username=acc["email"], sync_days=30)))
+    # 演示数据里前两个邮箱设为常用，「常用收件箱」就只收这两个（第三个账户的信留在它自己名下）
+    for acc_id in ids[:2]:
+        store.set_account_pinned(acc_id, True)
 
     folder_ids = {}
     for idx, acc_id in enumerate(ids):

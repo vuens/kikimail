@@ -216,6 +216,7 @@ class Store:
             ("oauth", "ALTER TABLE accounts ADD COLUMN oauth TEXT DEFAULT ''"),
             ("oauth_secret", "ALTER TABLE accounts ADD COLUMN oauth_secret TEXT DEFAULT ''"),
             ("sort_index", "ALTER TABLE accounts ADD COLUMN sort_index INTEGER DEFAULT 0"),
+            ("pinned", "ALTER TABLE accounts ADD COLUMN pinned INTEGER DEFAULT 0"),
         ):
             if name not in acc_cols:
                 c.execute(ddl)
@@ -283,6 +284,40 @@ class Store:
         c.execute("UPDATE accounts SET display_name=? WHERE id=?", (display, int(acc_id)))
         c.commit()
 
+    # ------------------------------------------------------------ 常用邮箱
+    def set_account_pinned(self, acc_id: int, pinned: bool):
+        c = self.conn()
+        c.execute("UPDATE accounts SET pinned=? WHERE id=?", (1 if pinned else 0, int(acc_id)))
+        c.commit()
+
+    def toggle_account_pinned(self, acc_id: int) -> bool:
+        row = self.conn().execute("SELECT pinned FROM accounts WHERE id=?", (int(acc_id),)).fetchone()
+        target = not bool(row["pinned"]) if row else True
+        self.set_account_pinned(acc_id, target)
+        return target
+
+    def pinned_account_ids(self) -> list[int]:
+        rows = self.conn().execute(
+            "SELECT id FROM accounts WHERE pinned=1 ORDER BY sort_index, id"
+        ).fetchall()
+        return [int(r["id"]) for r in rows]
+
+    def _inbox_view_cond(self) -> str:
+        """「常用收件箱」只看被设为常用的邮箱；一个都没设就退回全部收件箱。
+
+        注意要沿用原 inbox_all 的条件（稍后处理中的邮件不算在收件箱里）。
+        """
+        base = self._VIEW_SQL["inbox_all"]
+        pinned = self.pinned_account_ids()
+        if not pinned:
+            return base
+        return base + " AND m.account_id IN (" + ",".join(str(i) for i in pinned) + ")"
+
+    def _view_cond(self, view: str) -> str:
+        if view == "inbox_all":
+            return self._inbox_view_cond()
+        return self._VIEW_SQL.get(view, "1=1")
+
     # ------------------------------------------------------------ 批量操作
     def _scope_where(self, folder_id=None, account_id=None, view=None):
         where, args = [], []
@@ -290,7 +325,7 @@ class Store:
             where.append("m.folder_id=?")
             args.append(int(folder_id))
         elif view:
-            cond = self._VIEW_SQL.get(view)
+            cond = self._view_cond(view)
             if cond:
                 where.append(cond)
         if account_id:
@@ -603,7 +638,7 @@ class Store:
             where.append("m.folder_id=?")
             args.append(folder_id)
         elif view:
-            cond = self._VIEW_SQL.get(view)
+            cond = self._view_cond(view)
             if cond:
                 where.append(cond)
         if account_id:
@@ -625,7 +660,7 @@ class Store:
         return [dict(r) for r in self.conn().execute(sql, args).fetchall()]
 
     def count_messages(self, view: str) -> int:
-        cond = self._VIEW_SQL.get(view, "1=1")
+        cond = self._view_cond(view)
         row = self.conn().execute(
             "SELECT COUNT(*) AS n FROM messages m JOIN folders f ON m.folder_id=f.id WHERE " + cond
         ).fetchone()
@@ -633,7 +668,7 @@ class Store:
 
     def count_unread(self, view: str) -> int:
         """某个聚合视图里还有多少封未读（侧栏数字只显示未读，没未读就不显示）。"""
-        cond = self._VIEW_SQL.get(view, "1=1")
+        cond = self._view_cond(view)
         row = self.conn().execute(
             "SELECT COUNT(*) AS n FROM messages m JOIN folders f ON m.folder_id=f.id "
             "WHERE " + cond + " AND m.seen=0"
