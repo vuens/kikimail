@@ -320,20 +320,41 @@ def main() -> int:
     check("回复全部有实现（reply 支持 all_recipients）",
           "all_recipients" in inspect.signature(win.reply).parameters)
 
-    print("▶ 账号设置 4 个 tab / 快捷键可改 / 删文件夹")
+    print("▶ 账号设置 5 个 tab / 签名可视化 / 快捷键可改 / 删文件夹")
     dlg = AccountsDialog(store, None, win)
     panel = dlg._panels[0] if dlg._panels else None
     if panel is not None:
         titles = [panel.tabs.tabText(i) for i in range(panel.tabs.count())]
-        check("账号设置分 4 个 tab", titles == ["账号", "写信", "收信", "其他"], str(titles))
+        check("账号设置分 5 个 tab", titles == ["账号", "写信", "收信", "其他", "授权登录"], str(titles))
         pump(6)
         tab_h = panel.tabs.tabBar().height()
         check("tab 按钮够高好点（≥34px）", tab_h >= 34, str(tab_h))
         check("收信 tab 有「自动加载正文图片」开关", hasattr(panel, "auto_images"))
         check("收信 tab 有「自动加载附件」开关", hasattr(panel, "auto_attach"))
         check("写信 tab 有签名框", hasattr(panel, "signature"))
+        check("签名框是可视化的（有加粗/字号/颜色工具条）",
+              hasattr(panel.signature, "btn_bold") and hasattr(panel.signature, "size_box"))
+        panel.signature.edit.setFocus()
+        panel.signature.edit.setPlainText("张三")
+        panel.signature.edit.selectAll()
+        panel.signature.toggle("bold")
+        html = panel.signature.value()
+        check("加粗能存进签名（存的是 HTML）", "font-weight" in html.lower() or "<b" in html.lower(),
+              html[:60].replace("\n", " "))
+        panel.signature.set_value("<p>老王</p>")
+        check("富文本签名能读回来", "老王" in panel.signature.edit.toPlainText())
+        panel.signature.set_value("纯文本签名")
+        check("老纯文本签名照样读", panel.signature.edit.toPlainText() == "纯文本签名")
+        check("授权登录 tab 里有客户端 ID 表单",
+              hasattr(panel, "oauth_panel") and bool(panel.oauth_panel.fields))
         check("账号 tab 还在（邮箱地址输入框）", hasattr(panel, "email"))
     dlg.close()
+
+    from kikimail.ui.dialogs import ComposeDialog as _Compose
+    rich = _Compose._with_signature("<p>正文</p>", "<b>张三</b>")
+    check("富文本签名原样拼进 HTML（没被转义）", "<b>张三</b>" in rich, rich[-40:])
+    plain = _Compose._with_signature("<p>正文</p>", "张三\n138")
+    check("纯文本签名仍转义并换行", "张三<br>138" in plain, plain[-40:])
 
     prefs = PreferencesDialog(store, win)
     from PyQt6.QtWidgets import QPushButton as _Btn

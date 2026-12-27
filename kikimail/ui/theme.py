@@ -200,6 +200,7 @@ def stylesheet(p: dict) -> str:
         border: 1px solid {p['border']};
         border-radius: 10px;
     }}
+    QFrame#hline {{ color: {p['border']}; max-height: 1px; }}
     QFrame#reader {{
         background: {p['reader_bg']};
         border-left: 1px solid {p['border']};
@@ -247,9 +248,9 @@ def stylesheet(p: dict) -> str:
         border-bottom: none;
         border-top-left-radius: 9px;
         border-top-right-radius: 9px;
-        padding: 12px 28px;
+        padding: 12px 22px;
         margin-right: 6px;
-        min-width: 84px;
+        min-width: 60px;
         min-height: 22px;
         font-size: 14px;
     }}

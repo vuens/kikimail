@@ -7,12 +7,16 @@ import re
 import time
 
 from PyQt6.QtCore import QSize, Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPalette
+from PyQt6.QtGui import (
+    QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPalette, QTextCharFormat,
+    QTextCursor, QTextListFormat,
+)
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
-    QGridLayout, QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QStackedWidget,
-    QTableWidget, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog,
+    QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QKeySequenceEdit, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+    QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout,
+    QWidget,
 )
 
 from .. import backup, oauth, rulepack, secret, workers
@@ -52,26 +56,23 @@ SYNC_SPANS = [
 ]
 
 
-class OAuthClientsDialog(QDialog):
-    """填 Google / Microsoft 的 OAuth 客户端 ID。只填一次，全机账户共用。"""
+class OAuthClientsPanel(QWidget):
+    """授权应用凭据表单（Google / Microsoft 各一份）。塞进「邮箱设置 → 授权登录」页里用。"""
 
-    def __init__(self, parent=None, focus: str = ""):
+    def __init__(self, parent=None, focus: str = "", show_tip: bool = True):
         super().__init__(parent)
-        self.setWindowTitle("授权应用设置 · " + APP_NAME)
-        self.setMinimumWidth(620)
         root = QVBoxLayout(self)
-        root.setContentsMargins(22, 20, 22, 18)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
 
-        title = QLabel("授权登录用的应用凭据")
-        title.setObjectName("h1")
-        root.addWidget(title)
-        tip = QLabel("KikiMail 走的是你自己的 OAuth 应用：Google 和 Microsoft 各注册一个，"
-                     "把客户端 ID 填进来，之后每个账户点「授权登录」就能弹浏览器授权。"
-                     "这里的内容只存在本机配置文件里。")
-        tip.setObjectName("sub")
-        tip.setWordWrap(True)
-        root.addWidget(tip)
+        if show_tip:
+            tip = QLabel("这里填的是你自己的 OAuth 应用凭据：Google 和 Microsoft 各注册一个即可。"
+                         "一份客户端 ID 能授权多个同类型邮箱（多个 Gmail、多个微软账户），"
+                         "每个账户各自点一次「授权登录」，token 分开存，互不覆盖。"
+                         "内容只存在本机配置文件里。")
+            tip.setObjectName("sub")
+            tip.setWordWrap(True)
+            root.addWidget(tip)
 
         clients = oauth.load_clients()
         self.fields: dict[str, tuple[QLineEdit, QLineEdit]] = {}
@@ -121,6 +122,55 @@ class OAuthClientsDialog(QDialog):
             root.addWidget(box)
             self.fields[name] = (cid, csec)
 
+        if focus in self.fields:
+            self.fields[focus][0].setFocus()
+
+    def save(self) -> bool:
+        data = oauth.load_clients()
+        for name, (cid, csec) in self.fields.items():
+            cid_text = cid.text().strip()
+            sec_text = csec.text().strip()
+            if cid_text:
+                problem = oauth.check_client_id(name, cid_text)
+                if problem:
+                    QMessageBox.warning(self, "客户端 ID 不对", problem)
+                    cid.setFocus()
+                    cid.selectAll()
+                    return False
+            if name == "microsoft" and oauth._GUID_RE.match(sec_text):
+                QMessageBox.warning(
+                    self, "两个框填反了",
+                    "「客户端密钥」里填的是 GUID，那其实是客户端 ID。\n"
+                    "客户端 ID 填上面那一格，密钥这一版直接留空（公共客户端不需要密钥）。")
+                csec.setFocus()
+                csec.selectAll()
+                return False
+            data[name] = {
+                "client_id": cid_text,
+                "client_secret": sec_text,
+            }
+        oauth.save_clients(data)
+        return True
+
+
+class OAuthClientsDialog(QDialog):
+    """老入口：独立的授权应用设置窗口（现在主入口已挪进「邮箱设置 → 授权登录」页）。"""
+
+    def __init__(self, parent=None, focus: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle("授权应用设置 · " + APP_NAME)
+        self.setMinimumWidth(620)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 20, 22, 18)
+        root.setSpacing(10)
+
+        title = QLabel("授权登录用的应用凭据")
+        title.setObjectName("h1")
+        root.addWidget(title)
+
+        self.panel = OAuthClientsPanel(self, focus=focus)
+        root.addWidget(self.panel, 1)
+
         btns = QHBoxLayout()
         btns.addStretch(1)
         cancel = QPushButton("取消")
@@ -132,35 +182,154 @@ class OAuthClientsDialog(QDialog):
         btns.addWidget(ok)
         root.addLayout(btns)
 
-        if focus in self.fields:
-            self.fields[focus][0].setFocus()
-
     def on_save(self):
-        data = oauth.load_clients()
-        for name, (cid, csec) in self.fields.items():
-            cid_text = cid.text().strip()
-            sec_text = csec.text().strip()
-            if cid_text:
-                problem = oauth.check_client_id(name, cid_text)
-                if problem:
-                    QMessageBox.warning(self, "客户端 ID 不对", problem)
-                    cid.setFocus()
-                    cid.selectAll()
-                    return
-            if name == "microsoft" and oauth._GUID_RE.match(sec_text):
-                QMessageBox.warning(
-                    self, "两个框填反了",
-                    "「客户端密钥」里填的是 GUID，那其实是客户端 ID。\n"
-                    "客户端 ID 填上面那一格，密钥这一版直接留空（公共客户端不需要密钥）。")
-                csec.setFocus()
-                csec.selectAll()
-                return
-            data[name] = {
-                "client_id": cid_text,
-                "client_secret": sec_text,
-            }
-        oauth.save_clients(data)
-        self.accept()
+        if self.panel.save():
+            self.accept()
+
+
+class SignatureEditor(QWidget):
+    """签名的可视化编辑：加粗 / 斜体 / 下划线 / 字号 / 颜色 / 对齐 / 列表 / 链接 / 清除。
+
+    存的还是账户 signature 那一列：带标签就当富文本，纯文字就当纯文本——老数据照旧能用。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+
+        bar = QHBoxLayout()
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(4)
+
+        def tool(text: str, tip: str, slot, width: int = 30) -> QPushButton:
+            btn = QPushButton(text)
+            btn.setObjectName("ghost")
+            btn.setFixedSize(width, 28)
+            btn.setToolTip(tip)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(slot)
+            bar.addWidget(btn)
+            return btn
+
+        self.btn_bold = tool("B", "加粗", lambda: self.toggle("bold"))
+        f = QFont(self.btn_bold.font())
+        f.setBold(True)
+        self.btn_bold.setFont(f)
+        self.btn_italic = tool("I", "斜体", lambda: self.toggle("italic"))
+        f = QFont(self.btn_italic.font())
+        f.setItalic(True)
+        self.btn_italic.setFont(f)
+        self.btn_underline = tool("U", "下划线", lambda: self.toggle("underline"))
+        f = QFont(self.btn_underline.font())
+        f.setUnderline(True)
+        self.btn_underline.setFont(f)
+
+        bar.addSpacing(6)
+        self.size_box = QComboBox()
+        self.size_box.setFixedWidth(74)
+        self.size_box.setToolTip("字号")
+        for pt in (9, 10, 12, 14, 16, 18, 22):
+            self.size_box.addItem(f"{pt} pt", pt)
+        self.size_box.setCurrentIndex(2)
+        self.size_box.activated.connect(lambda _i: self.apply_size())
+        bar.addWidget(self.size_box)
+
+        self.color_btn = tool("A", "文字颜色", self.pick_color, 30)
+        self.btn_clear_color = tool("⨯", "颜色恢复默认", lambda: self.apply_color(None), 26)
+
+        bar.addSpacing(6)
+        tool("≡", "左对齐", lambda: self.set_align(Qt.AlignmentFlag.AlignLeft))
+        tool("≣", "居中", lambda: self.set_align(Qt.AlignmentFlag.AlignHCenter))
+        tool("•", "无序列表", self.make_list)
+        tool("🔗", "插入链接", self.insert_link, 34)
+        tool("清", "清除格式", self.clear_format, 34)
+        bar.addStretch(1)
+        lay.addLayout(bar)
+
+        self.edit = QTextEdit()
+        self.edit.setAcceptRichText(True)
+        self.edit.setPlaceholderText("签名（可选）：可以加粗、改字号、插链接，写信时自动带在正文末尾")
+        self.edit.setMinimumHeight(110)
+        self.edit.setMaximumHeight(170)
+        lay.addWidget(self.edit)
+
+    # --- 光标格式
+    def _merge(self, fmt: QTextCharFormat):
+        cursor = self.edit.textCursor()
+        if not cursor.hasSelection():
+            cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+        cursor.mergeCharFormat(fmt)
+        self.edit.mergeCurrentCharFormat(fmt)
+        self.edit.setFocus()
+
+    def toggle(self, name: str):
+        fmt = QTextCharFormat()
+        current = self.edit.currentCharFormat()
+        if name == "bold":
+            fmt.setFontWeight(QFont.Weight.Normal if current.fontWeight() >= QFont.Weight.Bold
+                              else QFont.Weight.Bold)
+        elif name == "italic":
+            fmt.setFontItalic(not current.fontItalic())
+        elif name == "underline":
+            fmt.setFontUnderline(not current.fontUnderline())
+        self._merge(fmt)
+
+    def apply_size(self):
+        pt = self.size_box.currentData() or 12
+        fmt = QTextCharFormat()
+        fmt.setFontPointSize(float(pt))
+        self._merge(fmt)
+
+    def pick_color(self):
+        color = QColorDialog.getColor(self.edit.textColor(), self, "签名文字颜色")
+        if color.isValid():
+            self.apply_color(color)
+
+    def apply_color(self, color: QColor | None):
+        fmt = QTextCharFormat()
+        if color is None:
+            fmt.setForeground(QColor(self.palette().color(QPalette.ColorRole.WindowText)))
+        else:
+            fmt.setForeground(color)
+        self._merge(fmt)
+
+    def set_align(self, flag):
+        self.edit.setAlignment(flag)
+        self.edit.setFocus()
+
+    def make_list(self):
+        cursor = self.edit.textCursor()
+        cursor.createList(QTextListFormat.Style.ListDisc)
+        self.edit.setTextCursor(cursor)
+
+    def insert_link(self):
+        text = self.edit.textCursor().selectedText() or "链接文字"
+        url, ok = QInputDialog.getText(self, "插入链接", "网址（http:// 开头）：", text="https://")
+        url = (url or "").strip()
+        if not ok or not url:
+            return
+        self.edit.textCursor().insertHtml(
+            f'<a href="{url.replace(chr(34), "")}">{text}</a>')
+
+    def clear_format(self):
+        self.edit.setCurrentCharFormat(QTextCharFormat())
+        self.edit.setFocus()
+
+    # --- 存取
+    def value(self) -> str:
+        """有内容就存 HTML（保留粗体、字号、链接）；空就存空串。"""
+        if not self.edit.toPlainText().strip():
+            return ""
+        return self.edit.toHtml()
+
+    def set_value(self, raw: str):
+        raw = raw or ""
+        if "<" in raw and ">" in raw:
+            self.edit.setHtml(raw)
+        else:
+            self.edit.setPlainText(raw)
 
 
 class AccountDialog(QDialog):
@@ -259,9 +428,7 @@ class AccountDialog(QDialog):
         for label, days in SYNC_SPANS:
             self.sync_span.addItem(label, days)
         self.sync_span.setCurrentIndex(0)   # 默认收全部，免得只收到最近一小截
-        self.signature = QPlainTextEdit()
-        self.signature.setFixedHeight(64)
-        self.signature.setPlaceholderText("签名（可选）")
+        self.signature = SignatureEditor()
 
         imap_row = QHBoxLayout()
         imap_row.addWidget(self.imap_host, 1)
@@ -351,8 +518,6 @@ class AccountDialog(QDialog):
         head_write = QLabel("写信时的默认行为")
         head_write.setObjectName("section")
         write_lay.addWidget(head_write)
-        self.signature.setPlaceholderText("签名（可选），写信时自动带在正文末尾")
-        self.signature.setFixedHeight(96)
         write_form = QFormLayout()
         write_form.setVerticalSpacing(12)
         write_form.addRow("签名", self.signature)
@@ -448,6 +613,43 @@ class AccountDialog(QDialog):
         other_lay.addStretch(1)
         self.tabs.addTab(other_page, "其他")
 
+        # --- 授权登录（原「系统设置 → 授权应用设置」搬到这里，成了邮箱设置的第五个 tab）
+        oauth_page = QWidget()
+        oauth_page.setObjectName("tabpage")
+        oauth_lay = QVBoxLayout(oauth_page)
+        oauth_lay.setContentsMargins(18, 18, 18, 16)
+        oauth_lay.setSpacing(12)
+
+        head_oauth = QLabel("这个账户怎么登录")
+        head_oauth.setObjectName("section")
+        oauth_lay.addWidget(head_oauth)
+        self.oauth_tab_state = QLabel("未授权：可以直接用密码收发，也可以走浏览器授权")
+        self.oauth_tab_state.setObjectName("sub")
+        self.oauth_tab_state.setWordWrap(True)
+        oauth_lay.addWidget(self.oauth_tab_state)
+        go_btn = QPushButton("浏览器授权登录…")
+        go_btn.setMinimumHeight(32)
+        go_btn.setToolTip("弹浏览器让你登一次，KikiMail 只存 token，不存密码")
+        go_btn.clicked.connect(self.on_oauth_login)
+        oauth_lay.addWidget(go_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.HLine)
+        line.setObjectName("hline")
+        oauth_lay.addWidget(line)
+
+        head_app = QLabel("应用凭据（全机共用一份，多个同类型邮箱都用它）")
+        head_app.setObjectName("section")
+        oauth_lay.addWidget(head_app)
+        self.oauth_panel = OAuthClientsPanel(oauth_page)
+        oauth_lay.addWidget(self.oauth_panel)
+        oauth_lay.addStretch(1)
+        self.oauth_page = oauth_page
+        self.tabs.addTab(oauth_page, "授权登录")
+        # 五个 tab 按内容宽度排，别均分——均分会把最后一个挤出可视区、页面也被撑宽导致文字被裁
+        self.tabs.tabBar().setExpanding(False)
+        self.tabs.setUsesScrollButtons(False)
+
         # 表单放进滚动区：屏幕矮的时候不会把按钮挤出去，也不会把两列压得字被裁
         inner = QWidget()
         inner_lay = QVBoxLayout(inner)
@@ -529,7 +731,7 @@ class AccountDialog(QDialog):
         self.smtp_mode.setCurrentIndex(1 if int(acc.get("starttls") or 0) else 0)
         self.sync_days_value = int(acc.get("sync_days") or 0)
         self.set_sync_span(self.sync_days_value)
-        self.signature.setPlainText(acc.get("signature") or "")
+        self.signature.set_value(acc.get("signature") or "")
         self.email.setReadOnly(False)
         prov = (acc.get("oauth") or "").strip()
         if prov:
@@ -541,6 +743,7 @@ class AccountDialog(QDialog):
             info = oauth.load_token(acc.get("oauth_secret") or "")
             who = (info or {}).get("email") or acc.get("email") or ""
             self.oauth_state.setText(f"✅ 已授权：{who}")
+            self.oauth_tab_state.setText(f"✅ 已用 {label} 授权（{who}）：收发走 token，不用存密码")
 
     # --- 收信范围
     def set_sync_span(self, days: int):
@@ -560,25 +763,25 @@ class AccountDialog(QDialog):
             label = oauth.PROVIDERS[prov]["label"]
             if not (self._oauth or {}).get("provider"):
                 self.oauth_btn.setText(f"用 {label} 登录")
+                self.oauth_tab_state.setText(
+                    f"这个地址属于 {label}：点下面的按钮弹浏览器授权一次，比存密码稳。")
             self.oauth_btn.setEnabled(True)
         else:
             if not (self._oauth or {}).get("provider"):
                 self.oauth_btn.setText("授权登录")
                 self.oauth_btn.setEnabled(bool(email))
+                self.oauth_tab_state.setText(
+                    "未授权：可以直接用密码收发；Gmail / Outlook 这类地址才支持浏览器授权。")
 
     def on_edit_client_id(self):
-        """改客户端 ID：就在这窗口里点，不用去菜单里翻。"""
+        """改客户端 ID：直接跳到「授权登录」页，不再另开一个窗口。"""
         prov = oauth.provider_for_email(self.email.text().strip())
-        if OAuthClientsDialog(self, focus=prov).exec() != QDialog.DialogCode.Accepted:
-            return
-        if not prov:
-            return
-        label = oauth.PROVIDERS[prov]["label"]
-        client_id, _ = oauth.client_of(prov)
-        if client_id:
-            self.oauth_state.setText(f"{label} 客户端 ID 已保存（{client_id}）")
-        else:
-            self.oauth_state.setText(f"{label} 客户端 ID 已清空，授权登录前要先填一个")
+        self.tabs.setCurrentWidget(self.oauth_page)
+        if prov in self.oauth_panel.fields:
+            cid = self.oauth_panel.fields[prov][0]
+            cid.setFocus()
+            cid.selectAll()
+        self.oauth_state.setText("已切到「授权登录」页：改完点这一页下面的保存即可")
 
     def on_oauth_login(self):
         email = self.email.text().strip()
@@ -701,7 +904,7 @@ class AccountDialog(QDialog):
             "starttls": 1 if self.smtp_mode.currentIndex() == 1 else 0,
             "username": email,
             "color": self.color_value or DEFAULT_COLORS[0],
-            "signature": self.signature.toPlainText().strip(),
+            "signature": self.signature.value(),
             "sync_days": int(self.sync_span.currentData() or 0),
         }
         if password:
@@ -790,6 +993,11 @@ class AccountDialog(QDialog):
         if self._task is not None:
             pass
         data.pop("password", None)
+        # 授权登录页里改的客户端 ID 也随这次保存一起落盘；填错就别继续，退回那一页让人改
+        if not self.oauth_panel.save():
+            self.tabs.setCurrentIndex(self.tabs.count() - 1)
+            self.status.setText("⚠ 授权登录页里的客户端 ID 有问题，先改好再保存")
+            return
         acc_id = self.store.save_account(data)
         self.accepted_id = acc_id
         # 写信 / 收信 / 其他 三个 tab 里不用按保存也生效的开关，这里顺手落库
@@ -1721,16 +1929,22 @@ class ComposeDialog(QDialog):
         if not body_text.strip():
             self.status.setText("⚠ 正文是空的")
             return
-        signature = ""
+        sig_raw = ""
         acc = self.store.account(account_id)
         if acc is not None and (acc["signature"] or "").strip():
-            signature = "\n\n" + acc["signature"].strip()
+            sig_raw = acc["signature"].strip()
+        # 签名可能是可视化编辑器存的 HTML：纯文本那份把标签去掉，HTML 那份原样插
+        if "<" in sig_raw and ">" in sig_raw:
+            sig_text = re.sub(r"<[^>]+>", "", sig_raw).replace("&nbsp;", " ").strip()
+            signature = "\n\n" + sig_text if sig_text else ""
+        else:
+            signature = "\n\n" + sig_raw if sig_raw else ""
         draft = {
             "to": to_list,
             "cc": self._split(self.cc_edit.text()),
             "subject": self.subject_edit.text().strip() or "（无主题）",
             "body_text": body_text + signature,
-            "body_html": self._with_signature(body_html, signature),
+            "body_html": self._with_signature(body_html, sig_raw),
             "attachments": self.attachments,
             "in_reply_to": self.draft.get("in_reply_to", ""),
             "references": self.draft.get("references", ""),
@@ -1794,6 +2008,9 @@ class ComposeDialog(QDialog):
     def _with_signature(html: str, signature: str) -> str:
         if not signature:
             return html
+        if "<" in signature and ">" in signature:
+            # 可视化编辑器存的富文本签名：直接用，别把标签转义掉
+            return html + f"<div style='margin-top:18px'>{signature}</div>"
         esc = (signature.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                .replace("\n", "<br>"))
         return html + f"<div style='color:#8a94a6;margin-top:18px'>{esc}</div>"
