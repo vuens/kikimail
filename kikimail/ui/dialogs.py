@@ -218,6 +218,10 @@ class AccountDialog(QDialog):
         self.oauth_state = QLabel("建议点左边按钮，弹窗授权、不用密码")
         self.oauth_state.setObjectName("sub")
         self.oauth_state.setWordWrap(True)
+        # 客户端 ID 的入口放在这里，别让人去菜单里翻
+        self.client_btn = QPushButton("客户端 ID…")
+        self.client_btn.setToolTip("填 / 改 Google、Microsoft 的 OAuth 客户端 ID，以及查看各自的控制台地址")
+        self.client_btn.clicked.connect(self.on_edit_client_id)
 
         self.imap_host = QLineEdit()
         self.imap_port = QSpinBox()
@@ -258,6 +262,7 @@ class AccountDialog(QDialog):
         oauth_row = QHBoxLayout()
         oauth_row.addWidget(self.oauth_btn)
         oauth_row.addWidget(self.oauth_state, 1)
+        oauth_row.addWidget(self.client_btn)
         form.addRow("授权登录", self._wrap(oauth_row))
         form.addRow("", self.provider_hint)
         form.addRow("IMAP 服务器", self._wrap(imap_row))
@@ -411,6 +416,20 @@ class AccountDialog(QDialog):
             if not (self._oauth or {}).get("provider"):
                 self.oauth_btn.setText("授权登录")
                 self.oauth_btn.setEnabled(bool(email))
+
+    def on_edit_client_id(self):
+        """改客户端 ID：就在这窗口里点，不用去菜单里翻。"""
+        prov = oauth.provider_for_email(self.email.text().strip())
+        if OAuthClientsDialog(self, focus=prov).exec() != QDialog.DialogCode.Accepted:
+            return
+        if not prov:
+            return
+        label = oauth.PROVIDERS[prov]["label"]
+        client_id, _ = oauth.client_of(prov)
+        if client_id:
+            self.oauth_state.setText(f"{label} 客户端 ID 已保存（{client_id}）")
+        else:
+            self.oauth_state.setText(f"{label} 客户端 ID 已清空，授权登录前要先填一个")
 
     def on_oauth_login(self):
         email = self.email.text().strip()
