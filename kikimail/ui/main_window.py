@@ -86,6 +86,7 @@ class MainWindow(QMainWindow):
         self.acts_group: dict = {}
         self._expanded_account: int | None = None
         self._expanded_views: set[str] = set()   # 哪些聚合视图行是展开着的（重建树后要恢复）
+        self._expanded_folders: set[int] = set()  # 哪些一级文件夹下面的二级目录是展开着的
         self.focus_query: str = ""      # 单封邮件右键「聚合」后只看这一组
         self.focus_label: str = ""
         self.focus_mode: str = ""
@@ -238,6 +239,8 @@ class MainWindow(QMainWindow):
         self.tree.itemCollapsed.connect(self._on_tree_collapsed)
         # 再点一次已展开的账户名＝合住
         self.tree.account_clicked.connect(self._on_account_clicked)
+        # 一级文件夹：单击打开邮件列表，双击才展开/收起二级目录
+        self.tree.itemDoubleClicked.connect(self._on_tree_double_clicked)
         # 右键菜单 + 账户拖动排序（长按或按住 ⋮⋮ 才拖，见 AccountTree）
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._sidebar_menu)
@@ -817,21 +820,43 @@ class MainWindow(QMainWindow):
             rows = sorted(rows, key=lambda r: ROLE_ORDER.index(r["role"]) if r["role"] in ROLE_ORDER else 99)
             rows = _hier_folders(rows)
             inside = False
+            by_name = {}
+            # 一级文件夹挂在账户下；二级（服务器上的 父/子）挂到它父文件夹里面，
+            # 默认一律收起，只有双击一级标题才展开，侧栏才不会一打开就拉成一长条。
             for folder in rows:
+                parts = [p for p in (folder["name"] or "").split("/") if p]
+                depth = max(len(parts) - 1, 0)
                 unread, total = stats.get(folder["id"], (0, 0))
                 label = folder["display"] or folder["name"]
-                # 二级目录（服务器上 父/子）比一级多缩进一格，层级一眼看得出来
-                depth = (folder["name"] or "").count("/")
-                indent = "    " * (min(depth, 3) + 1)
-                item = QTreeWidgetItem([f"{indent}{label}", str(unread) if unread else ""])
+                parent_item = None
+                if depth > 0:
+                    parent_item = by_name.get("/".join(parts[:-1]))
+                if parent_item is not None:
+                    # 已经缩进在父目录里面了，标题只写自己那一级，别再重复「父 / 子」
+                    label = label.split("/")[-1].strip() or label
+                # 一级（或父目录没显示出来的孤儿二级）比账户缩进一格；真正挂到父级的靠树缩进
+                text = label if parent_item is not None else "    " + label
+                item = QTreeWidgetItem([text, str(unread) if unread else ""])
                 item.setToolTip(0, f"{label}\n（服务器路径：{folder['name']}）")
                 item.setData(0, Qt.ItemDataRole.UserRole, ("folder", folder["id"]))
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
                 self._style_count(item, unread)
-                top.addChild(item)
+                by_name[folder["name"]] = item
+                if parent_item is not None:
+                    parent_item.addChild(item)
+                else:
+                    top.addChild(item)
                 if self.current_folder_id == folder["id"]:
                     self.tree.setCurrentItem(item)
                     inside = True
+                    # 选中的正好是二级目录：把它的父级一路打开，不然看不见选中项
+                    anc = parent_item
+                    while anc is not None:
+                        anc.setExpanded(True)
+                        anc_data = anc.data(0, Qt.ItemDataRole.UserRole)
+                        if anc_data and anc_data[0] == "folder":
+                            self._expanded_folders.add(int(anc_data[1]))
+                        anc = anc.parent()
             # 手风琴式：同时只展开一个账户（当前选中的那个）。
             # _expanded_account 为 0 表示「用户手动全收起」，此时不再按选中项强行展开。
             top.setExpanded(self._expanded_account == acc["id"]
@@ -853,8 +878,11 @@ class MainWindow(QMainWindow):
         for i in range(self.tree.topLevelItemCount()):
             node = self.tree.topLevelItem(i)
             node.setTextAlignment(1, center)
-            for j in range(node.childCount()):
-                node.child(j).setTextAlignment(1, center)
+            queue = [node.child(j) for j in range(node.childCount())]
+            while queue:
+                child = queue.pop()
+                child.setTextAlignment(1, center)
+                queue.extend(child.child(k) for k in range(child.childCount()))
         self._refresh_account_highlight()
 
     def _style_count(self, item: QTreeWidgetItem, count: int):
@@ -938,6 +966,8 @@ class MainWindow(QMainWindow):
             self.collapse_other_accounts(data[1], keep_open=True)
         elif data and data[0] == "view":
             self._expanded_views.add(str(data[1]))
+        elif data and data[0] == "folder":
+            self._expanded_folders.add(int(data[1]))
 
     def _on_tree_collapsed(self, item: QTreeWidgetItem):
         """手动把当前账户合上后，别让下次刷新又替它展开。"""
@@ -946,6 +976,22 @@ class MainWindow(QMainWindow):
             self._expanded_account = 0
         elif data and data[0] == "view":
             self._expanded_views.discard(str(data[1]))
+        elif data and data[0] == "folder":
+            self._expanded_folders.discard(int(data[1]))
+
+    def _on_tree_double_clicked(self, item: QTreeWidgetItem, _column: int = 0):
+        """双击一级文件夹标题：展开/收起它里面的二级目录（单击只打开这个文件夹）。"""
+        if item is None:
+            return
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not data or data[0] != "folder" or item.childCount() == 0:
+            return
+        want = not item.isExpanded()
+        item.setExpanded(want)
+        if want:
+            self._expanded_folders.add(int(data[1]))
+        else:
+            self._expanded_folders.discard(int(data[1]))
 
     def _on_account_clicked(self, account_id: int, was_expanded: bool):
         """账户名单击是两态开关：点开着的就合住，点合着的就展开（其余照旧收起）。"""
@@ -2922,12 +2968,15 @@ class MainWindow(QMainWindow):
                     item.setData(1, Qt.ItemDataRole.ForegroundRole, None)
                 for j in range(item.childCount()):
                     child = item.child(j)
-                    cdata = child.data(0, Qt.ItemDataRole.UserRole)
-                    if not cdata or cdata[0] != "folder":
-                        continue
-                    unread, _total = stats.get(int(cdata[1]), (0, 0))
-                    set_count(child, unread)
-                    self._style_count(child, unread)
+                    queue = [child]
+                    while queue:
+                        node = queue.pop()
+                        cdata = node.data(0, Qt.ItemDataRole.UserRole)
+                        if cdata and cdata[0] == "folder":
+                            unread, _total = stats.get(int(cdata[1]), (0, 0))
+                            set_count(node, unread)
+                            self._style_count(node, unread)
+                        queue.extend(node.child(k) for k in range(node.childCount()))
             elif kind == "folder":
                 unread, _total = stats.get(int(value), (0, 0))
                 set_count(item, unread)

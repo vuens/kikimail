@@ -56,6 +56,9 @@ def main() -> int:
 
     store = Store()
     seed(store)
+    # 演示数据里的 Projects/Ovital 没有父目录，这里补上，用来验证二级目录折叠
+    for _acc in store.accounts():
+        store.ensure_folder(_acc["id"], "Projects", "Projects", "custom")
     win = MainWindow(store, mode="light")
     win.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
     win.resize(1360, 860)
@@ -640,6 +643,34 @@ def main() -> int:
     check("视图右键能看到「只看某个邮箱」", any("只看某个邮箱" in t for t in texts6), str(texts6))
     check("视图右键能展开 / 收起", any("展开" in t for t in texts6), str(texts6))
     menu6.deleteLater()
+
+    # 二级目录：挂在父文件夹里面、默认收起，双击一级标题才展开
+    parent_folder = None
+    for i in range(win.tree.topLevelItemCount()):
+        top = win.tree.topLevelItem(i)
+        d = top.data(0, 0x0100)
+        if not d or d[0] != "account":
+            continue
+        top.setExpanded(True)
+        for j in range(top.childCount()):
+            f = top.child(j)
+            fd = f.data(0, 0x0100)
+            if fd and fd[0] == "folder" and f.childCount() > 0:
+                parent_folder = f
+                break
+        if parent_folder is not None:
+            break
+    check("二级目录挂在父文件夹里（不平铺）", parent_folder is not None)
+    if parent_folder is not None:
+        fid = int(parent_folder.data(0, 0x0100)[1])
+        check("二级目录默认收起", not parent_folder.isExpanded())
+        check("二级目录标题不再重复「父 / 子」",
+              " / " not in parent_folder.child(0).text(0), parent_folder.child(0).text(0))
+        win._on_tree_double_clicked(parent_folder, 0)
+        check("双击一级标题才展开", parent_folder.isExpanded() and fid in win._expanded_folders,
+              f"{parent_folder.isExpanded()} {win._expanded_folders}")
+        win._on_tree_double_clicked(parent_folder, 0)
+        check("再双击一次又合上", not parent_folder.isExpanded() and fid not in win._expanded_folders)
 
     win.close()
     print()
