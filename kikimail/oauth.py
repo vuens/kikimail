@@ -66,6 +66,8 @@ PROVIDERS: dict[str, dict] = {
             "再到「API 权限」加 Office 365 Exchange Online 的委托权限 IMAP.AccessAsUser.All 与 SMTP.Send。\n"
             "② 新要目录：加入 M365 开发人员计划或注册 Azure，在新目录里「新注册」，"
             "账户类型选「任何组织目录中的账户和个人 Microsoft 账户」，其余同上。\n"
+            "平台一定选「移动和桌面应用程序」并加 http://127.0.0.1：只挂「Web」平台的话，"
+            "登录时会报 invalid_request: redirect_uri 无效。\n"
             "名字对照：门户里的「应用程序(客户端) ID」就是上面那格；「机密 ID」和"
             "「值」都是密钥（在「证书和密码」页生成），公共客户端用不上，不用填。"
         ),

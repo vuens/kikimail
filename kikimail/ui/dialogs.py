@@ -444,6 +444,12 @@ class AccountDialog(QDialog):
         self.oauth_btn.setEnabled(False)
         self.oauth_state.setText(f"已在浏览器打开 {label} 授权页：登录并点「允许」后这里会自动继续…"
                                  f"（浏览器没弹出来就再点一次按钮）")
+        if prov == "microsoft":
+            # 浏览器里报 redirect_uri 无效时，就是应用没注册这个回调
+            self.provider_hint.setText(
+                f"回调地址：{self._flow.redirect_uri}"
+                f"（Azure「身份验证」里给应用加平台「移动和桌面应用程序」并勾 http://127.0.0.1，端口会被忽略）")
+            self.provider_hint.setVisible(True)
         self._task = workers.submit(workers.oauth_wait, self._flow)
         self._task.signals.done.connect(self._on_oauth_ok)
         self._task.signals.failed.connect(self._on_oauth_fail)
