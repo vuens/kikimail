@@ -764,6 +764,22 @@ class Store:
         ).fetchone()
         return int(row["n"] or 0)
 
+    # ------------------------------------------------------------ 标签
+    def set_labels(self, msg_id: int, labels: str):
+        c = self.conn()
+        c.execute("UPDATE messages SET labels=? WHERE id=?", (labels or "", int(msg_id)))
+        c.commit()
+
+    def label_list(self) -> list[str]:
+        """库里已经用过的标签，去重排序，给「添加标签」菜单用。"""
+        found: dict[str, None] = {}
+        for row in self.conn().execute("SELECT labels FROM messages WHERE labels<>''").fetchall():
+            for item in str(row["labels"] or "").split(","):
+                item = item.strip()
+                if item:
+                    found[item] = None
+        return sorted(found)
+
     # ------------------------------------------------------------ 稍后处理
     def set_snooze(self, msg_id: int, until_ts: int):
         c = self.conn()

@@ -1349,6 +1349,7 @@ class MainWindow(QMainWindow):
         self.list.setCurrentIndex(index)
         menu = QMenu(self)
         menu.addAction(self._action("回复", lambda *_: self.reply(False)))
+        menu.addAction(self._action("回复全部", lambda *_: self.reply(True)))
         menu.addAction(self._action("转发", lambda *_: self.forward()))
         menu.addSeparator()
         unseen = not int(row.get("seen") or 0)
@@ -1365,6 +1366,31 @@ class MainWindow(QMainWindow):
         menu.addAction(self._action("归档", lambda *_: self.archive_current()))
         menu.addAction(self._action("删除", lambda *_: self.delete_current()))
         menu.addSeparator()
+        # 标签：菜单里列出用过的标签，也能现建一个
+        known_labels = self.store.label_list()
+        label_menu = menu.addMenu("添加标签")
+        mine = [x.strip() for x in (row.get("labels") or "").split(",") if x.strip()]
+        for label in known_labels:
+            mark = "✓ " if label in mine else ""
+            label_menu.addAction(self._action(mark + label,
+                                             lambda *_, l=label: self.toggle_label_current(l)))
+        if known_labels:
+            label_menu.addSeparator()
+        label_menu.addAction(self._action("新建标签…", self._new_label_for_current))
+        if mine:
+            label_menu.addSeparator()
+            label_menu.addAction(self._action("清空这封的标签", self._clear_labels_current))
+        # 移动：同一个邮箱里的其它文件夹
+        move_menu = menu.addMenu("移动到")
+        for folder in self.store.folders(int(row["account_id"])):
+            if int(folder["id"]) == int(row["folder_id"]):
+                continue
+            move_menu.addAction(self._action(folder["display"] or folder["name"],
+                                            lambda *_, f=int(folder["id"]): self.move_current_to(f)))
+        if move_menu.isEmpty():
+            move_menu.setEnabled(False)
+        menu.addAction(self._action("打印…", self.print_current))
+        menu.addSeparator()
         menu.addAction(self._action("原文" if self._translation else "翻译邮件",
                                     lambda *_: self.translate_current()))
         menu.addSeparator()
@@ -1379,6 +1405,81 @@ class MainWindow(QMainWindow):
             group.addSeparator()
             group.addAction(self._action("取消聚合筛选", lambda *_: self.clear_focus()))
         menu.exec(self.list.viewport().mapToGlobal(pos))
+
+    # ------------------------------------------------------------ 标签 / 移动 / 打印
+    def _apply_labels(self, row: dict, labels: list[str]):
+        self.store.set_labels(int(row["id"]), ",".join(labels))
+        self.reload_messages_quiet()
+
+    def _labels_of(self, row: dict) -> list[str]:
+        """标签以库里的最新值为准：连点两次菜单时 current_row 还是旧快照。"""
+        fresh = self.store.message(int(row["id"])) or row
+        return [x.strip() for x in (dict(fresh).get("labels") or "").split(",") if x.strip()]
+
+    def toggle_label_current(self, label: str):
+        row = self.current_row
+        if not row:
+            return
+        mine = self._labels_of(row)
+        if label in mine:
+            mine.remove(label)
+        else:
+            mine.append(label)
+        self._apply_labels(row, mine)
+
+    def _clear_labels_current(self):
+        row = self.current_row
+        if not row:
+            return
+        self._apply_labels(row, [])
+
+    def _new_label_for_current(self):
+        row = self.current_row
+        if not row:
+            return
+        name, ok = QInputDialog.getText(self, "新建标签", "标签名：")
+        name = (name or "").strip()
+        if not ok or not name:
+            return
+        mine = self._labels_of(row)
+        if name not in mine:
+            mine.append(name)
+        self._apply_labels(row, mine)
+
+    def move_current_to(self, folder_id: int):
+        row = self.current_row
+        if not row:
+            return
+        result = workers.move_message(self.store, int(row["id"]), int(folder_id))
+        if not result.get("ok"):
+            QMessageBox.warning(self, "移动失败", str(result.get("reason") or "未知原因"))
+            return
+        if result.get("queued"):
+            self.set_status("已移动到本地，服务器这次没同步上，下次收信时补做")
+        elif not result.get("server"):
+            self.set_status("已移动到本地（这封没有服务器 UID，只改了本地位置）")
+        else:
+            self.set_status("已移动")
+        self.reload_messages()
+        self.reload_sidebar()
+
+    def print_current(self):
+        row = self.current_row
+        if not row:
+            return
+        try:
+            from PyQt6.QtPrintSupport import QPrintDialog, QPrinter
+        except Exception as exc:  # 打包时没带打印模块也别崩
+            QMessageBox.warning(self, "打印不可用", f"打印模块加载失败：{exc}")
+            return
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        dialog = QPrintDialog(printer, self)
+        dialog.setWindowTitle("打印邮件")
+        if not dialog.exec():
+            return
+        doc = self.reader.document()
+        doc.print(printer)
+        self.set_status("已发送到打印机")
 
     # ------------------------------------------------------------ 聚合到某个发件人 / 主题
     def _focus_by_sender(self, addr: str):
@@ -1918,6 +2019,20 @@ class MainWindow(QMainWindow):
             subj = "Re: " + subj
         to = row.get("from_addr") or ""
         cc = ""
+        if all_recipients:
+            me = ""
+            acc = self.store.account(account_id)
+            if acc is not None:
+                me = (dict(acc).get("email") or "").strip().lower()
+            taken = {to.strip().lower(), me}
+            extra: list[str] = []
+            for field in ("to_addrs", "cc_addrs"):
+                for one in re.split(r"[,;]", row.get(field) or ""):
+                    one = one.strip()
+                    if one and one.lower() not in taken:
+                        taken.add(one.lower())
+                        extra.append(one)
+            cc = ", ".join(extra)
         draft = {
             "to": to,
             "cc": cc,

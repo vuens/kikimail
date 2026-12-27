@@ -295,6 +295,31 @@ def main() -> int:
     win.apply_palette(theme.resolve("light"))
     pump(6)
 
+    print("▶ 标签与移动（照网易邮箱大师的右键菜单补的）")
+    row = dict(store.query_messages("inbox_all")[0])
+    win.current_row = row
+    win.current_message_id = int(row["id"])
+    win.toggle_label_current("冒烟标签")
+    pump(2)
+    saved = dict(store.message(int(row["id"])))
+    check("标签写进库", "冒烟标签" in str(saved.get("labels") or ""), str(saved.get("labels")))
+    check("标签出现在候选列表", "冒烟标签" in store.label_list(), str(store.label_list()[:6]))
+    win.toggle_label_current("冒烟标签")
+    pump(2)
+    saved = dict(store.message(int(row["id"])))
+    check("再点一次标签就去掉", "冒烟标签" not in str(saved.get("labels") or ""), str(saved.get("labels")))
+    others = [f for f in store.folders(int(row["account_id"])) if int(f["id"]) != int(row["folder_id"])]
+    if others:
+        target = others[0]
+        store.move_message(int(row["id"]), int(target["id"]))
+        check("移动邮件本地生效", int(dict(store.message(int(row["id"])))["folder_id"]) == int(target["id"]))
+        store.move_message(int(row["id"]), int(row["folder_id"]))
+        check("再移动回原文件夹", int(dict(store.message(int(row["id"])))["folder_id"]) == int(row["folder_id"]))
+    import inspect
+
+    check("回复全部有实现（reply 支持 all_recipients）",
+          "all_recipients" in inspect.signature(win.reply).parameters)
+
     win.close()
     print()
     if FAILS:

@@ -526,6 +526,45 @@ def bulk_purge(store, folder_id: int, uids: list[int], progress=None) -> dict:
     return {"deleted": len(uids)}
 
 
+def move_message(store, msg_id: int, target_folder_id: int) -> dict:
+    """把一封邮件挪到同账户的另一个文件夹。
+
+    本地先改（界面立刻对），服务器上 COPY 到目标文件夹再删原件；
+    服务器那次没成功就排队，下次收信补做，别让本地和服务器的位置长期分叉。
+    """
+    msg = store.message(int(msg_id))
+    if msg is None:
+        return {"ok": False, "reason": "邮件不在了"}
+    src = store.folder(int(msg["folder_id"]))
+    target = store.folder(int(target_folder_id))
+    if src is None or target is None:
+        return {"ok": False, "reason": "文件夹不存在"}
+    if int(src["account_id"]) != int(target["account_id"]):
+        return {"ok": False, "reason": "只能挪到同一个邮箱的文件夹里"}
+    if int(src["id"]) == int(target["id"]):
+        return {"ok": True, "server": False}
+    uid = int(msg["uid"] or 0)
+    store.move_message(int(msg_id), int(target["id"]))
+    if uid <= 0:
+        return {"ok": True, "server": False}
+    try:
+        sess, _folder = _open_for_folder(store, int(src["id"]))
+    except MailError as exc:
+        return {"ok": True, "server": False, "reason": str(exc)}
+    try:
+        try:
+            if not sess.copy_to(uid, target["name"]):
+                raise MailError("服务器复制失败")
+            sess.delete_many([uid])
+        except MailError:
+            store.queue_op("move", int(target["account_id"]), src["name"],
+                           uid=uid, value=target["name"])
+            return {"ok": True, "server": False, "queued": True}
+    finally:
+        sess.close()
+    return {"ok": True, "server": True}
+
+
 def create_folder(store, account_id: int, name: str, progress=None) -> dict:
     name = (name or "").strip()
     if not name:
