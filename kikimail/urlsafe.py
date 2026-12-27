@@ -217,7 +217,7 @@ def boce_check(hosts: list[str], key: str, timeout: int = 20) -> dict:
 
 
 def merge_cloud(rows: list[dict], cloud: dict) -> list[dict]:
-    """把云查结果合进本地结果：2=被拦截，1=正常。只查了一个接口也照样判。"""
+    """把云查结果合进本地结果：官方口径 1=正常、2=被拦截、3=检测失败。只查了一个接口也照样判。"""
     names = {"qq": "QQ", "wechat": "微信"}
     for row in rows:
         info = cloud.get(row.get("host") or "")
@@ -226,12 +226,16 @@ def merge_cloud(rows: list[dict], cloud: dict) -> list[dict]:
         row["cloud"] = info
         checked = info.get("checked") or [k for k in ("qq", "wechat") if info.get(k)]
         marks = [f"已被 {names[k]} 拦截" for k in ("qq", "wechat") if info.get(k) == 2]
+        fails = [f"{names[k]}检测失败（服务器没给出结论）" for k in ("qq", "wechat") if info.get(k) == 3]
+        extra: list[str] = []
         if marks:
             row["level"] = RISK
-            row["reasons"] = list(row.get("reasons") or []) + marks
+            extra.extend(marks)
         elif checked and all(info.get(k) == 1 for k in checked) and row["level"] == SAFE:
-            row["reasons"] = list(row.get("reasons") or []) + [
-                " / ".join(names[k] for k in checked) + " 能正常打开"]
+            extra.append(" / ".join(names[k] for k in checked) + " 能正常打开")
+        extra.extend(fails)
+        if extra:
+            row["reasons"] = list(row.get("reasons") or []) + extra
     return rows
 
 

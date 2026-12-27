@@ -159,6 +159,7 @@ class ImapSession:
         self.acc = account
         self.conn: imaplib.IMAP4_SSL | None = None
         self._id_sent = False
+        self.delimiter = "/"          # 文件夹层级分隔符，list_folders 时按服务器实际值更新
 
     # --- 连接
     def open(self) -> "ImapSession":
@@ -246,6 +247,10 @@ class ImapSession:
             name = imap_utf7_decode(raw_name)
             if name.upper() == "INBOX" or name.lower() == "inbox":
                 name = "INBOX"
+            # 顺手记住服务器的层级分隔符（Microsoft / 多数 Dovecot 是 /，有些自建是 .）
+            sep_raw = (m.group("sep") or b"NIL").decode("utf-8", "replace").strip().strip('"')
+            if sep_raw and sep_raw.upper() != "NIL" and len(sep_raw) == 1:
+                self.delimiter = sep_raw
             role = detect_role(name)
             display = folder_display(name)
             out.append({"name": name, "display": display, "role": role})

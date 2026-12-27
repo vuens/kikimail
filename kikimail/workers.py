@@ -1046,17 +1046,46 @@ def delete_folder(store, folder_id: int, progress=None) -> dict:
 
 
 def create_folder(store, account_id: int, name: str, progress=None) -> dict:
-    name = (name or "").strip()
-    if not name:
+    """新建文件夹；名字里带 / 就建成二级（服务器上也按层级建，父级不存在会先建父级）。
+
+    例如「存档/Paypal」→ 服务器上 存档/Paypal，本地 name 用服务器真实分隔符、
+    显示成「存档 / Paypal」，侧栏里缩进挂在父级下面。
+    """
+    raw = (name or "").strip().strip("/")
+    parts = [p.strip() for p in re.split(r"[/\\]+", raw) if p.strip()]
+    if not parts:
         raise MailError("文件夹名不能为空")
     acc = dict(store.account(account_id) or {})
     if not acc:
         raise MailError("账户不存在")
     acc["password"] = secret.decrypt(acc.get("secret") or "")
+    display = " / ".join(parts)
+
     with ImapSession(acc) as sess:
-        sess.create(name)
-    fid = store.ensure_folder(account_id, name, name, "custom")
-    return {"folder_id": fid, "name": name}
+        try:
+            sess.list_folders()          # 只为拿到服务器的层级分隔符
+        except MailError:
+            pass
+        sep = sess.delimiter or "/"
+        for i in range(1, len(parts) + 1):
+            sub = sep.join(parts[:i])
+            try:
+                sess.create(sub)
+            except MailError:
+                if i == len(parts):
+                    raise
+
+    path = sep.join(parts)
+    known = {f["name"]: int(f["id"]) for f in store.folders(int(account_id))}
+    fid = known.get(path, 0)
+    for i in range(1, len(parts) + 1):
+        sub = sep.join(parts[:i])
+        if sub in known:
+            continue
+        fid_sub = store.ensure_folder(int(account_id), sub, " / ".join(parts[:i]), "custom")
+        if i == len(parts):
+            fid = fid_sub
+    return {"folder_id": fid, "name": path, "display": display}
 
 
 def rules_on_scope(store, folder_id=None, account_id=None, view=None, progress=None) -> dict:

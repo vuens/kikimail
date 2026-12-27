@@ -2059,8 +2059,8 @@ class PreferencesDialog(QDialog):
         super().__init__(parent)
         self.store = store
         self.setWindowTitle("系统设置 · " + APP_NAME)
-        self.setMinimumWidth(520)
-        self.resize(600, 640)
+        self.setMinimumWidth(560)
+        self.resize(640, 720)
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 16)
         root.setSpacing(10)
@@ -2076,7 +2076,7 @@ class PreferencesDialog(QDialog):
         holder_layout.setSpacing(10)
 
         form = QFormLayout()
-        form.setSpacing(10)
+        form.setSpacing(8)
 
         self.minutes = self._combo(
             [(0, "不自动收"), (1, "1 分钟"), (3, "3 分钟"), (5, "5 分钟"), (10, "10 分钟"),
@@ -2204,6 +2204,17 @@ class PreferencesDialog(QDialog):
         btns.addWidget(cancel)
         btns.addWidget(ok)
         root.addLayout(btns)
+        # 窗口按内容高度撑开，别一打开就顶着一根滚动条（屏幕真装不下才滚）
+        QTimer.singleShot(0, self._fit_height)
+
+    def _fit_height(self):
+        holder_h = self._holder.sizeHint().height()
+        need = holder_h + 170          # 上下边距 + 底部提示 + 按钮行
+        screen = self.screen()
+        avail = (screen.availableGeometry().height() - 60) if screen else need
+        target = int(min(max(need, 640), avail))
+        self.setMinimumHeight(min(target, avail))
+        self.resize(self.width(), target)
 
     @staticmethod
     def _wrap(layout) -> QWidget:

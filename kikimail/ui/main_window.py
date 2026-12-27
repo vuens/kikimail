@@ -37,6 +37,19 @@ from .widgets import (
 _IMG_RE = re.compile(r"<img[^>]+src=[\"']?https?:", re.IGNORECASE)
 
 
+def _hier_folders(rows: list) -> list:
+    """把二级目录（服务器上的 父/子）排到它父目录后面，其余保持原有角色排序的相对顺序。"""
+    pos = {r["name"]: i for i, r in enumerate(rows)}
+    total = len(rows)
+
+    def key(r):
+        parts = [p for p in (r["name"] or "").split("/") if p]
+        root = parts[0] if parts else ""
+        return (pos.get(root, total), len(parts), pos.get(r["name"], total))
+
+    return sorted(rows, key=key)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, store, palette: dict | None = None, mode: str | None = None):
         super().__init__()
@@ -761,11 +774,16 @@ class MainWindow(QMainWindow):
             if hidden:
                 rows = [r for r in rows if int(r["id"]) not in hidden]
             rows = sorted(rows, key=lambda r: ROLE_ORDER.index(r["role"]) if r["role"] in ROLE_ORDER else 99)
+            rows = _hier_folders(rows)
             inside = False
             for folder in rows:
                 unread, total = stats.get(folder["id"], (0, 0))
                 label = folder["display"] or folder["name"]
-                item = QTreeWidgetItem([f"    {label}", str(unread) if unread else ""])
+                # 二级目录（服务器上 父/子）比一级多缩进一格，层级一眼看得出来
+                depth = (folder["name"] or "").count("/")
+                indent = "    " * (min(depth, 3) + 1)
+                item = QTreeWidgetItem([f"{indent}{label}", str(unread) if unread else ""])
+                item.setToolTip(0, f"{label}\n（服务器路径：{folder['name']}）")
                 item.setData(0, Qt.ItemDataRole.UserRole, ("folder", folder["id"]))
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
                 self._style_count(item, unread)
@@ -945,6 +963,9 @@ class MainWindow(QMainWindow):
         act_notify.setChecked(not muted)
         menu.addSeparator()
         menu.addAction(self._action("新建文件夹…", lambda *_: self._new_folder(folder["account_id"])))
+        menu.addAction(self._action("在这个文件夹下新建子文件夹…",
+                                    lambda *_: self._new_folder(folder["account_id"],
+                                                                parent=folder["name"])))
         menu.addSeparator()
         menu.addAction(act_notify)
         menu.addAction(self._action("邮件批量删除…", lambda *_: self._bulk_clear(
@@ -1066,7 +1087,7 @@ class MainWindow(QMainWindow):
             self.store.reorder_accounts(ids)
         self.reload_sidebar()
 
-    def _new_folder(self, account_id: int | None):
+    def _new_folder(self, account_id: int | None, parent: str = ""):
         accounts = self.store.accounts()
         if not accounts:
             self._no_account_hint()
@@ -1080,14 +1101,18 @@ class MainWindow(QMainWindow):
                     return
                 account = accounts[labels.index(choice)]
             account_id = int(account["id"])
-        name, ok = QInputDialog.getText(self, "新建文件夹", "文件夹名：")
-        name = (name or "").strip()
+        name, ok = QInputDialog.getText(
+            self, "新建文件夹",
+            "文件夹名（建二级目录用 / 分隔，例如 存档/Paypal）：",
+            text=f"{parent}/" if parent else "")
+        name = (name or "").strip().strip("/")
         if not ok or not name:
             return
         task = workers.submit(workers.create_folder, self.store, account_id, name)
         self._track(task)
         self.set_status(f"正在新建文件夹「{name}」…")
-        task.signals.done.connect(lambda _r: (self.reload_sidebar(), self.set_status(f"已新建「{name}」")))
+        task.signals.done.connect(lambda r: (self.reload_sidebar(),
+                                             self.set_status(f"已新建「{r.get('display') or name}」")))
         task.signals.failed.connect(lambda m: self.set_status("新建文件夹失败：" + m))
 
     def _hidden_folders(self) -> set:

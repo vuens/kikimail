@@ -1773,6 +1773,87 @@ def test_1243():
         urlsafe._boce = real_boce
 
 
+def test_1245():
+    print("▶ test_1245")
+    from kikimail import workers
+    from kikimail.ui.main_window import _hier_folders
+
+    store = Store(pathlib.Path(tempfile.mkdtemp()) / "p1245.db")
+    acc = store.save_account({"email": "sub@e.com", "imap_host": "i", "smtp_host": "s"})
+
+    created = []
+    existing = set()
+
+    class FakeSess:
+        delimiter = "/"
+
+        def __init__(self, account):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def list_folders(self):
+            return [{"name": "存档", "display": "存档", "role": "custom"}]
+
+        def create(self, name):
+            if name in existing:
+                raise workers.MailError(f"服务器上已有 {name}")
+            existing.add(name)
+            created.append(name)
+            return True
+
+    real_sess = workers.ImapSession
+    workers.ImapSession = FakeSess
+    try:
+        # 父级服务器上已存在：只建子级，且不因为父级返回 NO 就整体失败
+        existing.add("存档")
+        res = workers.create_folder(store, acc, "存档/Paypal")
+        check("服务器上只新建了子文件夹", created == ["存档/Paypal"], str(created))
+        check("本地存的名字是服务器路径", res["name"] == "存档/Paypal", str(res))
+        check("显示成「父 / 子」", res["display"] == "存档 / Paypal", str(res))
+        names = {f["name"]: f for f in store.folders(acc)}
+        check("子目录本地也记下了", "存档/Paypal" in names, str(sorted(names)))
+        check("子目录挂在父级名下不缺父级", "存档" in names, str(sorted(names)))
+
+        # 父级服务器上没有：先把父级建出来
+        created.clear()
+        res2 = workers.create_folder(store, acc, "日志/2026")
+        check("父级不存在就先建父级", created == ["日志", "日志/2026"], str(created))
+        check("父级本地也建了记录", {f["name"] for f in store.folders(acc)} >= {"日志", "日志/2026"},
+              str(sorted({f["name"] for f in store.folders(acc)})))
+        check("多层时末级 display 写全", res2["display"] == "日志 / 2026", str(res2))
+
+        # 本地已有父级且角色是 trash：不能被改成 custom
+        f_trash = store.ensure_folder(acc, "Deleted", "已删除", "trash")
+        FakeSess.delimiter = "."
+        created.clear()
+        res3 = workers.create_folder(store, acc, "Deleted/附件")
+        check("服务器分隔符是 . 时按 . 拼路径", created == ["Deleted", "Deleted.附件"], str(created))
+        check("本地名字跟着服务器分隔符", res3["name"] == "Deleted.附件", str(res3))
+        check("显示仍是「父 / 子」", res3["display"] == "Deleted / 附件", str(res3))
+        role_now = (store.folder(f_trash) or {})["role"]
+        check("已有父级角色不被改成 custom", role_now == "trash", str(role_now))
+    finally:
+        workers.ImapSession = real_sess
+        FakeSess.delimiter = "/"
+
+    check("空名字要被挡住", _raises(workers.MailError, lambda: workers.create_folder(store, acc, "   ")),
+          "空名字")
+
+    # 侧栏：二级目录要排在它的父目录后面
+    rows = [{"name": "同步问题/冲突", "display": "同步问题 / 冲突"},
+            {"name": "INBOX", "display": "收件箱"},
+            {"name": "同步问题", "display": "同步问题"},
+            {"name": "同步问题/本地故障", "display": "同步问题 / 本地故障"}]
+    order = [r["name"] for r in _hier_folders(rows)]
+    check("二级目录跟在父目录后面", order == ["INBOX", "同步问题", "同步问题/冲突", "同步问题/本地故障"],
+          str(order))
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
@@ -1781,7 +1862,8 @@ def main() -> int:
                test_sync_span_and_flags, test_translate, test_thread_view, test_device_flow,
                test_body_prefetch, test_account_order, test_folder_display,
                test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
-               test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark, test_1243):
+               test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark, test_1243,
+               test_1245):
         print(f"▶ {fn.__name__}")
         fn()
     print()
