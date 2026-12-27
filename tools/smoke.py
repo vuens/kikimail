@@ -257,6 +257,31 @@ def main() -> int:
     dlg.close()
     pump(2)
 
+    # 侧栏拖动排序：QTreeWidget 的 InternalMove 不发 rowsMoved，
+    # 靠 AccountTree.dropEvent 当场算顺序发信号，这里直接模拟那个信号
+    ids = [int(a["id"]) for a in store.accounts()]
+    if len(ids) >= 3:
+        want = [ids[2], ids[0], ids[1]]
+        win.tree.accounts_dropped.emit(want)
+        pump(10)
+        check("拖动后的顺序写进库", [int(a["id"]) for a in store.accounts()] == want,
+              str([int(a["id"]) for a in store.accounts()]))
+        first_acc = None
+        for i in range(win.tree.topLevelItemCount()):
+            data = win.tree.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole)
+            if data and data[0] == "account":
+                first_acc = data[1]
+                break
+        check("拖动后侧栏按新顺序排", first_acc == want[0], str(first_acc))
+        win._toggle_account_pinned(want[1])
+        pump(10)
+        check("设为常用不会把顺序打回原样", [int(a["id"]) for a in store.accounts()] == want,
+              str([int(a["id"]) for a in store.accounts()]))
+        win.reload_sidebar()
+        pump(6)
+        check("刷新后仍按拖动顺序", [int(a["id"]) for a in store.accounts()] == want,
+              str([int(a["id"]) for a in store.accounts()]))
+
     win.close()
     print()
     if FAILS:

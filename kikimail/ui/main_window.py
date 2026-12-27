@@ -192,7 +192,8 @@ class MainWindow(QMainWindow):
         self.tree.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.tree.setDragEnabled(True)
         self.tree.setDropIndicatorShown(True)
-        self.tree.model().rowsMoved.connect(self._on_accounts_dragged)
+        # InternalMove 是「先删再插」，不会发 rowsMoved，所以听 AccountTree 自己的拖放信号
+        self.tree.accounts_dropped.connect(self._on_accounts_dragged)
         lay.addWidget(self.tree, 1)
 
         bottom = QHBoxLayout()
@@ -921,35 +922,35 @@ class MainWindow(QMainWindow):
         self.reload_sidebar()
         self.set_status("邮箱顺序已调整")
 
-    def _on_accounts_dragged(self, *_args):
-        """拖动后把树上实际顺序写回数据库。
+    def _on_accounts_dragged(self, order=None):
+        """拖动后把顺序写回数据库。
 
-        不能在 rowsMoved 回调里直接重建树：此刻 Qt 还在处理这次拖放，
-        清表会让它把旧顺序又插回去，于是「拖完过一会儿顺序自己弹回原样」。
-        先让事件循环空一下再收尾。
+        顺序是 AccountTree 在 dropEvent 里当场算好传进来的，不能等读树：
+        此刻 Qt 还在处理这次拖放，且选中项变化可能已经触发过重建。
+        写库仍延后到事件循环空一下，避免在拖放事件里重构视图。
         """
-        QTimer.singleShot(0, self._persist_account_order)
+        ids = [int(x) for x in (order or [])]
+        QTimer.singleShot(0, lambda: self._persist_account_order(ids))
 
-    def _persist_account_order(self):
-        order: list[int] = []
-        for i in range(self.tree.topLevelItemCount()):
-            item = self.tree.topLevelItem(i)
-            data = item.data(0, Qt.ItemDataRole.UserRole)
-            if data and data[0] == "account":
-                order.append(int(data[1]))
-            # 万一把账户拖成了别的账户的子项，也要按它在父行下面的位置算进去；
-            # 漏掉它的话它的 sort_index 还停在旧值，下次刷新就又跑回老位置
-            for j in range(item.childCount()):
-                child = item.child(j)
-                cdata = child.data(0, Qt.ItemDataRole.UserRole)
-                if cdata and cdata[0] == "account":
-                    order.append(int(cdata[1]))
-        order = list(dict.fromkeys(order))
+    def _persist_account_order(self, order=None):
+        ids: list[int] = [int(x) for x in (order or [])]
+        if not ids:
+            # 兜底：没拿到顺序时按树上现状读一遍
+            for i in range(self.tree.topLevelItemCount()):
+                item = self.tree.topLevelItem(i)
+                data = item.data(0, Qt.ItemDataRole.UserRole)
+                if data and data[0] == "account":
+                    ids.append(int(data[1]))
+                for j in range(item.childCount()):
+                    cdata = item.child(j).data(0, Qt.ItemDataRole.UserRole)
+                    if cdata and cdata[0] == "account":
+                        ids.append(int(cdata[1]))
+        ids = list(dict.fromkeys(ids))
         for acc in self.store.accounts():
-            if int(acc["id"]) not in order:
-                order.append(int(acc["id"]))
-        if order:
-            self.store.reorder_accounts(order)
+            if int(acc["id"]) not in ids:
+                ids.append(int(acc["id"]))
+        if ids:
+            self.store.reorder_accounts(ids)
         self.reload_sidebar()
 
     def _new_folder(self, account_id: int | None):

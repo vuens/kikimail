@@ -195,6 +195,11 @@ class AccountTree(QTreeWidget):
     # 因为选中逻辑可能重建整棵树，这里只传裸数据，不传 item 指针。
     account_clicked = pyqtSignal(int, bool)
 
+    # 拖放结束，参数是拖完后的账户 id 顺序（顶层行，含被误拖进账户里的）。
+    # QTreeWidget 的 InternalMove 是「先删再插」，不会发 rowsMoved，
+    # 所以必须在 dropEvent 里当场把顺序算下来，晚一步树就可能被重建了。
+    accounts_dropped = pyqtSignal(list)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.badge_color = "#2f6fed"     # 未读小字的颜色，主窗口按当前主题塞进来
@@ -294,6 +299,26 @@ class AccountTree(QTreeWidget):
         if not self._drag_ok:
             return
         super().startDrag(actions)
+
+    def dropEvent(self, event):  # noqa: N802
+        if not self._drag_ok:
+            event.ignore()
+            return
+        super().dropEvent(event)
+        if not event.isAccepted():
+            return
+        order: list[int] = []
+        for i in range(self.topLevelItemCount()):
+            item = self.topLevelItem(i)
+            data = item.data(0, Qt.ItemDataRole.UserRole)
+            if data and data[0] == "account":
+                order.append(int(data[1]))
+            for j in range(item.childCount()):
+                cdata = item.child(j).data(0, Qt.ItemDataRole.UserRole)
+                if cdata and cdata[0] == "account":
+                    order.append(int(cdata[1]))
+        if order:
+            self.accounts_dropped.emit(order)
 
 
 class MessageModel(QAbstractListModel):
