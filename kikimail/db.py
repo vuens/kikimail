@@ -293,6 +293,32 @@ class Store:
                     c.execute("UPDATE accounts SET display_name=? WHERE id=?", (email, int(row["id"])))
             c.execute("PRAGMA user_version=5")
 
+        # 一次性：Gmail 的文件夹在服务器上都挂在 [Gmail] 这个命名空间容器下，
+        # 侧栏却多套了一层「[Gmail] / 已发邮件」。把子项提成一级菜单，容器本身删掉。
+        if c.execute("PRAGMA user_version").fetchone()[0] < 6:
+            shims = ("[gmail]", "[google mail]")
+            rows = c.execute("SELECT id, name, display FROM folders").fetchall()
+            for row in rows:
+                name = (row["name"] or "").strip()
+                if "/" not in name:
+                    continue
+                top, rest = name.split("/", 1)
+                if top.strip().lower() not in shims:
+                    continue
+                c.execute("UPDATE folders SET display=? WHERE id=?", (rest, int(row["id"])))
+            for row in rows:
+                name = (row["name"] or "").strip()
+                if name.lower() not in shims:
+                    continue
+                has_mail = c.execute("SELECT 1 FROM messages WHERE folder_id=? LIMIT 1",
+                                     (int(row["id"]),)).fetchone()
+                if has_mail:
+                    # 万一有信落在容器上（有的服务器会），留着当普通文件夹，别把信弄丢
+                    c.execute("UPDATE folders SET display=? WHERE id=?", ("其他", int(row["id"])))
+                else:
+                    c.execute("DELETE FROM folders WHERE id=?", (int(row["id"]),))
+            c.execute("PRAGMA user_version=6")
+
     # ------------------------------------------------------------ 连接
     def conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)

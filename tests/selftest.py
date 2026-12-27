@@ -2030,8 +2030,8 @@ def test_1251():
           store2.account(a1)["display_name"] == "user.b@example.com",
           store2.account(a1)["display_name"])
     check("真名不会被 v5 动", store2.account(a2)["display_name"] == "演示用户")
-    check("迁移只跑一次（版本号推进到 5）",
-          store2.conn().execute("PRAGMA user_version").fetchone()[0] == 5)
+    check("迁移只跑一次（版本号推进到最新）",
+          store2.conn().execute("PRAGMA user_version").fetchone()[0] >= 5)
 
 
 def test_1252():
@@ -2090,6 +2090,38 @@ def test_1253():
           "127.0.0.1" in proxyconn.DIRECT_HOSTS)
 
 
+def test_1254():
+    print("▶ test_1254")
+    import pathlib
+    import tempfile
+    from kikimail.netmail import folder_display, is_namespace_shim
+    from kikimail.db import Store
+
+    check("[Gmail] 认成命名空间容器", is_namespace_shim("[Gmail]") and is_namespace_shim("[Google Mail]"))
+    check("普通父目录不是容器", is_namespace_shim("Deleted") is False)
+    check("Gmail 子文件夹提成一级", folder_display("[Gmail]/已发邮件") == "已发邮件",
+          folder_display("[Gmail]/已发邮件"))
+    check("Gmail 子文件夹的二级仍带父级", folder_display("[Gmail]/已加星标/Boss") == "已加星标/Boss")
+    check("Outlook 的二级照样带父级", folder_display("Deleted/Mailspring") == "已删除 / Mailspring",
+          folder_display("Deleted/Mailspring"))
+
+    db = pathlib.Path(tempfile.mkdtemp()) / "p1254.db"
+    store = Store(db)
+    acc = store.save_account({"email": "a@gmail.com", "display_name": "a@gmail.com"})
+    c = store.conn()
+    c.execute("INSERT INTO folders(account_id,name,display,role,unread,total) VALUES(?,?,?,?,0,0)",
+              (acc, "[Gmail]", "[Gmail]", "custom"))
+    c.execute("INSERT INTO folders(account_id,name,display,role,unread,total) VALUES(?,?,?,?,0,0)",
+              (acc, "[Gmail]/已发邮件", "[Gmail] / 已发邮件", "sent"))
+    c.execute("PRAGMA user_version=5")
+    c.commit()
+    store2 = Store(db)
+    names = [(r["name"], r["display"]) for r in store2.folders(acc)]
+    check("v6 删掉 [Gmail] 容器", all(n != "[Gmail]" for n, _ in names), str(names))
+    check("v6 把子项改成一级名字", ("[Gmail]/已发邮件", "已发邮件") in names, str(names))
+    check("版本推进到 6", store2.conn().execute("PRAGMA user_version").fetchone()[0] == 6)
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
@@ -2100,7 +2132,7 @@ def main() -> int:
                test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
                test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark, test_1243,
                test_1245, test_1246, test_1247, test_1248, test_1249, test_1250,
-               test_1251, test_1252, test_1253):
+               test_1251, test_1252, test_1253, test_1254):
         print(f"▶ {fn.__name__}")
         fn()
     print()
@@ -2115,4 +2147,5 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
 

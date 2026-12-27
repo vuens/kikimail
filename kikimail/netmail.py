@@ -132,12 +132,23 @@ ROLE_LABEL = {
 }
 
 
+# Gmail 把系统文件夹都挂在 [Gmail] 这个命名空间容器下；它只是 IMAP 的壳，不是给人看的层级
+NAMESPACE_SHIMS = ("[gmail]", "[google mail]")
+
+
+def is_namespace_shim(name: str) -> bool:
+    return (name or "").strip().lower() in NAMESPACE_SHIMS
+
+
 def folder_display(name: str) -> str:
     """给服务器文件夹起一个看得懂的名字。
 
     子文件夹必须带上父级：Outlook 的 Deleted、Deleted/Mailspring、
     Deleted/Mailspring/Snoozed 角色都是 trash，只按角色命名会让侧栏出现
     三条一模一样的「已删除」，根本分不清是哪一级。
+
+    例外：Gmail 的 [Gmail]/已发邮件 这类，容器只是 IMAP 命名空间，
+    子项要当成一级菜单（已发邮件、草稿、垃圾邮件…），不要多套一层。
     """
     name = (name or "").strip()
     if not name:
@@ -147,6 +158,8 @@ def folder_display(name: str) -> str:
         label = ROLE_LABEL.get(role) or ""
         return label or name.split(".")[-1]
     top, rest = name.split("/", 1)
+    if is_namespace_shim(top):
+        return rest
     trole = detect_role(top)
     tlabel = ROLE_LABEL.get(trole) or ""
     if not tlabel:
@@ -256,6 +269,8 @@ class ImapSession:
             if sep_raw and sep_raw.upper() != "NIL" and len(sep_raw) == 1:
                 self.delimiter = sep_raw
             role = detect_role(name)
+            if is_namespace_shim(name):
+                continue          # [Gmail] 这种容器不进侧栏，子项已经在里面了
             display = folder_display(name)
             out.append({"name": name, "display": display, "role": role})
         return out
