@@ -166,7 +166,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.btn_compose_side)
 
         self.tree = AccountTree()
-        self.tree.setColumnCount(4)
+        self.tree.setColumnCount(3)
         self.tree.setHeaderHidden(True)
         self.tree.setStyle(BigBranchStyle(self.tree.style()))  # 展开箭头自己画，细线条
         self.tree.setIndentation(22)
@@ -175,11 +175,9 @@ class MainWindow(QMainWindow):
         self.tree.setUniformRowHeights(True)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # 未读
-        self.tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)   # 常用 ★
-        self.tree.header().setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)   # 行尾 ⋮⋮
-        self.tree.setColumnWidth(2, 18)
-        self.tree.setColumnWidth(3, 16)
+        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # ★ + 未读
+        self.tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)   # 行尾 ⋮⋮
+        self.tree.setColumnWidth(2, 16)
         self.tree.currentItemChanged.connect(self._on_tree_select)
         # 手风琴：展开一个账户就把别的收起来
         self.tree.itemExpanded.connect(self._on_tree_expanded)
@@ -598,7 +596,7 @@ class MainWindow(QMainWindow):
         stats = self.store.folder_stats()
         accounts = self.store.accounts()
 
-        section = QTreeWidgetItem(["聚合视图", "", ""])
+        section = QTreeWidgetItem(["聚合视图", ""])
         section.setFlags(Qt.ItemFlag.ItemIsEnabled)
         section.setForeground(0, QColor(self.p["text_sub"]))
         sf = QFont(section.font(0))
@@ -611,7 +609,7 @@ class MainWindow(QMainWindow):
         for key, label, glyph in VIEWS:
             # 聚合视图只显示未读数：没有未读就不显示数字（跟网易邮箱大师一致）
             count = self.store.count_unread(key)
-            item = QTreeWidgetItem([f"{glyph}  {label}", str(count) if count else "", ""])
+            item = QTreeWidgetItem([f"{glyph}  {label}", str(count) if count else ""])
             item.setData(0, Qt.ItemDataRole.UserRole, ("view", key))
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
             if key == "inbox_all":
@@ -632,22 +630,22 @@ class MainWindow(QMainWindow):
             color = acc["color"] or self.p["accent"]
             acc_unread = self.store.account_unread(acc["id"])
             star = "★" if int(acc["pinned"] or 0) else ""
-            top = QTreeWidgetItem([acc["email"], str(acc_unread) if acc_unread else "", star])
+            # ★ 和未读数挤在同一格：常用在前、未读在后，行尾只有这一块
+            tail = " ".join(x for x in (star, str(acc_unread) if acc_unread else "") if x)
+            top = QTreeWidgetItem([acc["email"], tail])
             top.setIcon(0, dot_icon(color))
             tip = f"{acc['email']}　收件箱未读 {acc_unread} 封" if acc_unread else acc["email"]
             if star:
                 tip += "\n常用邮箱：收件箱已并入「常用收件箱」"
             top.setToolTip(0, tip)
             if star:
-                top.setForeground(2, QColor(self.p["accent"]))
-                top.setTextAlignment(2, int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter))
-                top.setToolTip(2, "常用邮箱：收件箱已并入「常用收件箱」，右键可取消")
+                top.setToolTip(1, "常用邮箱：收件箱已并入「常用收件箱」，右键可取消")
             top.setData(0, Qt.ItemDataRole.UserRole, ("account", acc["id"]))
             # 只允许在顶层拖动排序，别让账户被拖进另一个账户里
             top.setFlags((top.flags() | Qt.ItemFlag.ItemIsDragEnabled)
                          & ~Qt.ItemFlag.ItemIsDropEnabled)
-            top.setIcon(3, grip_icon(self.p["text_sub"]))
-            top.setToolTip(3, "按住这里上下拖动，调整邮箱顺序")
+            top.setIcon(2, grip_icon(self.p["text_sub"]))
+            top.setToolTip(2, "按住这里上下拖动，调整邮箱顺序")
             self._style_count(top, acc_unread)
             tf = QFont(top.font(0))
             tf.setBold(True)
@@ -659,7 +657,7 @@ class MainWindow(QMainWindow):
             for folder in rows:
                 unread, total = stats.get(folder["id"], (0, 0))
                 label = folder["display"] or folder["name"]
-                item = QTreeWidgetItem([f"    {label}", str(unread) if unread else "", ""])
+                item = QTreeWidgetItem([f"    {label}", str(unread) if unread else ""])
                 item.setData(0, Qt.ItemDataRole.UserRole, ("folder", folder["id"]))
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
                 self._style_count(item, unread)
@@ -1692,9 +1690,12 @@ class MainWindow(QMainWindow):
         """
         stats = self.store.folder_stats()
         unread_total = self.store.unread_total()
+        pinned_ids = set(self.store.pinned_account_ids())
 
-        def set_count(item: QTreeWidgetItem, n: int):
-            item.setText(1, str(n) if n else "")
+        def set_count(item: QTreeWidgetItem, n: int, star: bool = False):
+            # 账户行这一格同时放 ★ 和未读数，只改数字时别把星号抹掉
+            item.setText(1, " ".join(x for x in ("★" if star else "",
+                                                 str(n) if n else "") if x))
 
         for i in range(self.tree.topLevelItemCount()):
             item = self.tree.topLevelItem(i)
@@ -1707,8 +1708,9 @@ class MainWindow(QMainWindow):
                 set_count(item, n)
                 self._style_count(item, n)
             elif kind == "account":
-                set_count(item, self.store.account_unread(int(value)))
-                self._style_count(item, self.store.account_unread(int(value)))
+                n = self.store.account_unread(int(value))
+                set_count(item, n, int(value) in pinned_ids)
+                self._style_count(item, n)
                 for j in range(item.childCount()):
                     child = item.child(j)
                     cdata = child.data(0, Qt.ItemDataRole.UserRole)

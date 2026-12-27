@@ -162,7 +162,7 @@ class AccountTree(QTreeWidget):
 
     def _handle_rect(self, item) -> QRect:
         rect = self.visualItemRect(item)
-        width = max(18, self.columnWidth(3))
+        width = max(18, self.columnWidth(2))
         return QRect(self.viewport().width() - width - 2, rect.top(), width + 2, rect.height())
 
     def _on_handle(self, pos) -> bool:
