@@ -681,6 +681,13 @@ class MainWindow(QMainWindow):
                     break
 
         self.tree.blockSignals(False)
+        # 行尾那一格统一居中：★、未读数字、★ 2 都摆在这一格的正中间
+        center = int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
+        for i in range(self.tree.topLevelItemCount()):
+            node = self.tree.topLevelItem(i)
+            node.setTextAlignment(1, center)
+            for j in range(node.childCount()):
+                node.child(j).setTextAlignment(1, center)
         if self.current_account_id:
             for i in range(self.tree.topLevelItemCount()):
                 it = self.tree.topLevelItem(i)
@@ -691,12 +698,12 @@ class MainWindow(QMainWindow):
                     it.setFont(0, f)
 
     def _style_count(self, item: QTreeWidgetItem, count: int):
+        item.setTextAlignment(1, int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter))
         if count:
             item.setForeground(1, QColor(self.p["accent"]))
             f = QFont(item.font(1))
             f.setBold(True)
             item.setFont(1, f)
-            item.setTextAlignment(1, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter))
 
     def _on_tree_select(self, current: QTreeWidgetItem | None, _previous):
         if current is None:
@@ -969,11 +976,18 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, "邮件批量删除", question) != QMessageBox.StandardButton.Yes:
             return
         by_folder: dict[int, list[int]] = {}
-        for mid, fid, uid in rows:
+        # 同一封邮件在本地可能不止一条记录，一起处理，免得删了一半还剩一半
+        targets: dict[int, tuple[int, int]] = {}
+        for mid, _fid, _uid in rows:
+            for sid in self.store.sibling_ids(mid):
+                rec = self.store.message(sid)
+                if rec is not None:
+                    targets[sid] = (int(rec["folder_id"]), int(rec["uid"] or 0))
+        for sid, (fid, uid) in targets.items():
             if uid > 0:
                 by_folder.setdefault(fid, []).append(uid)
         # 本地先动，服务器随后跟上（失败会在下次收信时自动补做）
-        for mid, fid, _uid in rows:
+        for mid, (fid, _uid) in targets.items():
             folder = self.store.folder(fid)
             if folder is None:
                 continue
@@ -1763,22 +1777,28 @@ class MainWindow(QMainWindow):
             return
         account_id = row["account_id"]
         trash = self.store.folder_by_role(account_id, "trash")
-        if trash is not None and int(row["folder_id"]) != int(trash["id"]):
-            self.store.move_message(row["id"], trash["id"])
-            if int(row.get("uid") or 0) > 0:
-                task = workers.submit(workers.server_action, self.store, row["id"], "move", trash["name"])
-                self._track(task)
-            self.set_status("已移到「已删除」")
-        else:
-            folder = self.store.folder(row["folder_id"])
-            uid = int(row.get("uid") or 0)
-            if folder is not None and uid > 0:
-                # 记墓碑：本地删掉的这封，下次收信不许再拉回来
-                self.store.add_deleted_uid(int(row["account_id"]), folder["name"], uid)
-                self._track(workers.submit(workers.purge_message, self.store,
-                                           int(row["account_id"]), folder["name"], uid))
-            self.store.delete_message(row["id"])
-            self.set_status("已从服务器删除" if uid > 0 else "已删除")
+        # 同一封邮件在本地可能不止一条记录（老版本同步留下的副本），一起删，
+        # 免得这头删了、那头还挂着一份
+        for sid in self.store.sibling_ids(row["id"]):
+            rec = self.store.message(sid)
+            if rec is None:
+                continue
+            if trash is not None and int(rec["folder_id"]) != int(trash["id"]):
+                self.store.move_message(sid, trash["id"])
+                if int(rec["uid"] or 0) > 0:
+                    task = workers.submit(workers.server_action, self.store, sid, "move", trash["name"])
+                    self._track(task)
+            else:
+                folder = self.store.folder(rec["folder_id"])
+                uid = int(rec["uid"] or 0)
+                if folder is not None and uid > 0:
+                    # 记墓碑：本地删掉的这封，下次收信不许再拉回来
+                    self.store.add_deleted_uid(int(rec["account_id"]), folder["name"], uid)
+                    self._track(workers.submit(workers.purge_message, self.store,
+                                               int(rec["account_id"]), folder["name"], uid))
+                self.store.delete_message(sid)
+        self.set_status("已移到「已删除」" if (trash is not None and int(row["folder_id"]) != int(trash["id"]))
+                        else ("已从服务器删除" if int(row.get("uid") or 0) > 0 else "已删除"))
         self.current_row = None
         self.current_message_id = None
         self._rendered_id = None

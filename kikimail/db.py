@@ -528,17 +528,28 @@ class Store:
             (m["account_id"], m["folder_id"], uid),
         ).fetchone()
         if row is None and uid > 0 and (m.get("message_id") or "").strip():
-            row = c.execute(
-                "SELECT id FROM messages WHERE account_id=? AND message_id=? AND uid>0",
+            hit = c.execute(
+                "SELECT m2.id AS id, m2.folder_id AS folder_id, f.role AS role FROM messages m2 "
+                "JOIN folders f ON m2.folder_id=f.id "
+                "WHERE m2.account_id=? AND m2.message_id=? AND m2.uid>0 ORDER BY m2.id LIMIT 1",
                 (m["account_id"], m["message_id"].strip()),
             ).fetchone()
-            if row is not None:
+            if hit is not None:
+                if hit["role"] in ("trash", "junk") and int(hit["folder_id"]) != int(m["folder_id"]):
+                    # 用户已经在本地把这封挪进「已删除」/「垃圾邮件」，服务器上那份可能还没搬干净。
+                    # 这时候只同步已读、星标，绝不把文件夹改回去——否则就是「删了过一会又回来」。
+                    flags = {k: m.get(k) for k in ("seen", "flagged") if m.get(k) is not None}
+                    if flags:
+                        sets = ", ".join(f"{k}=?" for k in flags)
+                        c.execute(f"UPDATE messages SET {sets} WHERE id=?", list(flags.values()) + [int(hit["id"])])
+                        c.commit()
+                    return int(hit["id"]), False
                 c.execute(
                     "UPDATE messages SET folder_id=?, uid=? WHERE id=?",
-                    (m["folder_id"], uid, row["id"]),
+                    (m["folder_id"], uid, int(hit["id"])),
                 )
                 c.commit()
-                return int(row["id"]), False
+                return int(hit["id"]), False
         cols = [
             "account_id", "folder_id", "uid", "message_id", "subject", "from_name",
             "from_addr", "to_addrs", "cc_addrs", "date_ts", "size", "seen", "flagged",
@@ -562,6 +573,22 @@ class Store:
 
     def message(self, msg_id: int):
         return self.conn().execute("SELECT * FROM messages WHERE id=?", (msg_id,)).fetchone()
+
+    def sibling_ids(self, msg_id: int) -> list[int]:
+        """同一账户里同一封邮件的所有本地记录（正常情况只有一条，
+        老版本同步可能留下多份副本；删信、标已读时要一起处理）。"""
+        row = self.message(int(msg_id))
+        if row is None:
+            return []
+        mid = (row["message_id"] or "").strip()
+        if not mid:
+            return [int(msg_id)]
+        rows = self.conn().execute(
+            "SELECT id FROM messages WHERE account_id=? AND message_id=?",
+            (row["account_id"], mid),
+        ).fetchall()
+        ids = [int(r["id"]) for r in rows]
+        return ids or [int(msg_id)]
 
     # ------------------------------------------------------------ 译文缓存
     def save_translation(self, msg_id: int, lang: str, text: str):

@@ -866,12 +866,65 @@ def test_thread_view():
     check("没有邮件时给提示", "没有可显示的邮件" in empty)
 
 
+def test_delete_stays_deleted():
+    """删掉的信不能自己回来：本地已在「已删除」/「垃圾邮件」时，
+    收信再遇到同 Message-ID 不许把文件夹改回原处。"""
+    store = Store(os.path.join(tempfile.mkdtemp(prefix="kk-del-"), "m.db"))
+    acc = store.save_account({
+        "email": "d@x.com", "display_name": "d@x.com", "provider": "x.com",
+        "imap_host": "imap.x.com", "imap_port": 993, "smtp_host": "smtp.x.com",
+        "smtp_port": 465, "smtp_ssl": 1, "starttls": 0, "username": "d@x.com",
+        "secret": "", "color": "#2f6fed", "signature": "", "sync_days": 30,
+        "created_at": "2026-12-27 00:00:00"})
+    inbox = store.ensure_folder(acc, "INBOX", "收件箱", "inbox")
+    trash = store.ensure_folder(acc, "Trash", "已删除", "trash")
+    junk = store.ensure_folder(acc, "Junk", "垃圾邮件", "junk")
+
+    def rec(folder_id, uid, mid, subject="主题"):
+        return {"account_id": acc, "folder_id": folder_id, "uid": uid,
+                "message_id": mid, "subject": subject, "from_name": "某人",
+                "from_addr": "p@x.com", "to_addrs": "d@x.com", "date_ts": 1700003000,
+                "size": 900, "seen": 1, "flagged": 0, "has_attachment": 0,
+                "snippet": "", "body_text": "", "body_html": "",
+                "thread_key": thread_key_of(subject), "labels": ""}
+
+    mid, is_new = store.upsert_message(rec(inbox, 700, "<d1@x>"))
+    check("删除测试：先落一封邮件", is_new and mid > 0)
+    store.move_message(mid, trash)
+    check("删除测试：本地已在已删除", int(store.message(mid)["folder_id"]) == trash)
+
+    # 服务器上收件箱那份还没搬干净，下次收信又拉到 —— 不许搬回
+    again, new2 = store.upsert_message(rec(inbox, 700, "<d1@x>"))
+    check("删掉的信不会被收信搬回收件箱", int(store.message(again)["folder_id"]) == trash,
+          str(store.message(again)["folder_id"]))
+    check("回来时也不新增副本", (not new2) and again == mid)
+
+    # 垃圾邮件同理
+    jm, _ = store.upsert_message(rec(inbox, 701, "<d2@x>", "垃圾"))
+    store.move_message(jm, junk)
+    store.upsert_message(rec(inbox, 701, "<d2@x>", "垃圾"))
+    check("挪进垃圾邮件的也不会被搬回", int(store.message(jm)["folder_id"]) == junk)
+
+    # 归档这种正常搬家还是要跟着服务器 uid 走（同一封只留一条记录）
+    am, _ = store.upsert_message(rec(inbox, 702, "<d3@x>", "归档"))
+    arch = store.ensure_folder(acc, "Archive", "归档", "archive")
+    store.move_message(am, arch)
+    store.upsert_message(rec(arch, 900, "<d3@x>", "归档"))
+    check("归档后的 uid 会跟着服务器更新", int(store.message(am)["uid"]) == 900,
+          str(store.message(am)["uid"]))
+    check("归档不会多出一封", len(store.query_messages(folder_id=arch)) == 1)
+
+    # 墓碑：本地删掉的 uid，下次收信不再拉
+    store.add_deleted_uid(acc, "INBOX", 703)
+    check("墓碑记得住", 703 in store.deleted_uids(acc, "INBOX"))
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
                test_autostart, test_query_syntax, test_snooze_and_attach, test_oauth,
-               test_rulepack, test_otp, test_sidebar_and_sync, test_translate,
-               test_thread_view):
+               test_rulepack, test_otp, test_sidebar_and_sync, test_delete_stays_deleted,
+               test_translate, test_thread_view):
         print(f"▶ {fn.__name__}")
         fn()
     print()

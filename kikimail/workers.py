@@ -100,6 +100,10 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
                 continue
             headers = sess.fetch_headers(fresh, progress=lambda a, b: say(f"「{info['display']}」{a}/{b}"))
             for h in headers:
+                if "\\Deleted" in (h.get("flags") or []):
+                    # 服务器上已经打上删除标记的（移进已删除后 expunge 还没生效之类），
+                    # 不能再拉回本地，否则用户会觉得「删掉的信过一会又冒出来」
+                    continue
                 meta = parse_header_block(h["raw_header"])
                 seen = 1 if "\\Seen" in h["flags"] else 0
                 flagged = 1 if "\\Flagged" in h["flags"] else 0
@@ -333,7 +337,8 @@ def server_action(store, msg_id: int, action: str, value: str | None = None, pro
             elif action == "unflag":
                 sess.mark_flagged(uid, False)
             elif action == "move" and value:
-                sess.copy_to(uid, value)
+                if not sess.copy_to(uid, value):
+                    raise MailError(f"复制到「{value}」失败")
                 sess.delete(uid)
             elif action == "delete":
                 sess.delete(uid)
@@ -423,7 +428,8 @@ def bulk_trash(store, folder_id: int, uids: list[int], progress=None) -> dict:
     try:
         try:
             for uid in uids:
-                sess.copy_to(uid, trash["name"])
+                if not sess.copy_to(uid, trash["name"]):
+                    raise MailError(f"复制到「{trash['name']}」失败")
             sess.delete_many(uids)
         except MailError:
             store.queue_op("trash_many", int(folder["account_id"]), folder["name"],
@@ -510,7 +516,8 @@ def _apply_op(store, sess, op) -> None:
         sess.delete_many(uids)
     elif kind == "trash_many" and op["value"]:
         for uid in uids:
-            sess.copy_to(uid, op["value"])
+            if not sess.copy_to(uid, op["value"]):
+                raise MailError(f"复制到「{op['value']}」失败")
         sess.delete_many(uids)
     elif kind == "seen":
         sess.mark_seen_many([int(op["uid"])], True)
@@ -523,7 +530,8 @@ def _apply_op(store, sess, op) -> None:
     elif kind == "delete":
         sess.delete_many([int(op["uid"])])
     elif kind == "move" and op["value"]:
-        sess.copy_to(int(op["uid"]), op["value"])
+        if not sess.copy_to(int(op["uid"]), op["value"]):
+            raise MailError(f"复制到「{op['value']}」失败")
         sess.delete(int(op["uid"]))
     else:
         return
@@ -532,6 +540,7 @@ def _apply_op(store, sess, op) -> None:
 def flush_pending(store, account_id: int, sess, progress=None) -> int:
     """补做上次没成功的服务器操作（同账户）。"""
     done = 0
+    failed = 0
     for op in store.pending_ops(300):
         if int(op["account_id"]) != int(account_id):
             continue
@@ -541,7 +550,10 @@ def flush_pending(store, account_id: int, sess, progress=None) -> int:
             store.drop_op(op["id"])
             done += 1
         except MailError:
-            break
+            # 一条坏操作不该把后面的全挡住；连着失败几次就收手，留到下次收信
+            failed += 1
+            if failed >= 3:
+                break
     return done
 
 

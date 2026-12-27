@@ -353,16 +353,44 @@ class ImapSession:
             self.conn.uid("STORE", ",".join(str(u) for u in part), op, "(\\Seen)")
 
     def delete_many(self, uids: list[int]):
+        """打上 \\Deleted 再 EXPUNGE，并确认邮件真的从服务器上没了。
+
+        以前 EXPUNGE 抛异常被吞掉，邮件其实还留在服务器上，
+        下次收信又被拉回来，看着就是「删了过一会又出来」。"""
         assert self.conn is not None
+        uids = [int(u) for u in uids if int(u) > 0]
         if not uids:
             return
         for i in range(0, len(uids), 200):
             part = uids[i:i + 200]
-            self.conn.uid("STORE", ",".join(str(u) for u in part), "+FLAGS", "(\\Deleted)")
+            typ, data = self.conn.uid("STORE", ",".join(str(u) for u in part), "+FLAGS", "(\\Deleted)")
+            if typ != "OK":
+                raise MailError(f"服务器没接受删除标记：{data}")
         try:
-            self.conn.expunge()
-        except Exception:
-            pass
+            typ, data = self.conn.expunge()
+        except Exception as exc:  # noqa: BLE001
+            raise MailError(f"服务器没有执行删除（EXPUNGE 失败）：{exc}") from exc
+        if typ != "OK":
+            raise MailError(f"服务器没有执行删除：{data}")
+        alive = self.uids_alive(uids)
+        if alive:
+            raise MailError(f"服务器上还有 {len(alive)} 封没删掉，下次收信会补删")
+
+    def uids_alive(self, uids: list[int]) -> set[int]:
+        """当前文件夹里还存在的 UID（用来确认删除真的生效）。"""
+        assert self.conn is not None
+        alive: set[int] = set()
+        for i in range(0, len(uids), 50):
+            part = [str(int(u)) for u in uids[i:i + 50]]
+            try:
+                typ, data = self.conn.uid("SEARCH", None, "UID", ",".join(part))
+            except Exception:  # noqa: BLE001
+                return set()
+            if typ != "OK" or not data:
+                continue
+            raw = data[0] or b""
+            alive |= {int(x) for x in raw.split() if x.isdigit()}
+        return alive
 
     def create(self, name: str):
         assert self.conn is not None
@@ -382,12 +410,7 @@ class ImapSession:
         return typ == "OK"
 
     def delete(self, uid: int):
-        assert self.conn is not None
-        self.conn.uid("STORE", str(uid), "+FLAGS", "(\\Deleted)")
-        try:
-            self.conn.expunge()
-        except Exception:
-            pass
+        self.delete_many([int(uid)])
 
     def append(self, folder: str, raw: bytes, seen: bool = True):
         assert self.conn is not None
