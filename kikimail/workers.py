@@ -102,7 +102,7 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
     say(f"正在连接 {acc['email']} …")
     sess = ImapSession(acc).open()
     result = {"account_id": account_id, "new": 0, "new_notify": 0, "moved": 0,
-              "folders": 0, "email": acc["email"], "codes": [], "flushed": 0}
+              "bodies": 0, "folders": 0, "email": acc["email"], "codes": [], "flushed": 0}
     otp_budget = 3  # 一次同步最多为几封新邮件去抓正文找验证码
     muted_folders = store.muted_folders()
     try:
@@ -231,6 +231,37 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
                         sess.delete(uid)
                     except MailError:
                         continue
+
+        # 正文顺手一起下：点开标题就能直接看，不用再等一轮
+        todo = store.messages_without_body(account_id)
+        if todo:
+            total = len(todo)
+            done = 0
+            name_of = {v["id"]: v["name"] for v in known.values()}
+            opened = None
+            for item in todo:
+                name = name_of.get(item["folder_id"])
+                if not name:
+                    continue
+                if name != opened:
+                    try:
+                        sess.select(name, readonly=True)
+                        opened = name
+                    except MailError:
+                        opened = None
+                        continue
+                done += 1
+                if done == 1 or done % 5 == 0 or done == total:
+                    say(f"正在下载正文 {done}/{total}")
+                try:
+                    parsed = parse_mail(sess.fetch_raw(int(item["uid"])), keep_attachments=False)
+                except Exception:
+                    continue
+                store.save_body(
+                    item["id"], parsed["body_text"], parsed["body_html"], parsed["snippet"],
+                    attach_names="|".join(a["filename"] for a in parsed.get("attachments") or []),
+                )
+                result["bodies"] += 1
 
         store.refresh_counts()
         store.set_setting("last_sync", time.strftime("%Y-%m-%d %H:%M:%S"))

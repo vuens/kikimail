@@ -229,6 +229,15 @@ class Store:
             c.execute("UPDATE accounts SET sync_days=0 WHERE sync_days BETWEEN 1 AND 30")
             c.execute("PRAGMA user_version=1")
 
+        # 一次性：老库的账户 sort_index 全是 0（撞号），拖完排序会跟没拖一样。
+        # 只在「全一样」时按 id 归一化，用户已经排过的顺序不动。
+        if c.execute("PRAGMA user_version").fetchone()[0] < 2:
+            vals = [r[0] for r in c.execute("SELECT sort_index FROM accounts").fetchall()]
+            if len(vals) > 1 and len(set(vals)) == 1:
+                for i, row in enumerate(c.execute("SELECT id FROM accounts ORDER BY id").fetchall()):
+                    c.execute("UPDATE accounts SET sort_index=? WHERE id=?", (i, int(row[0])))
+            c.execute("PRAGMA user_version=2")
+
     # ------------------------------------------------------------ 连接
     def conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)
@@ -267,6 +276,10 @@ class Store:
             marks = ", ".join("?" for _ in fields + ["created_at"])
             cur = c.execute(f"INSERT INTO accounts ({cols}) VALUES ({marks})", [data[k] for k in fields] + [data["created_at"]])
             acc_id = cur.lastrowid
+            # 新账户一律排到最后：sort_index 默认 0 会跟第一个账户撞号，加载时顺序就乱
+            nxt = c.execute("SELECT COALESCE(MAX(sort_index), -1) + 1 FROM accounts WHERE id <> ?",
+                            (acc_id,)).fetchone()[0]
+            c.execute("UPDATE accounts SET sort_index=? WHERE id=?", (nxt, acc_id))
         c.commit()
         return int(acc_id)
 
@@ -470,6 +483,24 @@ class Store:
         return {r["folder_id"]: (int(r["u"] or 0), int(r["t"] or 0)) for r in rows}
 
     # ------------------------------------------------------------ 邮件
+    def messages_without_body(self, account_id: int, limit: int = 0) -> list[dict]:
+        """还没存正文的邮件（新的优先），收信时顺手把它们下全。
+
+        跳过已删除和垃圾箱：那两处的正文没人点开，下下来只是白耗流量。
+        """
+        sql = (
+            "SELECT m.id, m.folder_id, m.uid, m.subject FROM messages m "
+            "JOIN folders f ON f.id = m.folder_id "
+            "WHERE m.account_id = ? AND m.uid > 0 AND f.role NOT IN ('trash', 'junk') "
+            "AND COALESCE(m.body_text, '') = '' AND COALESCE(m.body_html, '') = '' "
+            "ORDER BY m.date_ts DESC"
+        )
+        if limit and int(limit) > 0:
+            sql += f" LIMIT {int(limit)}"
+        rows = self.conn().execute(sql, (account_id,)).fetchall()
+        return [{"id": int(r["id"]), "folder_id": int(r["folder_id"]),
+                 "uid": int(r["uid"]), "subject": r["subject"]} for r in rows]
+
     def existing_uids(self, folder_id: int) -> set[int]:
         rows = self.conn().execute(
             "SELECT uid FROM messages WHERE folder_id=?", (folder_id,)

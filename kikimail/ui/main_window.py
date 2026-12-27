@@ -922,14 +922,32 @@ class MainWindow(QMainWindow):
         self.set_status("邮箱顺序已调整")
 
     def _on_accounts_dragged(self, *_args):
-        """拖动后用树上的实际顺序写回数据库（顺便把误拖进账户里的项拎回顶层）。"""
+        """拖动后把树上实际顺序写回数据库。
+
+        不能在 rowsMoved 回调里直接重建树：此刻 Qt 还在处理这次拖放，
+        清表会让它把旧顺序又插回去，于是「拖完过一会儿顺序自己弹回原样」。
+        先让事件循环空一下再收尾。
+        """
+        QTimer.singleShot(0, self._persist_account_order)
+
+    def _persist_account_order(self):
         order: list[int] = []
-        for i in range(self.tree.topLevelItemCount() - 1, -1, -1):
+        for i in range(self.tree.topLevelItemCount()):
             item = self.tree.topLevelItem(i)
             data = item.data(0, Qt.ItemDataRole.UserRole)
             if data and data[0] == "account":
                 order.append(int(data[1]))
-        order = list(reversed(order))
+            # 万一把账户拖成了别的账户的子项，也要按它在父行下面的位置算进去；
+            # 漏掉它的话它的 sort_index 还停在旧值，下次刷新就又跑回老位置
+            for j in range(item.childCount()):
+                child = item.child(j)
+                cdata = child.data(0, Qt.ItemDataRole.UserRole)
+                if cdata and cdata[0] == "account":
+                    order.append(int(cdata[1]))
+        order = list(dict.fromkeys(order))
+        for acc in self.store.accounts():
+            if int(acc["id"]) not in order:
+                order.append(int(acc["id"]))
         if order:
             self.store.reorder_accounts(order)
         self.reload_sidebar()

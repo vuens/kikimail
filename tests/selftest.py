@@ -1063,12 +1063,89 @@ def test_device_flow():
         oauth.urllib.request.urlopen = real_open
 
 
+def test_body_prefetch():
+    """收信时顺手补正文：缺正文的能列出来、已存的不重复下、垃圾桶跳过。"""
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="kikimail-body-"))
+    store = Store(tmp / "mail.db")
+    acc = store.save_account({"email": "p@x.com", "provider": "custom", "imap_host": "h",
+                              "imap_port": 993, "smtp_host": "h", "smtp_port": 465,
+                              "username": "p@x.com", "secret": "s", "sync_days": 0})
+    inbox = store.ensure_folder(acc, "INBOX", "收件箱", "inbox")
+    trash = store.ensure_folder(acc, "Trash", "已删除", "trash")
+
+    def add(fid, uid, subj, body=None):
+        return store.upsert_message({
+            "account_id": acc, "folder_id": fid, "uid": uid,
+            "message_id": f"<b{uid}@x>", "subject": subj, "from_name": "x",
+            "from_addr": "x@y.com", "to_addrs": "p@x.com",
+            "date_ts": 1700000000 + uid, "size": 800, "seen": 0,
+            "flagged": 0, "has_attachment": 0,
+            "snippet": "", "body_text": body, "body_html": "", "thread_key": "", "labels": "",
+        })[0]
+
+    new_id = add(inbox, 501, "新到的")
+    old_id = add(inbox, 502, "老的", body="已经有正文了")
+    add(trash, 503, "垃圾箱里的")
+
+    todo = [x["id"] for x in store.messages_without_body(acc)]
+    check("缺正文的邮件会被列出来", todo == [new_id], str(todo))
+    check("垃圾桶里的正文不去下", 503 not in [x["uid"] for x in store.messages_without_body(acc)])
+
+    store.save_body(new_id, "下载好的正文", "", "摘")
+    check("补过正文就不再重复下", store.messages_without_body(acc) == [])
+    check("原来就有正文的不动", (store.message(old_id)["body_text"] or "") == "已经有正文了")
+    store.close()
+
+
+def test_account_order():
+    """侧栏拖动排序：新账户排最后、拖完存得住、重开程序不变、老库撞号能归一。"""
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="kikimail-order-"))
+    path = tmp / "mail.db"
+    store = Store(path)
+    ids = []
+    for name in ("a@x.com", "b@x.com", "c@x.com"):
+        ids.append(store.save_account({"email": name, "provider": "custom", "imap_host": "h",
+                                       "imap_port": 993, "smtp_host": "h", "smtp_port": 465,
+                                       "username": name, "secret": "s", "sync_days": 0}))
+    check("新加的账户排在最后", [int(r["id"]) for r in store.accounts()] == ids,
+          str([int(r["id"]) for r in store.accounts()]))
+
+    store.reorder_accounts([ids[2], ids[0], ids[1]])
+    check("拖动后的顺序能存住", [int(r["id"]) for r in store.accounts()] == [ids[2], ids[0], ids[1]],
+          str([int(r["id"]) for r in store.accounts()]))
+    store.close()
+
+    store = Store(path)
+    check("重开程序顺序不变", [int(r["id"]) for r in store.accounts()] == [ids[2], ids[0], ids[1]],
+          str([int(r["id"]) for r in store.accounts()]))
+
+    # 老库：sort_index 全是 0，还带 user_version=1
+    store.conn().execute("UPDATE accounts SET sort_index=0")
+    store.conn().execute("PRAGMA user_version=1")
+    store.conn().commit()
+    store.close()
+    store = Store(path)
+    check("撞号的老库按 id 归一", [int(r["id"]) for r in store.accounts()] == ids,
+          str([int(r["id"]) for r in store.accounts()]))
+
+    # 已经排过的顺序，重开时不能被归一化覆盖
+    store.reorder_accounts([ids[1], ids[2], ids[0]])
+    store.conn().execute("PRAGMA user_version=1")
+    store.conn().commit()
+    store.close()
+    store = Store(path)
+    check("排好的顺序不会被迁移覆盖", [int(r["id"]) for r in store.accounts()] == [ids[1], ids[2], ids[0]],
+          str([int(r["id"]) for r in store.accounts()]))
+    store.close()
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
                test_autostart, test_query_syntax, test_snooze_and_attach, test_oauth,
                test_rulepack, test_otp, test_sidebar_and_sync, test_delete_stays_deleted,
-               test_sync_span_and_flags, test_translate, test_thread_view, test_device_flow):
+               test_sync_span_and_flags, test_translate, test_thread_view, test_device_flow,
+               test_body_prefetch, test_account_order):
         print(f"▶ {fn.__name__}")
         fn()
     print()
