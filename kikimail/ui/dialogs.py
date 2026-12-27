@@ -995,18 +995,26 @@ class AccountDialog(QDialog):
         return dom in ("gmail.com", "googlemail.com")
 
     def _apply_gmail_mode(self, email: str):
-        """Gmail 一律走「应用专用密码」：把授权行收起来，换成获取说明。
+        """Gmail 统一走「应用专用密码」：授权行默认收起，换成获取说明。
 
-        已经用 Google 授权过的账户（编辑老账户）保持原样，不然等于把人家现有登录方式抢走。
+        已经用 Google 授权的账户也保留「改用应用专用密码」的路：填 16 位密码保存，
+        授权就换成密码（否则老账户永远只能用授权，改不回来）。
         """
         gmail = self._is_gmail(email)
         authorized = bool((self._oauth or {}).get("provider"))
-        self.app_pw_widget.setVisible(gmail and not authorized)
+        self.app_pw_widget.setVisible(gmail)
         if self.app_pw_label is not None:
-            self.app_pw_label.setVisible(gmail and not authorized)
-        self.app_pw_btn.setVisible(gmail and not authorized)
-        self.app_pw_hint.setVisible(gmail and not authorized)
+            self.app_pw_label.setVisible(gmail)
+        self.app_pw_btn.setVisible(gmail)
+        self.app_pw_hint.setVisible(gmail)
         self.show_oauth_btn.setVisible(gmail and not authorized)
+        if gmail and authorized:
+            self.app_pw_hint.setText(
+                "现在用 Google 授权收发。想改成应用专用密码：点左边按钮拿 16 位密码，填进上面的密码框再保存，"
+                "授权就会被替换掉（不收信了也不会再过期）。")
+            self.password.setEnabled(True)
+            self.password.setPlaceholderText("想换成应用专用密码就填 16 位（留空＝继续用授权）")
+            self._set_oauth_row_visible(True)
         if gmail and not authorized:
             self.app_pw_hint.setText(
                 "密码框填的是「应用专用密码」，不是登录密码；点左边按钮看获取步骤（16 位，粘贴时带空格也行）。")
