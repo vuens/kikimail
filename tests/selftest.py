@@ -2007,6 +2007,32 @@ def test_1250():
     check("空邮箱给空串", AccountDialog._default_display("") == "")
 
 
+def test_1251():
+    print("▶ test_1251")
+    from kikimail.db import Store
+
+    db = pathlib.Path(tempfile.mkdtemp()) / "p1251.db"
+    store = Store(db)
+    a1 = store.save_account({"email": "user.b@example.com", "display_name": "user.b@example.com"})
+    check("新存账户的显示名称不会是整串邮箱",
+          store.account(a1)["display_name"] == "demo", store.account(a1)["display_name"])
+    a2 = store.save_account({"email": "work@corp.com", "display_name": "演示用户"})
+    check("自己写的人名原样保留", store.account(a2)["display_name"] == "演示用户")
+    a3 = store.save_account({"email": "blank@corp.com", "display_name": ""})
+    check("空显示名称补成 @ 前面那段", store.account(a3)["display_name"] == "blank")
+
+    # 老库：显示名称被存成整串邮箱 + user_version 停在 3 → 打开时自动修正一次
+    conn = store.conn()
+    conn.execute("UPDATE accounts SET display_name=email WHERE id=?", (a1,))
+    conn.execute("PRAGMA user_version=3")
+    conn.commit()
+    store2 = Store(db)
+    check("老库打开时把整串邮箱换成 @ 前面那段",
+          store2.account(a1)["display_name"] == "demo", store2.account(a1)["display_name"])
+    check("迁移只跑一次（版本号推进到 4）",
+          store2.conn().execute("PRAGMA user_version").fetchone()[0] == 4)
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
@@ -2016,7 +2042,8 @@ def main() -> int:
                test_body_prefetch, test_account_order, test_folder_display,
                test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
                test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark, test_1243,
-               test_1245, test_1246, test_1247, test_1248, test_1249, test_1250):
+               test_1245, test_1246, test_1247, test_1248, test_1249, test_1250,
+               test_1251):
         print(f"▶ {fn.__name__}")
         fn()
     print()

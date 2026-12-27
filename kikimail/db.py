@@ -270,6 +270,18 @@ class Store:
                     c.execute("UPDATE folders SET display=? WHERE id=?", (disp, int(row["id"])))
             c.execute("PRAGMA user_version=3")
 
+        # 一次性：所有账户的「显示名称」统一成 @ 前面那段。老数据里有的存成整串邮箱、
+        # 有的干脆空着，发出去的信件显示的发件人就是一串地址。只动「空的 / 带 @ 的」，
+        # 已经写成人名（演示用户、老用户…）的不碰。
+        if c.execute("PRAGMA user_version").fetchone()[0] < 4:
+            for row in c.execute("SELECT id, email, display_name FROM accounts").fetchall():
+                email = (row["email"] or "").strip()
+                local = email.split("@")[0] if "@" in email else email
+                name = (row["display_name"] or "").strip()
+                if local and (not name or "@" in name):
+                    c.execute("UPDATE accounts SET display_name=? WHERE id=?", (local, int(row["id"])))
+            c.execute("PRAGMA user_version=4")
+
     # ------------------------------------------------------------ 连接
     def conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)
@@ -298,6 +310,11 @@ class Store:
         ]
         data = {k: acc.get(k) for k in fields}
         data = {k: (v if v is not None else "") for k, v in data.items()}
+        # 显示名称不该是整串邮箱：空的或带 @ 的，统一换成 @ 前面那段（用户自己写的人名不动）
+        name = str(data.get("display_name") or "").strip()
+        email = str(data.get("email") or "").strip()
+        if email and (not name or "@" in name):
+            data["display_name"] = email.split("@")[0] if "@" in email else email
         acc_id = acc.get("id")
         if acc_id:
             sets = ", ".join(f"{k}=?" for k in fields)
