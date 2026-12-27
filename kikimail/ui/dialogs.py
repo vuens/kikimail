@@ -3323,7 +3323,7 @@ class LinkCheckDialog(QDialog):
         super().__init__(parent)
         self.rows = list(rows or [])
         self.setWindowTitle("链接安全检查 · " + APP_NAME)
-        self.resize(940, 540)
+        self.resize(1040, 560)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 16, 18, 14)
@@ -3347,16 +3347,25 @@ class LinkCheckDialog(QDialog):
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         vhead = self.table.horizontalHeader()
         vhead.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        vhead.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        vhead.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
         vhead.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.table.setColumnWidth(0, 110)
+        self.table.setColumnWidth(0, 104)
+        self.table.setColumnWidth(1, 280)
+        self.table.setWordWrap(True)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
         for i, row in enumerate(self.rows):
             level = row.get("level") or urlsafe.UNKNOWN
             mark = {urlsafe.RISK: "⚠ 有风险", urlsafe.WARN: "可疑"}.get(level, "正常")
             self.table.setItem(i, 0, QTableWidgetItem(mark))
             self.table.setItem(i, 1, QTableWidgetItem(row.get("host") or row.get("url") or ""))
-            reasons = "；".join(row.get("reasons") or []) or "—"
-            self.table.setItem(i, 2, QTableWidgetItem(reasons))
+            # 一条理由一行，宁可把行拉高也不把理由截成省略号
+            reasons = list(row.get("reasons") or []) or ["—"]
+            item = QTableWidgetItem("\n".join(f"· {r}" for r in reasons))
+            item.setToolTip("；".join(reasons))
+            self.table.setItem(i, 2, item)
+            self.table.setRowHeight(i, self.table.fontMetrics().lineSpacing() * len(reasons) + 14)
+        self.table.resizeRowsToContents()
+        QTimer.singleShot(0, self.table.resizeRowsToContents)
         self.table.doubleClicked.connect(lambda *_: self.on_open())
         root.addWidget(self.table, 1)
 
