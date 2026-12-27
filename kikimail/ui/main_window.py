@@ -25,7 +25,8 @@ from .dialogs import (
     RulePacksDialog, RulesDialog, ShortcutsDialog,
 )
 from .widgets import (
-    AccountTree, BigBranchStyle, MailReader, MessageListView, app_icon, badge_icon, dot_icon, grip_icon,
+    BADGE_ROLE, AccountTree, BigBranchStyle, MailReader, MessageListView, app_icon, badge_icon,
+    dot_icon, grip_icon,
 )
 
 _IMG_RE = re.compile(r"<img[^>]+src=[\"']?https?:", re.IGNORECASE)
@@ -178,6 +179,7 @@ class MainWindow(QMainWindow):
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # ★ + 未读
         self.tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)   # 行尾 ⋮⋮
         self.tree.setColumnWidth(2, 16)
+        self.tree.badge_color = self.p["accent"]   # 名字右上角的未读小字跟着主题色走
         self.tree.currentItemChanged.connect(self._on_tree_select)
         # 手风琴：展开一个账户就把别的收起来
         self.tree.itemExpanded.connect(self._on_tree_expanded)
@@ -496,6 +498,9 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(theme.stylesheet(palette))
         self.list.apply_palette(palette)
         self.reader.apply_palette(palette)
+        if hasattr(self, "tree"):
+            self.tree.badge_color = palette["accent"]
+            self.tree.viewport().update()
         self.status_label.setStyleSheet(f"color:{palette['text_sub']}")
         self.count_label.setStyleSheet(f"color:{palette['text_sub']}")
         self.version_label.setStyleSheet(f"color:{palette['text_sub']}")
@@ -630,15 +635,16 @@ class MainWindow(QMainWindow):
             color = acc["color"] or self.p["accent"]
             acc_unread = self.store.account_unread(acc["id"])
             star = "★" if int(acc["pinned"] or 0) else ""
-            # ★ 和未读数挤在同一格：常用在前、未读在后，行尾只有这一块
-            tail = " ".join(x for x in (star, str(acc_unread) if acc_unread else "") if x)
-            top = QTreeWidgetItem([acc["email"], tail])
+            # 未读数画在邮箱地址右上角（小字角标），行尾那一格只放常用 ★ 和拖动把手
+            top = QTreeWidgetItem([acc["email"], star])
+            top.setData(0, BADGE_ROLE, acc_unread)
             top.setIcon(0, dot_icon(color))
             tip = f"{acc['email']}　收件箱未读 {acc_unread} 封" if acc_unread else acc["email"]
             if star:
                 tip += "\n常用邮箱：收件箱已并入「常用收件箱」"
             top.setToolTip(0, tip)
             if star:
+                top.setForeground(1, QColor(self.p["accent"]))
                 top.setToolTip(1, "常用邮箱：收件箱已并入「常用收件箱」，右键可取消")
             top.setData(0, Qt.ItemDataRole.UserRole, ("account", acc["id"]))
             # 只允许在顶层拖动排序，别让账户被拖进另一个账户里
@@ -646,7 +652,7 @@ class MainWindow(QMainWindow):
                          & ~Qt.ItemFlag.ItemIsDropEnabled)
             top.setIcon(2, grip_icon(self.p["text_sub"]))
             top.setToolTip(2, "按住这里上下拖动，调整邮箱顺序")
-            self._style_count(top, acc_unread)
+            self._style_count(top, 0)
             tf = QFont(top.font(0))
             tf.setBold(True)
             top.setFont(0, tf)
@@ -688,14 +694,7 @@ class MainWindow(QMainWindow):
             node.setTextAlignment(1, center)
             for j in range(node.childCount()):
                 node.child(j).setTextAlignment(1, center)
-        if self.current_account_id:
-            for i in range(self.tree.topLevelItemCount()):
-                it = self.tree.topLevelItem(i)
-                data = it.data(0, Qt.ItemDataRole.UserRole)
-                if data and data[0] == "account" and data[1] == self.current_account_id:
-                    f = QFont(it.font(0))
-                    f.setUnderline(True)
-                    it.setFont(0, f)
+        self._refresh_account_highlight()
 
     def _style_count(self, item: QTreeWidgetItem, count: int):
         item.setTextAlignment(1, int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter))
@@ -732,10 +731,22 @@ class MainWindow(QMainWindow):
         elif kind == "account":
             self.current_account_id = None if self.current_account_id == value else value
             self._expanded_account = self.current_account_id
-            self.reload_sidebar()
+            # 这里不能重建整棵树：一重建，展开/收起就是瞬间跳变，没有展开动画
+            self._refresh_account_highlight()
         self.current_message_id = None
         self._rendered_id = None
         self.reload_messages()
+
+    def _refresh_account_highlight(self):
+        """只给当前账户名加下划线，绝不重建树（重建会把展开动画弄没）。"""
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            data = item.data(0, Qt.ItemDataRole.UserRole)
+            if not data or data[0] != "account":
+                continue
+            f = QFont(item.font(0))
+            f.setUnderline(bool(self.current_account_id) and data[1] == self.current_account_id)
+            item.setFont(0, f)
 
     def collapse_other_accounts(self, account_id, keep_open: bool = False):
         """只留一个账户展开：展开 account_id，其余全部收起。"""
@@ -1707,7 +1718,7 @@ class MainWindow(QMainWindow):
         pinned_ids = set(self.store.pinned_account_ids())
 
         def set_count(item: QTreeWidgetItem, n: int, star: bool = False):
-            # 账户行这一格同时放 ★ 和未读数，只改数字时别把星号抹掉
+            # 这一格只放常用 ★ 和（文件夹/聚合视图的）未读数；账户的未读数在名字右上角
             item.setText(1, " ".join(x for x in ("★" if star else "",
                                                  str(n) if n else "") if x))
 
@@ -1722,9 +1733,14 @@ class MainWindow(QMainWindow):
                 set_count(item, n)
                 self._style_count(item, n)
             elif kind == "account":
-                n = self.store.account_unread(int(value))
-                set_count(item, n, int(value) in pinned_ids)
-                self._style_count(item, n)
+                star = int(value) in pinned_ids
+                item.setData(0, BADGE_ROLE, self.store.account_unread(int(value)))
+                set_count(item, 0, star)
+                self._style_count(item, 0)
+                if star:
+                    item.setForeground(1, QColor(self.p["accent"]))
+                else:
+                    item.setData(1, Qt.ItemDataRole.ForegroundRole, None)
                 for j in range(item.childCount()):
                     child = item.child(j)
                     cdata = child.data(0, Qt.ItemDataRole.UserRole)

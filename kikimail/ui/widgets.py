@@ -133,6 +133,52 @@ def grip_icon(color: str, size: int = 14) -> QIcon:
     return QIcon(pm)
 
 
+# 账户行未读数：存在 item 的这个 role 里，由 AccountBadgeDelegate 画成名字右上角的小字
+BADGE_ROLE = int(Qt.ItemDataRole.UserRole) + 7
+
+
+class AccountBadgeDelegate(QStyledItemDelegate):
+    """账户行的未读数不占右侧格子，画成邮箱地址右上角的小号数字。"""
+
+    def paint(self, painter, option, index):  # noqa: N802
+        super().paint(painter, option, index)
+        if index.column() != 0:
+            return
+        data = index.data(Qt.ItemDataRole.UserRole)
+        if not data or data[0] != "account":
+            return
+        try:
+            unread = int(index.data(BADGE_ROLE) or 0)
+        except (TypeError, ValueError):
+            unread = 0
+        text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        if unread <= 0 or not text:
+            return
+        rect = option.rect
+        fm = QFontMetrics(option.font)
+        icon = index.data(Qt.ItemDataRole.DecorationRole)
+        icon_w = 0
+        if icon is not None and not icon.isNull():
+            icon_w = option.decorationSize.width() + 4
+        badge = str(unread)
+        f = QFont(option.font)
+        f.setPointSizeF(max(6.0, option.font.pointSizeF() - 2.5))
+        f.setBold(True)
+        x = rect.left() + 6 + icon_w + fm.horizontalAdvance(text) + 2
+        w = QFontMetrics(f).horizontalAdvance(badge) + 2
+        x = min(x, rect.right() - w - 1)
+        color = getattr(self.parent(), "badge_color", None) or "#2f6fed"
+        painter.save()
+        painter.setFont(f)
+        painter.setPen(QColor(color))
+        painter.drawText(
+            QRect(int(x), rect.top() + 1, int(w) + 2, max(12, rect.height() // 2)),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
+            badge,
+        )
+        painter.restore()
+
+
 class AccountTree(QTreeWidget):
     """侧栏账户树：只有长按，或按住行尾 ⋮⋮ 才能拖动排序。
 
@@ -151,6 +197,8 @@ class AccountTree(QTreeWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.badge_color = "#2f6fed"     # 未读小字的颜色，主窗口按当前主题塞进来
+        self.setItemDelegate(AccountBadgeDelegate(self))
         self._press_pos = None
         self._press_branch = False
         self._press_account = None   # (账户 id, 按下这一刻是否展开)

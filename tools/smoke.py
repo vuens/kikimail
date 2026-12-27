@@ -157,7 +157,7 @@ def main() -> int:
 
     print("▶ 侧栏拖动把手 / 聚合页")
     check("侧栏用了 AccountTree", win.tree.__class__.__name__ == "AccountTree")
-    check("侧栏三列（名字 / ★+未读 / 把手）", win.tree.columnCount() == 3, str(win.tree.columnCount()))
+    check("侧栏三列（名字 / ★ / 把手）", win.tree.columnCount() == 3, str(win.tree.columnCount()))
     acc_item = None
     for i in range(win.tree.topLevelItemCount()):
         it = win.tree.topLevelItem(i)
@@ -168,6 +168,11 @@ def main() -> int:
     check("账户行有把手图标", acc_item is not None and not acc_item.icon(2).isNull())
     check("账户名文本里不再带星号", acc_item is not None and "★" not in acc_item.text(0),
           acc_item.text(0) if acc_item is not None else "")
+    from kikimail.ui.widgets import BADGE_ROLE
+    badge = acc_item.data(0, BADGE_ROLE) if acc_item is not None else None
+    check("未读数挂在名字右上角的角标上", isinstance(badge, int) and badge >= 0, str(badge))
+    check("账户行那一格不再重复写未读数字",
+          acc_item is not None and acc_item.text(1) in ("", "★"), acc_item.text(1) if acc_item is not None else "")
     pinned_item = None
     for i in range(win.tree.topLevelItemCount()):
         it = win.tree.topLevelItem(i)
@@ -175,7 +180,7 @@ def main() -> int:
         if d and d[0] == "account" and "★" in it.text(1):
             pinned_item = it
             break
-    check("常用账户的 ★ 与未读同一格、在把手左边", pinned_item is not None)
+    check("常用账户的 ★ 在行尾那一格（把手左边）", pinned_item is not None)
     check("账户行不能拖进别的账户", acc_item is not None
           and not (acc_item.flags() & Qt.ItemFlag.ItemIsDropEnabled))
     handle_ok = False
