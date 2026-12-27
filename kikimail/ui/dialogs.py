@@ -489,6 +489,60 @@ class SignatureEditor(QWidget):
             self.edit.setPlainText(raw)
 
 
+class AppPasswordDialog(QDialog):
+    """Gmail「应用专用密码」获取说明：别人拿到客户端也能照着走，不用来回问。"""
+
+    URL = "https://myaccount.google.com/apppasswords"
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Gmail 应用专用密码怎么拿")
+        self.resize(640, 520)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 20, 22, 18)
+        root.setSpacing(12)
+
+        head = QLabel("Gmail 用「应用专用密码」登录，不需要 Google 授权")
+        head.setStyleSheet("font-size:17px; font-weight:600;")
+        root.addWidget(head)
+
+        steps = QLabel(
+            "1. 浏览器打开 https://myaccount.google.com/apppasswords （先登录要添加的那个 Gmail）。\n"
+            "2. 如果提示要先开两步验证：点过去开（手机号/验证器都行），开完再回到上一页。\n"
+            "3. 在「应用名称」里随便填一个，比如“KikiMail”，点「创建」。\n"
+            "4. Google 会弹出 16 位密码（形如 abcd efgh ijkl mnop），复制它。\n"
+            "5. 回到 KikiMail：邮箱地址照填，把这个 16 位密码粘进「密码/授权码」，点「测试连接」——绿标就保存。\n"
+            "\n"
+            "注意：\n"
+            "· 带空格没关系，程序会自己去掉；不要用 Gmail 的登录密码，那个一定失败。\n"
+            "· 一个密码对应一台设备，删了应用再建一条就行，互不影响。\n"
+            "· 开了两步验证之后，原来的登录密码在邮件客户端里就都用不了了，必须用这串应用专用密码。\n"
+            "· 想用 Google 一键授权也可以，但项目还在「测试」状态时要先把邮箱加进测试用户，否则会 403。"
+        )
+        steps.setWordWrap(True)
+        steps.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        box = QScrollArea()
+        box.setWidgetResizable(True)
+        wrap = QWidget()
+        inner = QVBoxLayout(wrap)
+        inner.setContentsMargins(0, 0, 0, 0)
+        inner.addWidget(steps)
+        inner.addStretch(1)
+        box.setWidget(wrap)
+        root.addWidget(box, 1)
+
+        row = QHBoxLayout()
+        open_btn = QPushButton("打开 Google 应用专用密码页")
+        open_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.URL)))
+        ok = QPushButton("知道了")
+        ok.setDefault(True)
+        ok.clicked.connect(self.accept)
+        row.addWidget(open_btn)
+        row.addStretch(1)
+        row.addWidget(ok)
+        root.addLayout(row)
+
+
 class AccountDialog(QDialog):
     # 嵌在多账户设置窗口里时，保存完只发信号，不关自己
     saved = pyqtSignal(int)
@@ -522,7 +576,7 @@ class AccountDialog(QDialog):
         root.setSpacing(12)
 
         tip_text = ("支持 Gmail、Outlook / Live / Hotmail、QQ、163、126、iCloud、自定义 IMAP 等。"
-                    "Gmail 与 Outlook 系列可以直接点「授权登录」弹浏览器授权，不用密码；"
+                    "Gmail 用「应用专用密码」登录（16 位，不用开授权）；Outlook 可弹浏览器授权。"
                     "密码只在本机加密保存。")
         if not self.embedded:
             title = QLabel("编辑邮箱账户" if self.account else "添加邮箱账户")
@@ -558,6 +612,21 @@ class AccountDialog(QDialog):
         self.oauth_state = QLabel("建议点左边按钮，弹窗授权、不用密码")
         self.oauth_state.setObjectName("sub")
         self.oauth_state.setWordWrap(True)
+        # Gmail 默认走「应用专用密码」：右侧放一句获取说明 + 按钮，别人拿了也不用问人
+        self.app_pw_hint = QLabel("")
+        self.app_pw_hint.setObjectName("sub")
+        self.app_pw_hint.setWordWrap(True)
+        self.app_pw_hint.setVisible(False)
+        self.app_pw_btn = QPushButton("如何获取应用专用密码？")
+        self.app_pw_btn.setToolTip("开两步验证 → 生成 16 位应用专用密码 → 粘贴到上面的密码框")
+        self.app_pw_btn.clicked.connect(lambda: AppPasswordDialog(self).exec())
+        self.app_pw_btn.setVisible(False)
+        self.show_oauth_btn = QPushButton("（可选）用 Google 授权登录")
+        self.show_oauth_btn.setFlat(True)
+        self.show_oauth_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.show_oauth_btn.setToolTip("项目还在「测试」状态时只有白名单账号能授权；不在名单里就用应用专用密码")
+        self.show_oauth_btn.clicked.connect(self._toggle_oauth_row)
+        self.show_oauth_btn.setVisible(False)
         # 客户端 ID 的入口放在这里，别让人去菜单里翻
         self.client_btn = QPushButton("客户端 ID…")
         self.client_btn.setToolTip("填 / 改 Google、Microsoft 的 OAuth 客户端 ID，以及查看各自的控制台地址")
@@ -609,12 +678,25 @@ class AccountDialog(QDialog):
         form.addRow("邮箱地址", self.email)
         form.addRow("显示名称", self.display)
         form.addRow("密码/授权码", self.password)
+        self.app_pw_row = QHBoxLayout()
+        self.app_pw_row.addWidget(self.app_pw_btn)
+        self.app_pw_row.addWidget(self.show_oauth_btn)
+        self.app_pw_row.addStretch(1)
+        self.app_pw_widget = self._wrap(self.app_pw_row)
+        form.addRow("获取密码", self.app_pw_widget)
+        self.app_pw_label = form.labelForField(self.app_pw_widget)
+        # 说明单独占一整行，别跟按钮挤在同一格里被压成窄条
+        form.addRow("", self.app_pw_hint)
+        self.app_pw_widget.setVisible(False)
+        self.app_pw_hint.setVisible(False)
         oauth_row = QHBoxLayout()
         oauth_row.addWidget(self.oauth_btn)
         oauth_row.addWidget(self.oauth_state, 1)
         oauth_row.addWidget(self.proxy_btn)
         oauth_row.addWidget(self.client_btn)
-        form.addRow("授权登录", self._wrap(oauth_row))
+        self.oauth_row_widget = self._wrap(oauth_row)
+        form.addRow("授权登录", self.oauth_row_widget)
+        self.oauth_row_label = form.labelForField(self.oauth_row_widget)
         form.addRow("设备码", self.device_box)
         form.addRow("", self.provider_hint)
         self._device_row_label = form.labelForField(self.device_box)
@@ -906,6 +988,47 @@ class AccountDialog(QDialog):
         hint = preset.get("hint") or ""
         self.provider_hint.setText(hint)
         self.provider_hint.setVisible(bool(hint))   # 空着就藏起来，别在表单里留一大块空洞
+        self._apply_gmail_mode(email)
+
+    @staticmethod
+    def _is_gmail(email: str) -> bool:
+        dom = (email or "").strip().lower().rsplit("@", 1)[-1]
+        return dom in ("gmail.com", "googlemail.com")
+
+    def _apply_gmail_mode(self, email: str):
+        """Gmail 一律走「应用专用密码」：把授权行收起来，换成获取说明。
+
+        已经用 Google 授权过的账户（编辑老账户）保持原样，不然等于把人家现有登录方式抢走。
+        """
+        gmail = self._is_gmail(email)
+        authorized = bool((self._oauth or {}).get("provider"))
+        self.app_pw_widget.setVisible(gmail and not authorized)
+        if self.app_pw_label is not None:
+            self.app_pw_label.setVisible(gmail and not authorized)
+        self.app_pw_btn.setVisible(gmail and not authorized)
+        self.app_pw_hint.setVisible(gmail and not authorized)
+        self.show_oauth_btn.setVisible(gmail and not authorized)
+        if gmail and not authorized:
+            self.app_pw_hint.setText(
+                "密码框填的是「应用专用密码」，不是登录密码；点左边按钮看获取步骤（16 位，粘贴时带空格也行）。")
+            self.password.setPlaceholderText("16 位应用专用密码（粘贴即可）")
+            self.provider_hint.setVisible(False)   # 上面这句已经说清了，别叠两行一样的提示
+            self._set_oauth_row_visible(False)
+        if not gmail:
+            self.app_pw_hint.clear()
+
+    def _set_oauth_row_visible(self, visible: bool):
+        self.oauth_row_widget.setVisible(visible)
+        if self.oauth_row_label is not None:
+            self.oauth_row_label.setVisible(visible)
+
+    def _toggle_oauth_row(self):
+        show = not self.oauth_row_widget.isVisible()
+        self._set_oauth_row_visible(show)
+        if show:
+            self.oauth_state.setText(
+                "只有被加进 Google 项目「测试用户」的账号能授权；不在名单里会看到 403 access_denied，那种情况用应用专用密码。")
+            self.oauth_state.setVisible(True)
 
     def _load(self, acc: dict):
         self.email.setText(acc.get("email", ""))
@@ -937,6 +1060,7 @@ class AccountDialog(QDialog):
             who = (info or {}).get("email") or acc.get("email") or ""
             self.oauth_state.setText(f"✅ 已授权：{who}")
             self.oauth_tab_state.setText(f"✅ 已用 {label} 授权（{who}）：收发走 token，不用存密码")
+        self._apply_gmail_mode(email)
 
     # --- 收信范围
     def set_sync_span(self, days: int):
@@ -965,6 +1089,7 @@ class AccountDialog(QDialog):
                 self.oauth_btn.setEnabled(bool(email))
                 self.oauth_tab_state.setText(
                     "未授权：可以直接用密码收发；Gmail / Outlook 这类地址才支持浏览器授权。")
+        self._apply_gmail_mode(email)
 
     def on_edit_client_id(self):
         """改客户端 ID：直接跳到「授权登录」页，不再另开一个窗口。"""
@@ -1119,6 +1244,9 @@ class AccountDialog(QDialog):
     def values(self) -> dict:
         email = self.email.text().strip()
         password = self.password.text()
+        # Google 的 16 位应用专用密码常带空格，粘贴进来要自动去干净，否则登录必失败
+        if self._is_gmail(email):
+            password = re.sub(r"\s+", "", password)
         data = {
             "id": (self.account or {}).get("id"),
             "email": email,
@@ -1177,6 +1305,10 @@ class AccountDialog(QDialog):
 
     def _on_test_fail(self, message: str):
         self.btn_test.setEnabled(True)
+        if self._is_gmail(self.email.text().strip()) and any(
+                k in message for k in ("登录被拒绝", "invalid credentials", "LOGIN", "认证", "密码")):
+            message = (message + "　Gmail 不能用登录密码：要开两步验证 → 生成「应用专用密码」再填。"
+                       "点上面「如何获取应用专用密码？」看步骤。")
         self.status.setText("❌ " + message)
 
     # --- 收信 / 其他 tab 里的几个入口，设置改完立刻生效（不用点保存）

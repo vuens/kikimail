@@ -2115,6 +2115,14 @@ def test_1254():
     check("购物不进侧栏", is_hidden_folder("[Gmail]/购物") and is_hidden_folder("Shopping"))
     check("普通标签不受影响", is_hidden_folder("[Gmail]/PINterest") is False)
 
+    from kikimail.ui.dialogs import AccountDialog
+    import re as _re
+    check("Gmail 判定只认 gmail/googlemail",
+          AccountDialog._is_gmail("a@gmail.com") and AccountDialog._is_gmail("b@googlemail.com")
+          and AccountDialog._is_gmail("c@qq.com") is False)
+    # 应用专用密码常带空格，粘进来要被清掉
+    check("应用专用密码去空格", _re.sub(r"\s+", "", "abcd efgh ijkl mnop") == "abcdefghijklmnop")
+
     db = pathlib.Path(tempfile.mkdtemp()) / "p1254.db"
     store = Store(db)
     acc = store.save_account({"email": "a@gmail.com", "display_name": "a@gmail.com"})

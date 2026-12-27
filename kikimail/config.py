@@ -38,7 +38,7 @@ PROVIDERS: dict[str, dict] = {
         "smtp_host": "smtp.gmail.com",
         "smtp_port": 465,
         "color": "#d93025",
-        "hint": "点「用 Google 登录」走浏览器授权最省事；一定要用密码的话，得先开两步验证再生成「应用专用密码」。",
+        "hint": "推荐「应用专用密码」：开两步验证后在 myaccount.google.com/apppasswords 生成 16 位，粘进密码框即可（带空格也行）。",
     },
     "googlemail.com": {
         "label": "Gmail",
@@ -47,7 +47,7 @@ PROVIDERS: dict[str, dict] = {
         "smtp_host": "smtp.gmail.com",
         "smtp_port": 465,
         "color": "#d93025",
-        "hint": "点「用 Google 登录」走浏览器授权最省事；用密码需两步验证 + 应用专用密码。",
+        "hint": "推荐「应用专用密码」：开两步验证后在 myaccount.google.com/apppasswords 生成 16 位，粘进密码框即可。",
     },
     "outlook.com": {
         "label": "Outlook",
