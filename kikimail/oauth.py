@@ -66,7 +66,8 @@ PROVIDERS: dict[str, dict] = {
             "再到「API 权限」加 Office 365 Exchange Online 的委托权限 IMAP.AccessAsUser.All 与 SMTP.Send。\n"
             "② 新要目录：加入 M365 开发人员计划或注册 Azure，在新目录里「新注册」，"
             "账户类型选「任何组织目录中的账户和个人 Microsoft 账户」，其余同上。\n"
-            "填的必须是 GUID（8-4-4-4-12）的「应用程序(客户端) ID」，不是密钥的值；密钥留空。"
+            "名字对照：门户里的「应用程序(客户端) ID」就是上面那格；「机密 ID」和"
+            "「值」都是密钥（在「证书和密码」页生成），公共客户端用不上，不用填。"
         ),
         "console": "https://portal.azure.com/#blade/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/RegisteredApps",
     },

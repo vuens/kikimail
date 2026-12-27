@@ -82,12 +82,21 @@ class OAuthClientsDialog(QDialog):
             form.setHorizontalSpacing(12)
             form.setVerticalSpacing(6)
             cid = QLineEdit(cfg.get("client_id") or "")
-            cid.setPlaceholderText("客户端 ID")
             csec = QLineEdit(cfg.get("client_secret") or "")
             csec.setEchoMode(QLineEdit.EchoMode.Password)
-            csec.setPlaceholderText("客户端密钥（可留空）" if not meta.get("need_secret") else "客户端密钥")
-            form.addRow("客户端 ID", cid)
-            form.addRow("客户端密钥", csec)
+            if name == "microsoft":
+                # 名字照抄 Azure 门户，免得对着「应用程序(客户端) ID / 值 / 机密 ID」猜
+                cid.setPlaceholderText("概述页最上面那行，形如 0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d")
+                form.addRow("应用程序(客户端) ID", cid)
+                note = QLabel("「值」「机密 ID」都是密钥，公共客户端用不上，不用填。")
+                note.setObjectName("sub")
+                note.setWordWrap(True)
+                form.addRow("", note)
+            else:
+                cid.setPlaceholderText("客户端 ID")
+                csec.setPlaceholderText("客户端密钥（可留空）")
+                form.addRow("客户端 ID", cid)
+                form.addRow("客户端密钥", csec)
             lay.addLayout(form)
 
             steps = QLabel(meta["help"])
