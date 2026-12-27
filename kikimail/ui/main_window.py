@@ -768,8 +768,9 @@ class MainWindow(QMainWindow):
                 group.setFont(0, gf)
                 self.tree.addTopLevelItem(group)
             # 图标换成单色细线（跟网易邮箱大师的「快捷视图」一个风格），不再用 emoji
-            item = QTreeWidgetItem([label if grouped else f"    {label}",
-                                    str(count) if count else ""])
+            # 顶层那个「常用收件箱」不再自己加缩进：它跟「所有邮箱」是同级，前导空格会让
+            # 两行文字一前一后错开（用户指出的对齐问题）
+            item = QTreeWidgetItem([label, str(count) if count else ""])
             item.setIcon(0, line_icon(GLYPH_ICONS.get(key, ""), self.p["text_sub"], 18))
             item.setData(0, Qt.ItemDataRole.UserRole, ("view", key))
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
@@ -1224,8 +1225,25 @@ class MainWindow(QMainWindow):
         acc = self.store.account(account_id)
         if acc is None:
             return
+        # 设 / 取消常用只动 ★ 和「常用收件箱」，不该顺手把别的邮箱展开。
+        # 重建侧栏前先记住现在展开着的是谁，重建完原样恢复。
+        opened = set()
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            data = item.data(0, Qt.ItemDataRole.UserRole)
+            if data and data[0] == "account" and item.isExpanded():
+                opened.add(int(data[1]))
         on = self.store.toggle_account_pinned(account_id)
         self.reload_sidebar()
+        self.tree.blockSignals(True)
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            data = item.data(0, Qt.ItemDataRole.UserRole)
+            if data and data[0] == "account":
+                item.setExpanded(int(data[1]) in opened)
+        self.tree.blockSignals(False)
+        # 刚才全合着就还是全合着，别让刷新按「第一个账户」又替用户展开一个
+        self._expanded_account = next(iter(opened)) if opened else 0
         self.reload_messages()
         if on:
             self.set_status(f"已把 {acc['email']} 设为常用，「常用收件箱」里会有它的收件箱")

@@ -221,6 +221,9 @@ def main() -> int:
     check("「所有邮箱」默认合着", grp is not None and not grp.isExpanded())
     kids = [grp.child(j).text(0) for j in range(grp.childCount())] if grp is not None else []
     check("所有未读 / 所有邮件挂进分组", "所有未读" in kids and "所有邮件" in kids, str(kids))
+    check("分组里的顺序按未读→全部→已删除→垃圾→稍后→星标→待办→附件",
+          kids == ["所有未读", "所有邮件", "所有已删除", "所有垃圾邮件",
+                   "所有稍后处理", "所有星标", "所有待办", "所有附件"], str(kids))
     check("分组里没有「常用收件箱」", "常用收件箱" not in kids, str(kids))
     check("常用收件箱仍在顶层",
           any(win.tree.topLevelItem(i).text(0).strip() == "常用收件箱"
@@ -239,6 +242,41 @@ def main() -> int:
         grp.setExpanded(False)
         pump(4)
         check("合上状态也记住了", win._all_group_open is False)
+
+    # 「常用收件箱」和「所有邮箱」是同级，文字不能靠前导空格错开
+    inbox_top = None
+    for i in range(win.tree.topLevelItemCount()):
+        it = win.tree.topLevelItem(i)
+        d = it.data(0, Qt.ItemDataRole.UserRole)
+        if d and d[0] == "view" and d[1] == "inbox_all":
+            inbox_top = it
+    check("常用收件箱 / 所有邮箱两行文字对齐",
+          inbox_top is not None and grp is not None
+          and inbox_top.text(0) == inbox_top.text(0).strip()
+          and grp.text(0) == grp.text(0).strip(),
+          f"{inbox_top.text(0) if inbox_top else ''} | {grp.text(0) if grp else ''}")
+
+    # 设 / 取消常用只动 ★ 和「常用收件箱」，不会顺手展开别的邮箱
+    win.collapse_other_accounts(None, keep_open=False)
+    win._expanded_account = 0
+    pump(4)
+    pin_id = int(store.accounts()[0]["id"])
+
+    def _open_accounts():
+        out = []
+        for i in range(win.tree.topLevelItemCount()):
+            it = win.tree.topLevelItem(i)
+            d = it.data(0, Qt.ItemDataRole.UserRole)
+            if d and d[0] == "account" and it.isExpanded():
+                out.append(d[1])
+        return out
+
+    win._toggle_account_pinned(pin_id)
+    pump(8)
+    check("取消常用不会顺手展开别的一个邮箱", _open_accounts() == [], str(_open_accounts()))
+    win._toggle_account_pinned(pin_id)
+    pump(8)
+    check("再设为常用也不会展开别的一个邮箱", _open_accounts() == [], str(_open_accounts()))
 
     # reload_sidebar 会重建整棵树，旧的 item 对象已经被删掉了，后面的检查重新取一次
     acc_item = None
