@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import pathlib
 import sys
 import tempfile
 import time
@@ -919,12 +920,49 @@ def test_delete_stays_deleted():
     check("墓碑记得住", 703 in store.deleted_uids(acc, "INBOX"))
 
 
+def test_sync_span_and_flags():
+    """收全部邮件 + 服务器标记原样带过来。"""
+    from kikimail.workers import flags_of
+
+    marks = flags_of("(\\Seen \\Flagged \\Answered $label1 \"重要\" \"$NotJunk\")")
+    check("解析出已读", marks["seen"] == 1)
+    check("解析出星标", marks["flagged"] == 1)
+    check("解析出已回复", marks["answered"] == 1)
+    check("自定义关键词进标签", "重要" in marks["labels"].split(","), marks["labels"])
+    check("关键词里的 $ 前缀不去掉会乱", marks["labels"].startswith("重要"), marks["labels"])
+
+    blank = flags_of("")
+    check("没标记时是未读", blank["seen"] == 0 and blank["flagged"] == 0)
+
+    # 老账户「最近 30 天」升级时放宽成全部，且只放宽一次
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="kikimail-span-"))
+    path = tmp / "mail.db"
+    store = Store(path)
+    acc = store.save_account({"email": "a@x.com", "provider": "custom", "imap_host": "h",
+                              "imap_port": 993, "smtp_host": "h", "smtp_port": 465,
+                              "username": "a@x.com", "secret": "s", "sync_days": 30})
+    store.conn().execute("PRAGMA user_version=0")   # 装作是没升过级的旧库
+    store.conn().commit()
+    store.close()
+    store = Store(path)                      # 再开一次，让迁移跑
+    check("老账户默认改成收全部", int(store.account(acc)["sync_days"]) == 0,
+          str(store.account(acc)["sync_days"]))
+    store.save_account({"id": acc, "email": "a@x.com", "provider": "custom", "imap_host": "h",
+                        "imap_port": 993, "smtp_host": "h", "smtp_port": 465,
+                        "username": "a@x.com", "secret": "s", "sync_days": 30})
+    store.close()
+    store = Store(path)
+    check("自己选的 30 天不会被再次改掉", int(store.account(acc)["sync_days"]) == 30,
+          str(store.account(acc)["sync_days"]))
+    store.close()
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
                test_autostart, test_query_syntax, test_snooze_and_attach, test_oauth,
                test_rulepack, test_otp, test_sidebar_and_sync, test_delete_stays_deleted,
-               test_translate, test_thread_view):
+               test_sync_span_and_flags, test_translate, test_thread_view):
         print(f"▶ {fn.__name__}")
         fn()
     print()

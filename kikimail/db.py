@@ -223,6 +223,11 @@ class Store:
         rule_cols = {r[1] for r in c.execute("PRAGMA table_info(rules)").fetchall()}
         if "source" not in rule_cols:
             c.execute("ALTER TABLE rules ADD COLUMN source TEXT DEFAULT ''")
+        # 一次性：老账户的「最近 30 天」统一放宽成「全部邮件」，否则服务器上的历史邮件永远收不下来。
+        # 用 user_version 记版本，保证只放宽一次；之后用户自己选 30 天不会被改回去。
+        if c.execute("PRAGMA user_version").fetchone()[0] < 1:
+            c.execute("UPDATE accounts SET sync_days=0 WHERE sync_days BETWEEN 1 AND 30")
+            c.execute("PRAGMA user_version=1")
 
     # ------------------------------------------------------------ 连接
     def conn(self) -> sqlite3.Connection:

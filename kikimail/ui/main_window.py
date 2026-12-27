@@ -21,8 +21,8 @@ from ..mailparse import fmt_full_date, fmt_size
 from ..version import APP_BUILD, APP_NAME, APP_NAME_CN, APP_VERSION
 from . import theme
 from .dialogs import (
-    AboutDialog, AccountDialog, AttachmentsDialog, ComposeDialog, OAuthClientsDialog, PreferencesDialog,
-    RulePacksDialog, RulesDialog, ShortcutsDialog,
+    AboutDialog, AccountDialog, AccountsDialog, AttachmentsDialog, ComposeDialog, OAuthClientsDialog,
+    PreferencesDialog, RulePacksDialog, RulesDialog, ShortcutsDialog,
 )
 from .widgets import (
     BADGE_ROLE, AccountTree, BigBranchStyle, MailReader, MessageListView, app_icon, badge_icon,
@@ -829,7 +829,7 @@ class MainWindow(QMainWindow):
         menu.addAction(self._action("邮件批量删除…", lambda *_: self._bulk_clear(account_id=account_id,
                                                                          label=f"账户 {acc['email']} 的全部本地邮件")))
         menu.addSeparator()
-        menu.addAction(self._action("设置…", lambda *_: self.show_preferences()))
+        menu.addAction(self._action("这个邮箱的设置…", lambda *_: self.edit_account(account_id)))
         menu.addAction(self._action("删除这个账户…", lambda *_: self._delete_account(account_id)))
 
     def _folder_menu(self, menu: QMenu, folder_id: int):
@@ -887,11 +887,11 @@ class MainWindow(QMainWindow):
         acc = self.store.account(account_id)
         if acc is None:
             return
-        task = workers.submit(workers.sync_account, self.store, account_id, 3650)
+        task = workers.submit(workers.sync_account, self.store, account_id, 0)
         self._track(task)
         self._new_total = 0
         self._codes = []
-        self.set_status(f"正在补收 {acc['email']} 的历史邮件（近 10 年）…")
+        self.set_status(f"正在补收 {acc['email']} 的全部历史邮件（服务器上有多少收多少）…")
         task.signals.progress.connect(self.set_status)
         task.signals.done.connect(self._on_sync_done)
         task.signals.failed.connect(lambda m, e=acc["email"]: self._on_sync_fail(e, m))
@@ -1932,17 +1932,26 @@ class MainWindow(QMainWindow):
             if acc_id:
                 self.sync_account(acc_id)
 
-    def edit_account(self):
+    def edit_account(self, account_id: int | None = None):
+        """文件菜单和账户右键都走这里：一个窗口里能看所有账户，默认停在指定的那个。"""
         accounts = self.store.accounts()
         if not accounts:
             self.add_account()
             return
-        current = self.current_row["account_id"] if self.current_row else accounts[0]["id"]
-        acc = self.store.account(current)
-        dlg = AccountDialog(self.store, dict(acc), self)
-        if dlg.exec():
+        if account_id is None:
+            account_id = self.current_row["account_id"] if self.current_row else accounts[0]["id"]
+        dlg = AccountsDialog(self.store, int(account_id), self)
+        changed = {"any": False}
+
+        def on_changed():
+            changed["any"] = True
             self.reload_sidebar()
-            self.sync_account(current)
+
+        dlg.changed.connect(on_changed)
+        dlg.exec()
+        if changed["any"]:
+            self.reload_messages()
+            self.sync_account(int(account_id))
 
     def manage_rules(self):
         dlg = RulesDialog(self.store, self)

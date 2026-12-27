@@ -18,6 +18,41 @@ from .rules import run_rules
 ROLE_SYNC = {"inbox", "sent", "drafts", "junk", "trash", "archive"}
 
 
+def flags_of(raw) -> dict:
+    """把服务器返回的 FLAGS 拆开：已读、星标、已回复，外加自定义关键词（标签/分组）。
+
+    raw 可能是 "\\Seen \\Flagged" 这样的字符串，也可能是 imaplib 给的 (
+    "\\Seen", "$label1") 元组，两种都吃。
+    """
+    if isinstance(raw, (list, tuple)):
+        tokens = [str(x) for x in raw]
+    else:
+        tokens = (str(raw or "").replace("(", " ").replace(")", " ")).split()
+    seen = flagged = answered = draft = 0
+    labels: list[str] = []
+    for token in tokens:
+        t = token.strip().strip(",").strip('"')
+        if not t:
+            continue
+        low = t.lower()
+        if low == "\\seen":
+            seen = 1
+        elif low == "\\flagged":
+            flagged = 1
+        elif low == "\\answered":
+            answered = 1
+        elif low == "\\draft":
+            draft = 1
+        elif t.startswith("\\"):
+            continue          # \Recent \Deleted 这类系统标记，不用存
+        elif t.startswith("$"):
+            continue          # $label1 / $NotJunk 这种服务商内部关键字，名字没意义，不当标签显示
+        else:
+            labels.append(t)  # 服务器上的自定义关键词（标签、分组）
+    return {"seen": seen, "flagged": flagged, "answered": answered,
+            "draft": draft, "labels": ",".join(labels)}
+
+
 class TaskSignals(QObject):
     progress = pyqtSignal(str)
     done = pyqtSignal(dict)
@@ -61,7 +96,8 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
     if not acc:
         raise MailError("账户不存在")
     acc["password"] = secret.decrypt(acc.get("secret") or "")
-    span = int(days or acc.get("sync_days") or 30)
+    # 0 / 负数 = 收全部邮件；老账户没设过这个值时按全部算，免得只收到一小截
+    span = int(days) if days is not None else int(acc.get("sync_days") or 0)
 
     say(f"正在连接 {acc['email']} …")
     sess = ImapSession(acc).open()
@@ -100,13 +136,12 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
                 continue
             headers = sess.fetch_headers(fresh, progress=lambda a, b: say(f"「{info['display']}」{a}/{b}"))
             for h in headers:
-                if "\\Deleted" in (h.get("flags") or []):
+                marks = flags_of(h.get("flags"))
+                if "\\Deleted" in (str(h.get("flags") or "")):
                     # 服务器上已经打上删除标记的（移进已删除后 expunge 还没生效之类），
                     # 不能再拉回本地，否则用户会觉得「删掉的信过一会又冒出来」
                     continue
                 meta = parse_header_block(h["raw_header"])
-                seen = 1 if "\\Seen" in h["flags"] else 0
-                flagged = 1 if "\\Flagged" in h["flags"] else 0
                 rec = {
                     "account_id": account_id,
                     "folder_id": info["id"],
@@ -119,8 +154,11 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
                     "cc_addrs": meta["cc_addrs"],
                     "date_ts": meta["date_ts"] or h["internal_date"] or int(time.time()),
                     "size": h["size"],
-                    "seen": seen,
-                    "flagged": flagged,
+                    # 服务器上的标记原样带过来：已读、星标、已回复，自定义关键词当标签留着
+                    "seen": marks["seen"],
+                    "flagged": marks["flagged"],
+                    "answered": marks["answered"],
+                    "labels": marks["labels"],
                     "has_attachment": h["has_attachment"],
                     "snippet": "",
                 }

@@ -238,10 +238,14 @@ class ImapSession:
         return data
 
     def search_since(self, days: int) -> list[int]:
+        """按日期收信；days<=0 表示「全部邮件」，不按日期过滤，服务器上有多少收多少。"""
         assert self.conn is not None
-        since = datetime.date.today() - datetime.timedelta(days=max(days, 1))
-        stamp = f"{since.day:02d}-{MONTHS[since.month - 1]}-{since.year}"
-        typ, data = self.conn.uid("SEARCH", None, f"(SINCE {stamp})")
+        if int(days or 0) <= 0:
+            typ, data = self.conn.uid("SEARCH", None, "ALL")
+        else:
+            since = datetime.date.today() - datetime.timedelta(days=max(int(days), 1))
+            stamp = f"{since.day:02d}-{MONTHS[since.month - 1]}-{since.year}"
+            typ, data = self.conn.uid("SEARCH", None, f"(SINCE {stamp})")
         if typ != "OK":
             return []
         raw = data[0] or b""

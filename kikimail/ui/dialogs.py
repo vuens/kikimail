@@ -6,12 +6,12 @@ import os
 import re
 import time
 
-from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPalette
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
     QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-    QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem,
+    QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
     QTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -21,9 +21,21 @@ from ..mailparse import fmt_full_date
 from ..netmail import ROLE_LABEL
 from ..rules import ACTIONS, FIELDS, OPS, describe_rule
 from ..version import APP_NAME, APP_NAME_CN, APP_BUILD, APP_VERSION
+from .widgets import dot_icon
 
 
 # ------------------------------------------------------------------ 账户
+
+# 收信范围：0 表示服务器上有多少收多少（SEARCH ALL），其余按天算
+SYNC_SPANS = [
+    ("全部邮件（服务器上有多少收多少）", 0),
+    ("最近 30 天", 30),
+    ("最近 1 年", 365),
+    ("最近 2 年", 730),
+    ("最近 3 年", 1095),
+    ("最近 5 年", 1825),
+    ("最近 10 年", 3650),
+]
 class OAuthClientsDialog(QDialog):
     """填 Google / Microsoft 的 OAuth 客户端 ID。只填一次，全机账户共用。"""
 
@@ -110,7 +122,10 @@ class OAuthClientsDialog(QDialog):
 
 
 class AccountDialog(QDialog):
-    def __init__(self, store, account: dict | None = None, parent=None):
+    # 嵌在多账户设置窗口里时，保存完只发信号，不关自己
+    saved = pyqtSignal(int)
+
+    def __init__(self, store, account: dict | None = None, parent=None, embedded: bool = False):
         super().__init__(parent)
         self.store = store
         self.account = dict(account) if account else None
@@ -118,26 +133,38 @@ class AccountDialog(QDialog):
         self._task = None
         self._flow = None
         self._oauth = None
-        self.setWindowTitle(("编辑账户" if account else "添加邮箱账户") + f" · {APP_NAME}")
-        self.setMinimumWidth(560)
+        self.embedded = embedded
+        self.sync_days_value = 0
+        if embedded:
+            self.setWindowFlags(Qt.WindowType.Widget)   # 当普通控件用
+        else:
+            self.setWindowTitle(("编辑账户" if account else "添加邮箱账户") + f" · {APP_NAME}")
+            self.setMinimumWidth(560)
         self._build()
         if account:
             self._load(account)
 
     def _build(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(22, 20, 22, 18)
+        if self.embedded:
+            root.setContentsMargins(6, 4, 6, 8)
+        else:
+            root.setContentsMargins(22, 20, 22, 18)
         root.setSpacing(12)
 
-        title = QLabel("编辑邮箱账户" if self.account else "添加邮箱账户")
-        title.setObjectName("h1")
-        root.addWidget(title)
-        tip = QLabel("支持 Gmail、Outlook / Live / Hotmail、QQ、163、126、iCloud、自定义 IMAP 等。"
-                     "Gmail 与 Outlook 系列可以直接点「授权登录」弹浏览器授权，不用密码；"
-                     "密码只在本机加密保存。")
-        tip.setObjectName("sub")
-        tip.setWordWrap(True)
-        root.addWidget(tip)
+        tip_text = ("支持 Gmail、Outlook / Live / Hotmail、QQ、163、126、iCloud、自定义 IMAP 等。"
+                    "Gmail 与 Outlook 系列可以直接点「授权登录」弹浏览器授权，不用密码；"
+                    "密码只在本机加密保存。")
+        if not self.embedded:
+            title = QLabel("编辑邮箱账户" if self.account else "添加邮箱账户")
+            title.setObjectName("h1")
+            root.addWidget(title)
+            tip = QLabel(tip_text)
+            tip.setObjectName("sub")
+            tip.setWordWrap(True)
+            root.addWidget(tip)
+        else:
+            self.setToolTip(tip_text)
 
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
@@ -172,9 +199,10 @@ class AccountDialog(QDialog):
         self.smtp_port.setValue(465)
         self.smtp_mode = QComboBox()
         self.smtp_mode.addItems(["SSL（465）", "STARTTLS（587）"])
-        self.sync_days = QSpinBox()
-        self.sync_days.setRange(1, 3650)
-        self.sync_days.setValue(30)
+        self.sync_span = QComboBox()
+        for label, days in SYNC_SPANS:
+            self.sync_span.addItem(label, days)
+        self.sync_span.setCurrentIndex(0)   # 默认收全部，免得只收到最近一小截
         self.signature = QPlainTextEdit()
         self.signature.setFixedHeight(64)
         self.signature.setPlaceholderText("签名（可选）")
@@ -187,9 +215,11 @@ class AccountDialog(QDialog):
         smtp_row.addWidget(self.smtp_port)
         mode_row = QHBoxLayout()
         mode_row.addWidget(self.smtp_mode)
-        mode_row.addWidget(QLabel("同步最近"))
-        mode_row.addWidget(self.sync_days)
-        mode_row.addWidget(QLabel("天"))
+        sync_row = QHBoxLayout()
+        sync_row.addWidget(self.sync_span)
+        sync_hint = QLabel("选「全部邮件」才收服务器上的老信")
+        sync_hint.setObjectName("sub")
+        sync_row.addWidget(sync_hint, 1)
 
         form.addRow("邮箱地址", self.email)
         form.addRow("显示名称", self.display)
@@ -202,6 +232,7 @@ class AccountDialog(QDialog):
         form.addRow("IMAP 服务器", self._wrap(imap_row))
         form.addRow("SMTP 服务器", self._wrap(smtp_row))
         form.addRow("发信加密", self._wrap(mode_row))
+        form.addRow("收信范围", self._wrap(sync_row))
         form.addRow("签名", self.signature)
 
         # 账户颜色：每个账户一个圆点色，默认自动挑没被占用的
@@ -240,11 +271,12 @@ class AccountDialog(QDialog):
         self.btn_save = QPushButton("保存")
         self.btn_save.setObjectName("primary")
         self.btn_save.clicked.connect(self.on_save)
-        btn_cancel = QPushButton("取消")
-        btn_cancel.clicked.connect(self.reject)
         buttons.addWidget(self.btn_test)
         buttons.addStretch(1)
-        buttons.addWidget(btn_cancel)
+        if not self.embedded:
+            btn_cancel = QPushButton("取消")
+            btn_cancel.clicked.connect(self.reject)
+            buttons.addWidget(btn_cancel)
         buttons.addWidget(self.btn_save)
         root.addLayout(buttons)
 
@@ -294,7 +326,8 @@ class AccountDialog(QDialog):
         self.smtp_host.setText(acc.get("smtp_host", ""))
         self.smtp_port.setValue(int(acc.get("smtp_port") or 465))
         self.smtp_mode.setCurrentIndex(1 if int(acc.get("starttls") or 0) else 0)
-        self.sync_days.setValue(int(acc.get("sync_days") or 30))
+        self.sync_days_value = int(acc.get("sync_days") or 0)
+        self.set_sync_span(self.sync_days_value)
         self.signature.setPlainText(acc.get("signature") or "")
         self.email.setReadOnly(False)
         prov = (acc.get("oauth") or "").strip()
@@ -307,6 +340,16 @@ class AccountDialog(QDialog):
             info = oauth.load_token(acc.get("oauth_secret") or "")
             who = (info or {}).get("email") or acc.get("email") or ""
             self.oauth_state.setText(f"✅ 已授权：{who}")
+
+    # --- 收信范围
+    def set_sync_span(self, days: int):
+        """把库里的天数映射到下拉里的选项；老账户存的是别的天数就临时加一项。"""
+        days = int(days or 0)
+        idx = self.sync_span.findData(days)
+        if idx < 0:
+            self.sync_span.addItem(f"最近 {days} 天", days)
+            idx = self.sync_span.findData(days)
+        self.sync_span.setCurrentIndex(max(0, idx))
 
     # --- 授权登录
     def _refresh_oauth_label(self):
@@ -392,7 +435,7 @@ class AccountDialog(QDialog):
             "username": email,
             "color": self.color_value or DEFAULT_COLORS[0],
             "signature": self.signature.toPlainText().strip(),
-            "sync_days": self.sync_days.value(),
+            "sync_days": int(self.sync_span.currentData() or 0),
         }
         if password:
             data["secret"] = secret.encrypt(password)
@@ -449,7 +492,126 @@ class AccountDialog(QDialog):
         data.pop("password", None)
         acc_id = self.store.save_account(data)
         self.accepted_id = acc_id
-        self.accept()
+        if self.embedded:
+            self.status.setText(f"✅ 已保存：{data['email']}")
+            self.saved.emit(int(acc_id))
+        else:
+            self.accept()
+
+
+# ------------------------------------------------------------------ 多账户设置
+class AccountsDialog(QDialog):
+    """邮箱设置：左边一列账户，右边是这个账户的设置（多个账户一个窗口里改完）。"""
+
+    changed = pyqtSignal()
+
+    def __init__(self, store, current_id: int | None = None, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.setWindowTitle(f"邮箱设置 · {APP_NAME}")
+        self.resize(900, 620)
+        self._panels: list[AccountDialog] = []
+        self._build()
+        self.reload_list(current_id)
+
+    def _build(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(12)
+
+        title_row = QHBoxLayout()
+        title = QLabel("邮箱设置")
+        title.setObjectName("h1")
+        title_row.addWidget(title)
+        title_row.addStretch(1)
+        btn_close = QPushButton("完成")
+        btn_close.clicked.connect(self.accept)
+        title_row.addWidget(btn_close)
+        root.addLayout(title_row)
+
+        body = QHBoxLayout()
+        body.setSpacing(14)
+
+        left = QVBoxLayout()
+        left.setSpacing(8)
+        self.list = QListWidget()
+        self.list.setFixedWidth(244)
+        self.list.setIconSize(QSize(14, 14))
+        self.list.currentRowChanged.connect(self._on_row)
+        left.addWidget(self.list, 1)
+        btn_add = QPushButton("＋ 添加邮箱")
+        btn_add.setObjectName("primary")
+        btn_add.clicked.connect(self._add_account)
+        left.addWidget(btn_add)
+        body.addLayout(left)
+
+        self.stack = QStackedWidget()
+        body.addWidget(self.stack, 1)
+        root.addLayout(body, 1)
+
+    # --- 列表 <-> 右侧面板
+    @staticmethod
+    def _label_of(acc) -> str:
+        """列表里只放名字（有备注名用备注名，否则用邮箱地址），太长的中间省略，完整地址进 tooltip。"""
+        acc = dict(acc)
+        name = (acc.get("display_name") or "").strip()
+        text = name or (acc.get("email") or "")
+        return text if len(text) <= 24 else text[:22] + "…"
+
+    def reload_list(self, select_id: int | None = None):
+        self.list.clear()
+        for i in reversed(range(self.stack.count())):
+            w = self.stack.widget(i)
+            self.stack.removeWidget(w)
+            w.setParent(None)
+            w.deleteLater()
+        self._panels = []
+        keep_row = -1
+        for acc in self.store.accounts():
+            acc = dict(acc)
+            item = QListWidgetItem(dot_icon(acc["color"] or DEFAULT_COLORS[0]), self._label_of(acc))
+            item.setData(Qt.ItemDataRole.UserRole, int(acc["id"]))
+            tip = acc.get("email") or ""
+            name = (acc.get("display_name") or "").strip()
+            if name and name != tip:
+                tip = f"{name}\n{tip}"
+            item.setToolTip(tip)
+            self.list.addItem(item)
+            panel = AccountDialog(self.store, dict(acc), self, embedded=True)
+            panel.saved.connect(self._on_saved)
+            self.stack.addWidget(panel)
+            self._panels.append(panel)
+            if select_id and int(acc["id"]) == int(select_id):
+                keep_row = self.list.count() - 1
+        if self.list.count() == 0:
+            empty = QLabel("还没有邮箱账户。\n点下面的「＋ 添加邮箱」加一个，"
+                           "支持 Gmail / Outlook / Live / QQ / 163 / iCloud 和自定义 IMAP。")
+            empty.setObjectName("sub")
+            empty.setWordWrap(True)
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.stack.addWidget(empty)
+            self.stack.setCurrentIndex(0)
+            return
+        self.list.setCurrentRow(keep_row if keep_row >= 0 else 0)
+
+    def _on_row(self, row: int):
+        if 0 <= row < self.stack.count():
+            self.stack.setCurrentIndex(row)
+
+    def _on_saved(self, acc_id: int):
+        acc = self.store.account(int(acc_id))
+        if acc is not None:
+            for i in range(self.list.count()):
+                if int(self.list.item(i).data(Qt.ItemDataRole.UserRole)) == int(acc_id):
+                    self.list.item(i).setText(self._label_of(dict(acc)))
+                    break
+        self.changed.emit()
+
+    def _add_account(self):
+        dlg = AccountDialog(self.store, None, self)
+        if dlg.exec():
+            self.reload_list(getattr(dlg, "accepted_id", None))
+            self.changed.emit()
 
 
 # ------------------------------------------------------------------ 规则

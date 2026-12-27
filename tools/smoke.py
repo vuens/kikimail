@@ -17,13 +17,13 @@ os.environ["KIKIMAIL_HOME"] = tempfile.mkdtemp(prefix="kikimail-smoke-")
 
 from PyQt6.QtCore import QCoreApplication, QPoint, Qt  # noqa: E402
 from PyQt6.QtGui import QFont  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from kikimail import workers  # noqa: E402
 from kikimail.db import Store  # noqa: E402
 from kikimail.demo import seed  # noqa: E402
 from kikimail.ui.dialogs import (  # noqa: E402
-    AttachmentsDialog, ComposeDialog, PreferencesDialog, ShortcutsDialog,
+    AccountsDialog, AttachmentsDialog, ComposeDialog, PreferencesDialog, ShortcutsDialog,
 )
 from kikimail.ui.main_window import MainWindow  # noqa: E402
 from kikimail.ui.widgets import badge_icon  # noqa: E402
@@ -235,6 +235,27 @@ def main() -> int:
     check("展开的是最上面那封", first_id == 0 or f"km-hide:{first_id}" in html, str(first_id))
     win.set_group_mode("thread")
     pump(6)
+
+    # 多账户设置窗口：一个窗口列全部账户，传入哪个账户就停在哪个
+    accs = store.accounts()
+    dlg = AccountsDialog(store, int(accs[-1]["id"]), win)
+    pump(4)
+    check("邮箱设置窗口列出全部账户", dlg.list.count() == len(accs), f"{dlg.list.count()}/{len(accs)}")
+    picked = dlg.list.currentItem()
+    check("邮箱设置窗口停在传入的账户", picked is not None
+          and int(picked.data(Qt.ItemDataRole.UserRole)) == int(accs[-1]["id"]))
+    check("邮箱设置窗口右侧面板跟着切", dlg.stack.currentIndex() == len(accs) - 1,
+          f"{dlg.stack.currentIndex()}")
+    dlg.list.setCurrentRow(0)
+    pump(4)
+    check("点左边另一个账户右侧也换", dlg.stack.currentIndex() == 0, f"{dlg.stack.currentIndex()}")
+    panel = dlg.stack.currentWidget()
+    check("右侧面板是内嵌账户设置", panel is not None and getattr(panel, "embedded", False) is True)
+    check("内嵌面板没有取消按钮（保存即生效）",
+          all(b.text() != "取消" for b in panel.findChildren(QPushButton)),
+          str([b.text() for b in panel.findChildren(QPushButton)]))
+    dlg.close()
+    pump(2)
 
     win.close()
     print()
