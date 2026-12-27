@@ -24,8 +24,9 @@ from kikimail import lock, tts, urlsafe, workers  # noqa: E402
 from kikimail.db import Store  # noqa: E402
 from kikimail.demo import seed  # noqa: E402
 from kikimail.ui.dialogs import (  # noqa: E402
-    AccountsDialog, AttachmentsDialog, CloudFilesDialog, ComposeDialog, LinkCheckDialog,
-    PreferencesDialog, RecentDialog, RuleEditDialog, RulesDialog, ShortcutsDialog, WebDavDialog,
+    AccountDialog, AccountsDialog, AttachmentsDialog, CloudFilesDialog, ComposeDialog,
+    LinkCheckDialog, PreferencesDialog, RecentDialog, RuleEditDialog, RulesDialog,
+    ShortcutsDialog, WebDavDialog,
 )
 from kikimail.ui import export, theme  # noqa: E402
 from kikimail.ui.main_window import MainWindow  # noqa: E402
@@ -671,6 +672,20 @@ def main() -> int:
               f"{parent_folder.isExpanded()} {win._expanded_folders}")
         win._on_tree_double_clicked(parent_folder, 0)
         check("再双击一次又合上", not parent_folder.isExpanded() and fid not in win._expanded_folders)
+
+    # 显示名称默认取 @ 前面那段，别把整串邮箱当成人名
+    adlg = AccountDialog(store, None, win)
+    adlg.email.setText("user.b@example.com")
+    adlg._fill_provider()
+    check("显示名称默认是 @ 前面那段", adlg.display.text() == "demo", adlg.display.text())
+    adlg.display.setText("演示用户")
+    adlg.email.setText("other@gmail.com")
+    adlg._fill_provider()
+    check("自己改过的名字不被覆盖", adlg.display.text() == "演示用户", adlg.display.text())
+    adlg.close()
+    adlg2 = AccountDialog(store, {"id": 999, "email": "a@b.com", "display_name": "a@b.com"}, win)
+    check("老数据存成整串邮箱时给出 @ 前面那段", adlg2.display.text() == "a", adlg2.display.text())
+    adlg2.close()
 
     win.close()
     print()

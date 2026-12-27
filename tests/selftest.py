@@ -1996,6 +1996,17 @@ def test_1249():
           str(urlsafe_rows))
 
 
+def test_1250():
+    print("▶ test_1250")
+    from kikimail.ui.dialogs import AccountDialog
+
+    check("显示名称默认取 @ 前面那段",
+          AccountDialog._default_display("user.b@example.com") == "demo")
+    check("没有 @ 就原样给",
+          AccountDialog._default_display("  localonly ") == "localonly")
+    check("空邮箱给空串", AccountDialog._default_display("") == "")
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
@@ -2005,7 +2016,7 @@ def main() -> int:
                test_body_prefetch, test_account_order, test_folder_display,
                test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
                test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark, test_1243,
-               test_1245, test_1246, test_1247, test_1248, test_1249):
+               test_1245, test_1246, test_1247, test_1248, test_1249, test_1250):
         print(f"▶ {fn.__name__}")
         fn()
     print()

@@ -716,6 +716,12 @@ class AccountDialog(QDialog):
         return w
 
     # --- 数据
+    @staticmethod
+    def _default_display(email: str) -> str:
+        """显示名称的默认值：取 @ 前面那段，别把整串邮箱当成人名。"""
+        email = (email or "").strip()
+        return email.split("@")[0] if "@" in email else email
+
     def _fill_provider(self):
         email = self.email.text().strip()
         if not email or self._manual:
@@ -730,12 +736,23 @@ class AccountDialog(QDialog):
         hint = preset.get("hint") or ""
         self.provider_hint.setText(hint)
         self.provider_hint.setVisible(bool(hint))   # 空着就藏起来，别在表单里留一大块空洞
-        if not self.display.text().strip():
-            self.display.setText(email.split("@")[0])
+        # 显示名称只默认 @ 前面那段；用户自己改过就不再动
+        local = self._default_display(email)
+        current = self.display.text().strip()
+        auto = getattr(self, "_auto_display", "")
+        if not current or current == email or (auto and current == auto):
+            self.display.setText(local)
+            self._auto_display = local
 
     def _load(self, acc: dict):
         self.email.setText(acc.get("email", ""))
-        self.display.setText(acc.get("display_name", ""))
+        auto = self._default_display(acc.get("email", ""))
+        saved = (acc.get("display_name") or "").strip()
+        # 老数据里显示名称被存成了整串邮箱，编辑时直接换成 @ 前面那段
+        if saved and saved == (acc.get("email") or "").strip():
+            saved = auto
+        self.display.setText(saved)
+        self._auto_display = auto if saved == auto else ""
         self.password.setPlaceholderText("已保存（留空则不修改）")
         self.imap_host.setText(acc.get("imap_host", ""))
         self.imap_port.setValue(int(acc.get("imap_port") or 993))
