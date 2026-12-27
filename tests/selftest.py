@@ -1748,27 +1748,24 @@ def test_1243():
     check("取回结果带大小", res.get("size") == 3, str(res))
     server.shutdown()
 
-    # --- BOCE 只申请一个接口（微信拦截）时也要能用
+    # --- BOCE 只申请一个接口时也要能用
     from kikimail import urlsafe
 
     real_boce = urlsafe._boce
 
     def fake_boce(kind, hosts, key, timeout=20):
-        if kind == "qq":
+        if kind == "wall":
             raise urlsafe.UrlSafeError("BOCE 报错：接口没有权限")
         return {h: 1 for h in hosts}
 
     urlsafe._boce = fake_boce
     try:
         info = urlsafe.boce_check(["a.com"], "k")
-        check("只申请微信接口也能出结果",
-              info["a.com"]["wechat"] == 1 and info["a.com"]["checked"] == ["wechat"], str(info))
+        check("只开通一个 BOCE 接口也能出结果",
+              info["a.com"]["blacklist"] == 1 and info["a.com"]["checked"] == ["blacklist"], str(info))
         row_tmp = [{"url": "https://a.com/x", "host": "a.com", "level": urlsafe.SAFE, "reasons": []}]
         merged = urlsafe.merge_cloud(row_tmp, {"a.com": info["a.com"]})
-        check("只查了微信就按「微信 能正常打开」说",
-              any("微信" in r for r in merged[0]["reasons"]), str(merged[0]["reasons"]))
-        check("没查的 QQ 不会被说成正常",
-              not any("QQ" in r for r in merged[0]["reasons"]), str(merged[0]["reasons"]))
+        check("备案黑名单正常时不额外吓人", merged[0]["level"] == urlsafe.SAFE, str(merged[0]))
     finally:
         urlsafe._boce = real_boce
 
@@ -1957,6 +1954,48 @@ def test_1248():
         webdav.WebDavClient._request = real
 
 
+def test_1249():
+    print("▶ test_1249")
+    from kikimail import urlsafe
+
+    rows = [{"url": "https://bad.test/x", "host": "bad.test", "level": urlsafe.SAFE, "reasons": []}]
+    merged = urlsafe.merge_cloud(rows, {"bad.test": {"vt": {"malicious": 7, "suspicious": 1,
+                                                            "harmless": 60, "checked": True}}})
+    check("VirusTotal 有恶意引擎就判有风险", merged[0]["level"] == urlsafe.RISK, str(merged[0]))
+    check("原因里写明引擎数", any("VirusTotal" in r and "7" in r for r in merged[0]["reasons"]),
+          str(merged[0]["reasons"]))
+
+    rows2 = [{"url": "https://ok.test/x", "host": "ok.test", "level": urlsafe.SAFE, "reasons": []}]
+    merged2 = urlsafe.merge_cloud(rows2, {"ok.test": {"vt": {"malicious": 0, "suspicious": 0,
+                                                              "harmless": 70, "checked": True}}})
+    check("引擎都说没事就保持安全", merged2[0]["level"] == urlsafe.SAFE, str(merged2[0]))
+    check("干净也给一句说明", any("未发现恶意" in r for r in merged2[0]["reasons"]),
+          str(merged2[0]["reasons"]))
+
+    rows3 = [{"url": "https://w.test/x", "host": "w.test", "level": urlsafe.SAFE, "reasons": []}]
+    merged3 = urlsafe.merge_cloud(rows3, {"w.test": {"wall": 1, "checked": ["wall"]}})
+    check("BOCE 说被墙也判有风险", merged3[0]["level"] == urlsafe.RISK, str(merged3[0]))
+
+    try:
+        urlsafe.vt_check(["a.com"], "")
+        check("没填 VirusTotal key 要报错", False)
+    except urlsafe.UrlSafeError as exc:
+        check("没填 VirusTotal key 要报错", "VirusTotal" in str(exc), str(exc))
+
+    # check_text：填了 vt_key 但没网/没有记录时，不崩、只跑本地
+    class _Store:
+        def __init__(self):
+            self.data = {"urlsafe_enabled": "1", "urlsafe_cloud": "1", "vt_key": "",
+                         "boce_key": ""}
+
+        def get_setting(self, key, default=""):
+            return self.data.get(key, default)
+
+    urlsafe_rows = urlsafe.check_text("<a href='https://a.com/x'>x</a>", _Store())
+    check("没填任何 key 时只跑本地规则", len(urlsafe_rows) == 1 and "cloud" not in urlsafe_rows[0],
+          str(urlsafe_rows))
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
@@ -1966,7 +2005,7 @@ def main() -> int:
                test_body_prefetch, test_account_order, test_folder_display,
                test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
                test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark, test_1243,
-               test_1245, test_1246, test_1247, test_1248):
+               test_1245, test_1246, test_1247, test_1248, test_1249):
         print(f"▶ {fn.__name__}")
         fn()
     print()

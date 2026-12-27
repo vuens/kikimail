@@ -2112,21 +2112,28 @@ class PreferencesDialog(QDialog):
         self.variant.setCurrentIndex(max(0, index))
         form.addRow("配色方案", self.variant)
 
-        # 链接安全检查：本地规则免费；填了 BOCE 的 key 才查 QQ / 微信拦截
+        # 链接安全检查：本地规则免费；填了 key 才联网查恶意站（VirusTotal）/ 是否被墙（BOCE）
         self.urlsafe_local = QCheckBox("启用本地规则（不联网）")
         self.urlsafe_local.setChecked(self.store.get_setting("urlsafe_enabled", "1") == "1")
-        self.urlsafe_cloud = QCheckBox("再查 QQ / 微信拦截（BOCE，按次计费）")
+        self.urlsafe_cloud = QCheckBox("再查云端威胁情报（恶意 / 钓鱼网站）")
         self.urlsafe_cloud.setChecked(self.store.get_setting("urlsafe_cloud", "0") == "1")
         self.urlsafe_cloud.setToolTip(
-            "只申请了其中一个接口也能用：另一个会报错跳过，照常用查得到的判。\n"
-            "单价按「波点/域名/次」算，一封邮件里每个域名各扣一次。")
+            "填了 VirusTotal 的 key：按域名查 70+ 家引擎有没有判它恶意/钓鱼（免费 key 每分钟 4 次）。\n"
+            "填了 BOCE 的 key：再看它有没有被运营商/防火墙拦掉、在不在工信部备案黑名单。\n"
+            "两个都填就一起查；不勾这一项就只跑本地规则，一个字都不往外发。")
         form.addRow("链接安全检查", self.urlsafe_local)
         form.addRow("", self.urlsafe_cloud)
+        self.vt_key = QLineEdit(self.store.get_setting("vt_key", ""))
+        self.vt_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.vt_key.setPlaceholderText("可选：virustotal.com 免费申请后填这里，用来判恶意/钓鱼")
+        self.vt_key.setToolTip("VirusTotal 的 API Key（virustotal.com → 头像 → API key，免费注册即得）。\n"
+                               "填了才会把邮件里的域名送去查「多少个引擎判它恶意」，这是真正的恶意网站拦截。")
+        form.addRow("VirusTotal key", self.vt_key)
         self.boce_key = QLineEdit(self.store.get_setting("boce_key", ""))
         self.boce_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.boce_key.setPlaceholderText("可选：boce.com 申请后填这里，留空就只跑本地规则")
-        self.boce_key.setToolTip("BOCE（拨测）的 API Key。勾了上面那项才会把邮件里的域名送去查"
-                                 "「QQ 拦截 / 微信拦截」，按次扣波点；不勾就只跑本地规则，不联网。")
+        self.boce_key.setPlaceholderText("可选：boce.com 的 key，只看是否被墙 / 备案黑名单")
+        self.boce_key.setToolTip("BOCE（拨测）的 API Key。勾了上面那项才会把域名送去查"
+                                 "「是否被墙 / 是否在备案黑名单」，按次扣波点；它没有钓鱼/木马查杀能力。")
         form.addRow("BOCE key", self.boce_key)
 
         # 云附件
@@ -2296,6 +2303,7 @@ class PreferencesDialog(QDialog):
         self.store.set_setting("sync_paused", "1" if self.paused.isChecked() else "0")
         self.store.set_setting("sync_on_start", "1" if self.sync_start.isChecked() else "0")
         self.store.set_setting("theme_variant", str(self.variant.currentData() or theme.DEFAULT_VARIANT))
+        self.store.set_setting("vt_key", (self.vt_key.text() or "").strip())
         self.store.set_setting("boce_key", (self.boce_key.text() or "").strip())
         self.store.set_setting("urlsafe_enabled", "1" if self.urlsafe_local.isChecked() else "0")
         self.store.set_setting("urlsafe_cloud", "1" if self.urlsafe_cloud.isChecked() else "0")
@@ -3326,7 +3334,8 @@ class LinkCheckDialog(QDialog):
         root.addWidget(head)
 
         note = QLabel("本地规则不联网：看 punycode 仿冒、IP 直连、「@」混淆、短链、可疑后缀、"
-                      "登录关键词这些。填了 BOCE 的 key 才会额外查「QQ / 微信拦截」。")
+                      "登录关键词这些。填了 VirusTotal 的 key 再查「多少引擎判它恶意/钓鱼」，"
+                      "填了 BOCE 的 key 再查「是否被墙 / 备案黑名单」。")
         note.setObjectName("sub")
         note.setWordWrap(True)
         root.addWidget(note)

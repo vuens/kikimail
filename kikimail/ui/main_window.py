@@ -2454,7 +2454,7 @@ class MainWindow(QMainWindow):
         CloudFilesDialog(self.store, self).exec()
 
     def check_links_current(self):
-        """检查当前这封邮件里的链接：先本地规则，配了 BOCE 再查 QQ / 微信拦截。"""
+        """检查当前这封邮件里的链接：先本地规则，配了 key 再查恶意站（VirusTotal）/是否被墙（BOCE）。"""
         row = self.current_row
         if not row:
             self.set_status("先选中一封邮件，再查里面的链接")

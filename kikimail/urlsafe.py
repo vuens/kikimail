@@ -1,8 +1,9 @@
-"""链接安全检测：先跑本地规则，需要时再查 QQ / 微信拦截。
+"""链接安全检测：先跑本地规则，需要时再查 VirusTotal 威胁情报 / BOCE 是否被墙。
 
 本地规则不联网、不花钱，覆盖邮件里最常见的钓鱼特征（punycode 冒充、IP 直连、
-"@" 混淆、短链、可疑后缀、登录关键词等）。填了 BOCE 的 key 之后，才会把域名送到
-api.boce.com 查「QQ 拦截 / 微信拦截」——这是唯一会往外发数据的地方，默认不启用。
+"@" 混淆、短链、可疑后缀、登录关键词等）。填了 VirusTotal 的 key，才把域名送去
+查「恶意 / 钓鱼」（70+ 引擎）；填了 BOCE 的 key，再补一条「有没有被运营商/防火墙
+拦掉、在不在工信部备案黑名单」——这两个是唯一会往外发数据的地方，默认都不启用。
 """
 
 from __future__ import annotations
@@ -156,6 +157,9 @@ def check_local(url: str) -> dict:
 
 
 # ------------------------------------------------------------------ BOCE 云查
+BOCE_LABELS = {"wall": "是否被墙", "blacklist": "备案黑名单"}
+
+
 def _boce(kind: str, hosts: list[str], key: str, timeout: int = 20) -> dict:
     if not hosts:
         return {}
@@ -185,10 +189,11 @@ def _boce(kind: str, hosts: list[str], key: str, timeout: int = 20) -> dict:
 
 
 def boce_check(hosts: list[str], key: str, timeout: int = 20) -> dict:
-    """查 QQ / 微信拦截，返回 {host: {"qq": 0|1|2|3, "wechat": ..., "checked": [...]}}。
+    """查「是否被运营商/防火墙拦截」和「是否在工信部备案黑名单」。
 
-    两个接口不必都申请：哪个报错（没申请、没额度）就跳过哪个，用另一个照常出结论，
-    checked 里只记真正查成功的，合并时按已查到的判「能正常打开」。
+    返回 {host: {"wall": 0|1, "blacklist": 1|2, "checked": [...]}}：
+    wall 0=正常、1=被墙；blacklist 1=正常、2=在黑名单。
+    两个接口不必都申请：哪个报错（没申请、没额度）就跳过哪个，另一个照常出结论。
     """
     key = (key or "").strip()
     if not key:
@@ -197,18 +202,25 @@ def boce_check(hosts: list[str], key: str, timeout: int = 20) -> dict:
     if not hosts:
         return {}
     hosts = hosts[:20]          # 接口一次最多 20 个域名
-    out: dict[str, dict] = {h: {"qq": 0, "wechat": 0} for h in hosts}
+    out: dict[str, dict] = {h: {"wall": 0, "blacklist": 1} for h in hosts}
     checked: list[str] = []
     errors: list[str] = []
-    for kind, label in (("wechat", "微信"), ("qq", "QQ")):
+    for kind in ("wall", "blacklist"):
         try:
             data = _boce(kind, hosts, key, timeout)
         except UrlSafeError as exc:
-            errors.append(f"{label}接口：{exc}")
+            errors.append(f"{BOCE_LABELS[kind]}接口：{exc}")
             continue
         checked.append(kind)
         for host in hosts:
-            out[host][kind] = int(data.get(host) or 0)
+            value = data.get(host)
+            if value is None:
+                continue
+            # wall 只有 0/1；blacklist 只有 1/2。怪值当"没给出结论"，不改写默认
+            try:
+                out[host][kind] = int(value)
+            except (TypeError, ValueError):
+                continue
     if not checked:
         raise UrlSafeError("；".join(errors) or "BOCE 没返回结果")
     for host in hosts:
@@ -216,24 +228,112 @@ def boce_check(hosts: list[str], key: str, timeout: int = 20) -> dict:
     return out
 
 
+# ------------------------------------------------------------------ VirusTotal 云查
+VT_DOMAIN_API = "https://www.virustotal.com/api/v3/domains/"
+
+
+def _vt_one(host: str, key: str, timeout: int = 15) -> dict | None:
+    """查一个域名；库里没有这条返回 None。"""
+    url = VT_DOMAIN_API + urllib.parse.quote(host, safe="")
+    req = urllib.request.Request(url, method="GET")
+    req.add_header("x-apikey", (key or "").strip())
+    req.add_header("Accept", "application/json")
+    req.add_header("User-Agent", "KikiMail-UrlSafe/1.0")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        if exc.code in (401, 403):
+            raise UrlSafeError("VirusTotal 的 key 不对或没权限（401/403）") from exc
+        if exc.code == 429:
+            raise UrlSafeError("VirusTotal 免费额度用完了（4 次/分钟），等一分钟再查") from exc
+        raise UrlSafeError(f"VirusTotal 返回 {exc.code}") from exc
+    except urllib.error.URLError as exc:
+        raise UrlSafeError(f"连不上 virustotal.com：{exc.reason}") from exc
+    except OSError as exc:
+        raise UrlSafeError(f"网络错误：{exc}") from exc
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    attrs = ((data.get("data") or {}).get("attributes") or {})
+    stats = attrs.get("last_analysis_stats") or {}
+    if not stats:
+        return None
+    return {
+        "malicious": int(stats.get("malicious") or 0),
+        "suspicious": int(stats.get("suspicious") or 0),
+        "harmless": int(stats.get("harmless") or 0),
+        "reputation": int(attrs.get("reputation") or 0),
+        "checked": True,
+    }
+
+
+def vt_check(hosts: list[str], key: str, timeout: int = 15) -> dict:
+    """按域名查 VirusTotal，返回 {host: {malicious, suspicious, ...}}。库里没记录的直接跳过。"""
+    key = (key or "").strip()
+    if not key:
+        raise UrlSafeError("没填 VirusTotal 的 key")
+    out: dict[str, dict] = {}
+    for host in list(dict.fromkeys(h for h in hosts if h))[:20]:
+        info = _vt_one(host, key, timeout)
+        if info:
+            out[host] = info
+    return out
+
+
 def merge_cloud(rows: list[dict], cloud: dict) -> list[dict]:
-    """把云查结果合进本地结果：官方口径 1=正常、2=被拦截、3=检测失败。只查了一个接口也照样判。"""
+    """把云查结果合进本地结果。
+
+    口径：VirusTotal「有 N 个引擎判恶意」→ 有风险，只有"可疑"→ 可疑；
+    BOCE wall 1=被墙、blacklist 2=在黑名单 → 有风险；
+    旧版 qq/wechat 1=正常 2=被拦截 3=检测失败（保留兼容）。
+    """
     names = {"qq": "QQ", "wechat": "微信"}
     for row in rows:
         info = cloud.get(row.get("host") or "")
         if not info:
             continue
         row["cloud"] = info
+        extra: list[str] = []
+        risk = False
+        warn = False
+
+        vt = info.get("vt") or {}
+        if vt.get("malicious"):
+            risk = True
+            extra.append(f"VirusTotal：{vt['malicious']} 个引擎判为恶意网站")
+        elif vt.get("suspicious"):
+            warn = True
+            extra.append(f"VirusTotal：{vt['suspicious']} 个引擎判为可疑")
+        elif vt.get("checked") and row.get("level") == SAFE:
+            extra.append("VirusTotal 未发现恶意记录")
+
+        if info.get("wall") == 1:
+            risk = True
+            extra.append("已被运营商/防火墙拦截（国内打不开）")
+        if info.get("blacklist") == 2:
+            risk = True
+            extra.append("在工信部备案黑名单里")
+
         checked = info.get("checked") or [k for k in ("qq", "wechat") if info.get(k)]
         marks = [f"已被 {names[k]} 拦截" for k in ("qq", "wechat") if info.get(k) == 2]
-        fails = [f"{names[k]}检测失败（服务器没给出结论）" for k in ("qq", "wechat") if info.get(k) == 3]
-        extra: list[str] = []
+        fails = [f"{names[k]}检测失败（服务器没给出结论）"
+                 for k in ("qq", "wechat") if info.get(k) == 3]
         if marks:
-            row["level"] = RISK
+            risk = True
             extra.extend(marks)
-        elif checked and all(info.get(k) == 1 for k in checked) and row["level"] == SAFE:
+        elif (checked and set(checked) <= {"qq", "wechat"} and not extra
+              and all(info.get(k) == 1 for k in checked) and row.get("level") == SAFE):
             extra.append(" / ".join(names[k] for k in checked) + " 能正常打开")
         extra.extend(fails)
+
+        if risk:
+            row["level"] = RISK
+        elif warn and row.get("level") == SAFE:
+            row["level"] = WARN
         if extra:
             row["reasons"] = list(row.get("reasons") or []) + extra
     return rows
@@ -242,7 +342,8 @@ def merge_cloud(rows: list[dict], cloud: dict) -> list[dict]:
 def check_text(text: str, store=None, use_cloud: bool = True) -> list[dict]:
     """正文 → 逐条链接的检测结果。
 
-    设置里关掉本地规则就整项不干活；云查还要额外勾上「查 QQ / 微信拦截」并填了 key。
+    设置里关掉本地规则就整项不干活；云查还要额外勾上那项，并至少填了
+    VirusTotal 或 BOCE 其中一个 key。
     """
     if store is not None and store.get_setting("urlsafe_enabled", "1") != "1":
         return []
@@ -252,19 +353,37 @@ def check_text(text: str, store=None, use_cloud: bool = True) -> list[dict]:
         return rows
     if store.get_setting("urlsafe_cloud", "0") != "1":
         return rows
-    key = (store.get_setting("boce_key", "") or "").strip()
-    if not key:
+    vt_key = (store.get_setting("vt_key", "") or "").strip()
+    boce_key = (store.get_setting("boce_key", "") or "").strip()
+    if not vt_key and not boce_key:
         return rows
     hosts = [r["host"] for r in rows if r.get("host") and not is_ip(r["host"])]
     if not hosts:
         return rows
-    try:
-        cloud = boce_check(hosts, key)
-    except UrlSafeError as exc:
-        for row in rows:
-            row["error"] = str(exc)
+    cloud: dict[str, dict] = {}
+    error = ""
+    if vt_key:
+        try:
+            for host, info in vt_check(hosts, vt_key).items():
+                cloud.setdefault(host, {})["vt"] = info
+        except UrlSafeError as exc:
+            error = str(exc)
+    if boce_key:
+        try:
+            for host, info in boce_check(hosts, boce_key).items():
+                cloud.setdefault(host, {}).update(info)
+        except UrlSafeError as exc:
+            error = (error + "；" if error else "") + str(exc)
+    if not cloud:
+        if error:
+            for row in rows:
+                row["error"] = error
         return rows
-    return merge_cloud(rows, cloud)
+    rows = merge_cloud(rows, cloud)
+    if error:
+        for row in rows:
+            row["error"] = error
+    return rows
 
 
 # ------------------------------------------------------------------ 汇总

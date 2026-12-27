@@ -535,7 +535,8 @@ def main() -> int:
     print("▶ P4c：系统设置新项 / 安全锁 / 暗黑正文 / 云附件空间用量")
     prefs4 = PreferencesDialog(store, win)
     check("设置里能开关本地规则", hasattr(prefs4, "urlsafe_local"))
-    check("设置里能开关 QQ/微信云查", hasattr(prefs4, "urlsafe_cloud"))
+    check("设置里能开关云端威胁情报", hasattr(prefs4, "urlsafe_cloud"))
+    check("VirusTotal key 输入框在", hasattr(prefs4, "vt_key"))
     check("BOCE key 位置留着", hasattr(prefs4, "boce_key"))
     check("设置里有云附件写备注开关", hasattr(prefs4, "cloud_note"))
     check("设置里有通知范围/提示音/勿扰时段",
