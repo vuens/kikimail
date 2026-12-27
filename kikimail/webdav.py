@@ -48,16 +48,16 @@ class WebDavClient:
         raw = f"{self.username}:{self.password}".encode("utf-8")
         return "Basic " + base64.b64encode(raw).decode("ascii")
 
-    def url(self, path: str = "") -> str:
+    def url(self, path: str = "", trailing: bool = False) -> str:
         path = (path or "").strip().strip("/")
         if not path:
             return self.base + "/"
         quoted = "/".join(urllib.parse.quote(seg) for seg in path.split("/"))
-        return f"{self.base}/{quoted}"
+        return f"{self.base}/{quoted}" + ("/" if trailing else "")
 
     def _request(self, method: str, path: str = "", data: bytes | None = None,
-                 headers: dict | None = None):
-        url = self.url(path)
+                 headers: dict | None = None, trailing: bool = False):
+        url = self.url(path, trailing)
         req = urllib.request.Request(url, data=data, method=method)
         auth = self._auth()
         if auth:
@@ -105,7 +105,7 @@ class WebDavClient:
         for i in range(len(parts)):
             sub = "/".join(parts[:i + 1])
             try:
-                with self._request("MKCOL", sub) as resp:
+                with self._request("MKCOL", sub, trailing=True) as resp:
                     if resp.status not in (200, 201, 204, 405):
                         raise WebDavError(f"新建目录失败：{resp.status}")
             except WebDavError as exc:
@@ -142,7 +142,8 @@ class WebDavClient:
         返回 {used, available, total}；服务器不报配额就抛错，界面上如实说"这台不给"。
         """
         with self._request("PROPFIND", path, data=_QUOTA_BODY,
-                           headers={"Depth": "0", "Content-Type": "application/xml"}) as resp:
+                           headers={"Depth": "0", "Content-Type": "application/xml"},
+                           trailing=True) as resp:
             raw = resp.read()
         try:
             root = ET.fromstring(raw)
@@ -171,15 +172,28 @@ class WebDavClient:
             return resp.read()
 
     def exists(self, path: str) -> bool:
-        try:
-            with self._request("PROPFIND", path, data=_PROPFIND_BODY,
-                               headers={"Depth": "0", "Content-Type": "application/xml"}) as resp:
-                return resp.status in (200, 207)
-        except WebDavError:
-            return False
+        for trailing in (False, True):
+            try:
+                with self._request("PROPFIND", path, data=_PROPFIND_BODY,
+                                   headers={"Depth": "0", "Content-Type": "application/xml"},
+                                   trailing=trailing) as resp:
+                    if resp.status in (200, 207):
+                        return True
+            except WebDavError:
+                continue
+        return False
 
     def delete(self, path: str):
-        with self._request("DELETE", path) as resp:
+        try:
+            with self._request("DELETE", path) as resp:
+                if resp.status not in (200, 204, 404):
+                    raise WebDavError(f"删除失败：{resp.status}")
+                return
+        except WebDavError as exc:
+            # 目录要带尾斜杠（nginx WebDAV 对不带 / 的集合回 409）
+            if not any(code in str(exc) for code in ("404", "409", "301")):
+                raise
+        with self._request("DELETE", path, trailing=True) as resp:
             if resp.status not in (200, 204, 404):
                 raise WebDavError(f"删除失败：{resp.status}")
 
@@ -187,7 +201,8 @@ class WebDavClient:
         """返回目录下（Depth:1）的文件名列表，目录本身不算。"""
         out: list[str] = []
         with self._request("PROPFIND", path, data=_PROPFIND_BODY,
-                           headers={"Depth": "1", "Content-Type": "application/xml"}) as resp:
+                           headers={"Depth": "1", "Content-Type": "application/xml"},
+                           trailing=True) as resp:
             raw = resp.read()
         try:
             root = ET.fromstring(raw)

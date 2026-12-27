@@ -1919,6 +1919,44 @@ def test_1247():
         webdav.urllib.request.urlopen = real
 
 
+def test_1248():
+    print("▶ test_1248")
+    from kikimail import webdav
+
+    client = webdav.WebDavClient("https://example.com")
+    check("根路径带尾斜杠", client.url("") == "https://example.com/")
+    check("普通路径不带尾斜杠", client.url("a/b") == "https://example.com/a/b")
+    check("目录路径带尾斜杠", client.url("a/b", True) == "https://example.com/a/b/")
+    check("中文路径逐段编码", "%E5%AD%98%E6%A1%A3" in client.url("存档/x"))
+
+    calls = []
+    real = webdav.WebDavClient._request
+
+    class _Fake:
+        status = 201
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, *args):
+            return b""
+
+    def fake(self, method, path="", data=None, headers=None, trailing=False):
+        calls.append((method, path, trailing))
+        return _Fake()
+
+    webdav.WebDavClient._request = fake
+    try:
+        client.mkcol("甲/乙")
+        check("MKCOL 逐级创建且集合带尾斜杠",
+              calls == [("MKCOL", "甲", True), ("MKCOL", "甲/乙", True)], calls)
+    finally:
+        webdav.WebDavClient._request = real
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
@@ -1928,7 +1966,7 @@ def main() -> int:
                test_body_prefetch, test_account_order, test_folder_display,
                test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
                test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark, test_1243,
-               test_1245, test_1246, test_1247):
+               test_1245, test_1246, test_1247, test_1248):
         print(f"▶ {fn.__name__}")
         fn()
     print()
