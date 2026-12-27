@@ -465,6 +465,25 @@ def test_oauth():
     except oauth.OAuthError:
         check("缺客户端 ID 应报错", True)
 
+    # 回调走 localhost：IPv4 与 IPv6 两条路都得接得住（系统解析顺序不确定）
+    flow = oauth.LoginFlow("google", "cid-test")
+    try:
+        url = flow.start()
+        check("回调地址用 localhost", flow.redirect_uri.startswith("http://localhost:"), flow.redirect_uri)
+        check("授权地址带同一回调", f"redirect_uri=http%3A%2F%2Flocalhost%3A{flow.port}" in url, url[:120])
+        import urllib.request
+        ok = []
+        for host in ("127.0.0.1", "[::1]"):
+            try:
+                req = f"http://{host}:{flow.port}/callback?code=abc&state={flow.state}"
+                urllib.request.urlopen(req, timeout=3).read()
+                ok.append(host)
+            except Exception as exc:
+                ok.append(f"{host} 失败：{exc}")
+        check("IPv4 与 IPv6 都能接回调", len([x for x in ok if "失败" not in x]) == 2, str(ok))
+    finally:
+        flow.stop()
+
 
 def test_rulepack():
     """规则包：仓库里的包能解析、校验拦得住坏规则、装进本地表能命中能停用。"""

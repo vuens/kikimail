@@ -2,8 +2,9 @@
 
 设计要点：
 - 走系统默认浏览器授权，绝不内嵌 WebView（Google 会以 disallowed_useragent 拒绝）。
-- 授权完成后浏览器跳回本机回环地址 http://127.0.0.1:<随机端口>/callback，
-  本进程临时起一个只响一次的 HTTP 服务接 code。
+- 授权完成后浏览器跳回本机回环地址 http://localhost:<随机端口>/callback，
+  本进程临时起一个只响一次的 HTTP 服务接 code（同时听 127.0.0.1 与 ::1，
+  免得系统把 localhost 解析成 IPv6 时接不到）。
 - PKCE（S256）全程使用；Google 桌面客户端还要 client_secret，微软公共客户端可留空。
 - 拿到的 refresh_token 交给 secret 模块加密后再落库。
 
@@ -17,6 +18,7 @@ import hashlib
 import json
 import re
 import secrets
+import socket
 import threading
 import time
 import urllib.error
@@ -61,13 +63,15 @@ PROVIDERS: dict[str, dict] = {
         "help": (
             "个人 Microsoft 账户（live.com / outlook.com / hotmail.com）已不能自己新建应用，"
             "点「新注册」只会提示「在目录外部创建应用程序的功能已被弃用」。两条路：\n"
-            "① 用已有应用：控制台 →「应用注册」→ 点开任意已有应用 →「身份验证」添加平台"
-            "「移动和桌面应用程序」、勾 http://127.0.0.1、打开「允许公共客户端流」；"
+            "① 用已有应用：控制台 →「应用注册」→ 点开任意已有应用 →「身份验证」→「添加平台」"
+            "→「移动和桌面应用程序」→ 勾上现成的 http://localhost → 拉到「高级设置」把"
+            "「允许公共客户端流」设成「是」→ 顶部保存；"
             "再到「API 权限」加 Office 365 Exchange Online 的委托权限 IMAP.AccessAsUser.All 与 SMTP.Send。\n"
             "② 新要目录：加入 M365 开发人员计划或注册 Azure，在新目录里「新注册」，"
             "账户类型选「任何组织目录中的账户和个人 Microsoft 账户」，其余同上。\n"
-            "平台一定选「移动和桌面应用程序」并加 http://127.0.0.1：只挂「Web」平台的话，"
-            "登录时会报 invalid_request: redirect_uri 无效。\n"
+            "回调地址是 http://localhost:端口/callback，微软按回环处理、忽略端口，所以只要勾了"
+            "http://localhost 就够；只挂「Web」平台没勾这一项的话，登录会报 invalid_request:"
+            " redirect_uri 无效。\n"
             "名字对照：门户里的「应用程序(客户端) ID」就是上面那格；「机密 ID」和"
             "「值」都是密钥（在「证书和密码」页生成），公共客户端用不上，不用填。"
         ),
@@ -298,6 +302,12 @@ class _CallbackHandler(BaseHTTPRequestHandler):
         pass
 
 
+class _V6CallbackServer(HTTPServer):
+    """只听 ::1 的回调服务：系统把 localhost 解析成 IPv6 时靠它接 code。"""
+
+    address_family = socket.AF_INET6
+
+
 class LoginFlow:
     """一次授权流程：start() 拿到浏览器地址，wait() 阻塞等结果。"""
 
@@ -313,33 +323,46 @@ class LoginFlow:
         self.verifier = make_verifier()
         self.state = secrets.token_urlsafe(16)
         self.server: HTTPServer | None = None
+        self.server6: HTTPServer | None = None
         self.port = 0
         self.redirect_uri = ""
         self.url = ""
         self._thread: threading.Thread | None = None
+        self._thread6: threading.Thread | None = None
 
     def start(self) -> str:
         self.server = HTTPServer(("127.0.0.1", 0), _CallbackHandler)
         self.server.result = None  # type: ignore[attr-defined]
         self.port = int(self.server.server_address[1])
-        self.redirect_uri = f"http://127.0.0.1:{self.port}/callback"
+        try:
+            self.server6 = _V6CallbackServer(("::1", self.port), _CallbackHandler)
+            self.server6.result = None  # type: ignore[attr-defined]
+        except OSError:
+            self.server6 = None  # 没开 IPv6 也不影响 IPv4 那条
+        self.redirect_uri = f"http://localhost:{self.port}/callback"
         self.url = build_auth_url(self.provider, self.client_id, self.redirect_uri,
                                   self.state, challenge_of(self.verifier))
         self._thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self._thread.start()
+        if self.server6 is not None:
+            self._thread6 = threading.Thread(target=self.server6.serve_forever, daemon=True)
+            self._thread6.start()
         return self.url
 
     def stop(self):
-        if self.server is not None:
+        for name in ("server", "server6"):
+            server = getattr(self, name)
+            if server is None:
+                continue
             try:
-                self.server.shutdown()
+                server.shutdown()
             except Exception:
                 pass
             try:
-                self.server.server_close()
+                server.server_close()
             except Exception:
                 pass
-            self.server = None
+            setattr(self, name, None)
 
     def wait(self) -> dict:
         """等浏览器回调，返回落库用的 {'refresh_token','email','access_token','expires_at'}。"""
@@ -347,6 +370,8 @@ class LoginFlow:
         try:
             while time.time() < deadline:
                 result = getattr(self.server, "result", None)
+                if not result and self.server6 is not None:
+                    result = getattr(self.server6, "result", None)
                 if result:
                     if result.get("error"):
                         raise OAuthError(result.get("error_description") or result["error"])

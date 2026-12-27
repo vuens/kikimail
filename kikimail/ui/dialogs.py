@@ -448,7 +448,7 @@ class AccountDialog(QDialog):
             # 浏览器里报 redirect_uri 无效时，就是应用没注册这个回调
             self.provider_hint.setText(
                 f"回调地址：{self._flow.redirect_uri}"
-                f"（Azure「身份验证」里给应用加平台「移动和桌面应用程序」并勾 http://127.0.0.1，端口会被忽略）")
+                f"（Azure「身份验证」→「添加平台」→「移动和桌面应用程序」→ 勾上现成的 http://localhost 即可，端口会被忽略）")
             self.provider_hint.setVisible(True)
         self._task = workers.submit(workers.oauth_wait, self._flow)
         self._task.signals.done.connect(self._on_oauth_ok)
