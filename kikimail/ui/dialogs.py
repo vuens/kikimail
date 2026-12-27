@@ -9,7 +9,7 @@ import time
 from PyQt6.QtCore import QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPalette
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
     QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
     QTextEdit, QVBoxLayout, QWidget,
@@ -452,6 +452,10 @@ class AccountDialog(QDialog):
             self.oauth_state.setText("⚠ " + problem)
             OAuthClientsDialog(self, focus=prov).exec()
             return
+        if prov == "microsoft":
+            # 微软这侧改走设备码：不用注册重定向 URI，应用里也不用配平台
+            self._oauth_device(prov, client_id)
+            return
         try:
             self._flow = oauth.LoginFlow(prov, client_id, client_secret)
             url = self._flow.start()
@@ -470,6 +474,33 @@ class AccountDialog(QDialog):
                 f"（Azure「身份验证」→「添加平台」→「移动和桌面应用程序」→ 勾上现成的 http://localhost 即可，端口会被忽略）")
             self.provider_hint.setVisible(True)
         self._task = workers.submit(workers.oauth_wait, self._flow)
+        self._task.signals.done.connect(self._on_oauth_ok)
+        self._task.signals.failed.connect(self._on_oauth_fail)
+
+    def _oauth_device(self, prov: str, client_id: str):
+        """设备码登录：给一串短码，用户在浏览器里粘贴、登录、点允许。"""
+        label = oauth.PROVIDERS[prov]["label"]
+        try:
+            flow = oauth.DeviceFlow(prov, client_id)
+            info = flow.start()
+        except oauth.OAuthError as exc:
+            self.oauth_state.setText("⚠ " + str(exc))
+            return
+        self._flow = flow
+        try:
+            QApplication.clipboard().setText(info["user_code"])
+        except Exception:
+            pass
+        QDesktopServices.openUrl(QUrl(info["verify_url"]))
+        self.oauth_btn.setEnabled(False)
+        self.oauth_state.setText(
+            f"已打开 {info['verify_url']}：把代码 {info['user_code']} 粘进去（已复制）→ 登录 → 点「允许」，"
+            f"这里会自动继续…（浏览器没弹出来就自己打开那个网址）")
+        self.provider_hint.setText(
+            f"{label} 走设备码登录，不需要配回调地址、也不用在应用里加平台——"
+            f"只要应用的「Authentication → 设置 → 允许公共客户端流」是「是」即可。")
+        self.provider_hint.setVisible(True)
+        self._task = workers.submit(workers.oauth_wait, flow)
         self._task.signals.done.connect(self._on_oauth_ok)
         self._task.signals.failed.connect(self._on_oauth_fail)
 

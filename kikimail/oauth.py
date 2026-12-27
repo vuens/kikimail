@@ -60,18 +60,18 @@ PROVIDERS: dict[str, dict] = {
         "domains": ("outlook.com", "live.com", "hotmail.com", "msn.com",
                     "outlook.cn", "passport.com"),
         "need_secret": False,
+        "device_url": "https://login.microsoftonline.com/common/oauth2/v2.0/devicecode",
         "help": (
             "个人 Microsoft 账户（live.com / outlook.com / hotmail.com）已不能自己新建应用，"
             "点「新注册」只会提示「在目录外部创建应用程序的功能已被弃用」。两条路：\n"
-            "① 用已有应用：控制台 →「应用注册」→ 点开任意已有应用 →「身份验证」→「添加平台」"
-            "→「移动和桌面应用程序」→ 勾上现成的 http://localhost → 拉到「高级设置」把"
-            "「允许公共客户端流」设成「是」→ 顶部保存；"
+            "① 用已有应用：控制台 →「应用注册」→ 点开任意已有应用 → 左侧「Authentication"
+            "（新版门户叫 Authentication (Preview)，旧版叫「身份验证」）」→ 顶部「设置」选项卡 →"
+            "把「允许公共客户端流 / Allow public client flows」设成「是」→ 保存；"
             "再到「API 权限」加 Office 365 Exchange Online 的委托权限 IMAP.AccessAsUser.All 与 SMTP.Send。\n"
             "② 新要目录：加入 M365 开发人员计划或注册 Azure，在新目录里「新注册」，"
             "账户类型选「任何组织目录中的账户和个人 Microsoft 账户」，其余同上。\n"
-            "回调地址是 http://localhost:端口/callback，微软按回环处理、忽略端口，所以只要勾了"
-            "http://localhost 就够；只挂「Web」平台没勾这一项的话，登录会报 invalid_request:"
-            " redirect_uri 无效。\n"
+            "登录走设备码：点「用 Microsoft 登录」后浏览器会打开授权页，把界面上那串代码填进去、"
+            "登录、点「允许」即可，不需要配任何重定向 URI。\n"
             "名字对照：门户里的「应用程序(客户端) ID」就是上面那格；「机密 ID」和"
             "「值」都是密钥（在「证书和密码」页生成），公共客户端用不上，不用填。"
         ),
@@ -395,6 +395,108 @@ class LoginFlow:
     def feed(self, query: str):
         if self.server is not None:
             self.server.result = parse_callback(query)  # type: ignore[attr-defined]
+
+
+# ------------------------------------------------------------------ 设备码登录
+class DeviceFlow:
+    """设备码（device code）登录：不占端口、不配重定向 URI。
+
+    应用只要打开「允许公共客户端流」就能用；用户在浏览器里填一串短码即完成授权。
+    """
+
+    def __init__(self, provider: str, client_id: str, timeout: int = TIMEOUT):
+        meta = PROVIDERS.get(provider) or {}
+        if not meta.get("device_url"):
+            raise OAuthError(f"{provider} 不支持设备码登录")
+        if not client_id:
+            raise OAuthError("还没有配置 OAuth 客户端 ID")
+        self.provider = provider
+        self.client_id = client_id
+        self.timeout = timeout
+        self.device_code = ""
+        self.user_code = ""
+        self.verify_url = ""
+        self.interval = 5
+        self.expires_at = 0.0
+        self._stopped = False
+
+    def start(self) -> dict:
+        meta = PROVIDERS[self.provider]
+        payload = _post_form(meta["device_url"], {
+            "client_id": self.client_id,
+            "scope": meta["scope"],
+        })
+        self.device_code = payload.get("device_code") or ""
+        self.user_code = payload.get("user_code") or ""
+        self.verify_url = (payload.get("verification_uri") or
+                           payload.get("verification_url") or
+                           "https://microsoft.com/devicelogin")
+        if not self.device_code or not self.user_code:
+            raise OAuthError(payload.get("error_description") or "拿不到设备码")
+        self.interval = max(2, int(payload.get("interval") or 5))
+        self.expires_at = time.time() + int(payload.get("expires_in") or 900)
+        return {
+            "user_code": self.user_code,
+            "verify_url": self.verify_url,
+            "interval": self.interval,
+            "expires_in": int(payload.get("expires_in") or 900),
+        }
+
+    def wait(self) -> dict:
+        meta = PROVIDERS[self.provider]
+        deadline = time.time() + self.timeout
+        if self.expires_at:
+            deadline = min(deadline, self.expires_at)
+        while time.time() < deadline and not self._stopped:
+            time.sleep(self.interval)
+            if self._stopped:
+                break
+            payload = self._poll(meta)
+            if payload.get("access_token") or payload.get("refresh_token"):
+                info = refresh_token_of(payload)
+                info["access_token"] = payload.get("access_token") or ""
+                info["expires_at"] = int(time.time()) + int(payload.get("expires_in") or 3600)
+                return info
+            err = payload.get("error") or ""
+            if err in ("", "authorization_pending", "network"):
+                continue
+            if err == "slow_down":
+                self.interval += 5
+                continue
+            if err in ("authorization_declined", "access_denied"):
+                raise OAuthError("授权页那边点了拒绝，或这个账号不被允许登录")
+            if err == "expired_token":
+                raise OAuthError("设备码过期了，重新点一次「用 Microsoft 登录」")
+            raise OAuthError(payload.get("error_description") or err)
+        if self._stopped:
+            raise OAuthError("已取消")
+        raise OAuthError("等待授权超时，请重新开始")
+
+    def stop(self):
+        self._stopped = True
+
+    def _poll(self, meta: dict) -> dict:
+        body = urllib.parse.urlencode({
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "client_id": self.client_id,
+            "device_code": self.device_code,
+        }).encode()
+        req = urllib.request.Request(meta["token_url"], data=body, method="POST", headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+            "User-Agent": "KikiMail/oauth",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                return json.loads(resp.read().decode("utf-8") or "{}")
+        except urllib.error.HTTPError as exc:
+            # 设备码流程的「还没授权」是 400 + error=authorization_pending，属于正常
+            try:
+                return json.loads(exc.read().decode("utf-8") or "{}")
+            except Exception:
+                return {"error": "network", "error_description": f"授权服务器返回 {exc.code}"}
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return {"error": "network"}
 
 
 # ------------------------------------------------------------------ 令牌使用

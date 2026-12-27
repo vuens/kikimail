@@ -987,12 +987,87 @@ def test_sync_span_and_flags():
     store.close()
 
 
+def test_device_flow():
+    """设备码登录：拿短码、轮询待授权、慢下来、拒绝报错、不走重定向 URI。"""
+    import io
+    import json
+    import urllib.error
+
+    from kikimail import oauth
+
+    real_open = oauth.urllib.request.urlopen
+    calls = []
+    queue = []
+
+    class _Resp:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def read(self):
+            return json.dumps(self.payload).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_open(req, timeout=None):
+        calls.append((req.full_url, (req.data or b"").decode()))
+        item = queue.pop(0) if queue else {"error": "authorization_pending"}
+        if isinstance(item, tuple):
+            code, payload = item
+            raise urllib.error.HTTPError(req.full_url, code, "err", None,
+                                         io.BytesIO(json.dumps(payload).encode()))
+        return _Resp(item)
+
+    oauth.urllib.request.urlopen = fake_open
+    try:
+        flow = oauth.DeviceFlow("microsoft", "cid-123")
+        queue.append({"device_code": "dc1", "user_code": "ABCD-EFGH",
+                      "verification_uri": "https://microsoft.com/devicelogin",
+                      "interval": 5, "expires_in": 900})
+        info = flow.start()
+        check("设备码能拿到短码", info["user_code"] == "ABCD-EFGH", str(info))
+        check("设备码不产生回调地址", not getattr(flow, "redirect_uri", ""), "无 redirect_uri")
+        flow.interval = 0.01
+        queue.append((400, {"error": "authorization_pending"}))
+        queue.append((400, {"error": "slow_down"}))
+        queue.append({"access_token": "at-1", "refresh_token": "rt-1", "expires_in": 3600})
+        got = flow.wait()
+        check("设备码登录拿到 refresh_token", got["refresh_token"] == "rt-1", str(got)[:60])
+        check("轮询用 device_code 授权类型",
+              "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code" in calls[-1][1],
+              calls[-1][1][:70])
+        check("收到 slow_down 会拉长轮询间隔", flow.interval > 5, str(flow.interval))
+
+        denied = oauth.DeviceFlow("microsoft", "cid-123")
+        queue.append({"device_code": "dc2", "user_code": "X", "verification_uri": "u",
+                      "interval": 5, "expires_in": 900})
+        denied.start()
+        denied.interval = 0.01
+        queue.append((400, {"error": "authorization_declined"}))
+        try:
+            denied.wait()
+            check("授权被拒要报错", False, "没报错")
+        except oauth.OAuthError as exc:
+            check("授权被拒要报错", "拒绝" in str(exc), str(exc))
+
+        try:
+            oauth.DeviceFlow("google", "cid-123")
+            check("Google 不走设备码", False, "没报错")
+        except oauth.OAuthError as exc:
+            check("Google 不走设备码", "设备码" in str(exc), str(exc))
+    finally:
+        oauth.urllib.request.urlopen = real_open
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
                test_autostart, test_query_syntax, test_snooze_and_attach, test_oauth,
                test_rulepack, test_otp, test_sidebar_and_sync, test_delete_stays_deleted,
-               test_sync_span_and_flags, test_translate, test_thread_view):
+               test_sync_span_and_flags, test_translate, test_thread_view, test_device_flow):
         print(f"▶ {fn.__name__}")
         fn()
     print()
