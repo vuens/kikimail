@@ -1894,6 +1894,31 @@ def test_1246():
           str(store.view_count_by_account("all")))
 
 
+def test_1247():
+    print("▶ test_1247")
+    import urllib.error
+
+    from kikimail import webdav
+
+    real = webdav.urllib.request.urlopen
+
+    def boom(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 405, "Not Allowed", {}, None)
+
+    webdav.urllib.request.urlopen = boom
+    try:
+        try:
+            webdav.WebDavClient("https://example.com").test()
+            check("405 要被转成人话", False)
+        except webdav.WebDavError as exc:
+            msg = str(exc)
+            check("405 说清楚这不是 WebDAV 入口",
+                  "不接受 WebDAV" in msg and "子路径" in msg, msg)
+            check("405 提示里带排查方向", "端口" in msg and "面板" in msg, msg)
+    finally:
+        webdav.urllib.request.urlopen = real
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
@@ -1903,7 +1928,7 @@ def main() -> int:
                test_body_prefetch, test_account_order, test_folder_display,
                test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
                test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark, test_1243,
-               test_1245, test_1246):
+               test_1245, test_1246, test_1247):
         print(f"▶ {fn.__name__}")
         fn()
     print()

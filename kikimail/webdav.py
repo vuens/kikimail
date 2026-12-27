@@ -71,9 +71,16 @@ class WebDavClient:
             if exc.code == 401:
                 raise WebDavError("账号或密码不对（401），坚果云要用「应用密码」不是登录密码") from exc
             if exc.code == 404:
-                raise WebDavError("路径不存在（404），先确认服务器地址和目录") from exc
+                raise WebDavError("路径不存在（404）：服务器在，但这个目录/路径没有。\n"
+                                  "先确认地址末尾的路径（比如 /dav/、/remote.php/dav/files/用户名/）对不对") from exc
             if exc.code == 403:
                 raise WebDavError("没有权限（403）") from exc
+            if exc.code == 405:
+                raise WebDavError(
+                    "这个地址不接受 WebDAV（405 Not Allowed）：服务器只肯让人用浏览器看网页。\n"
+                    "常见原因：① 填的是网站/图床首页，WebDAV 其实在 /dav、/webdav、"
+                    "/remote.php/dav 这类子路径；② 面板（宝塔 / 1Panel / nginx）没开 WebDAV 模块；"
+                    "③ WebDAV 挂在别的端口，地址里要带 :端口") from exc
             raise WebDavError(f"服务器返回 {exc.code}：{exc.reason}") from exc
         except urllib.error.URLError as exc:
             raise WebDavError(f"连不上服务器：{exc.reason}") from exc
