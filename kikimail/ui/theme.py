@@ -238,6 +238,10 @@ def stylesheet(p: dict) -> str:
         gridline-color: {p['border']};
         outline: 0;
     }}
+    QListWidget::item {{ color: {p['text']}; padding: 3px 4px; border-radius: 6px; }}
+    QListWidget::item:selected {{ background: {p['accent_soft']}; color: {p['text']}; }}
+    QTableWidget::item {{ color: {p['text']}; }}
+    QTableWidget::item:selected {{ background: {p['accent_soft']}; color: {p['text']}; }}
     QHeaderView::section {{
         background: {p['panel_alt']};
         border: none;

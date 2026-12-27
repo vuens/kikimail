@@ -23,8 +23,9 @@ from kikimail import workers  # noqa: E402
 from kikimail.db import Store  # noqa: E402
 from kikimail.demo import seed  # noqa: E402
 from kikimail.ui.dialogs import (  # noqa: E402
-    AccountsDialog, AttachmentsDialog, ComposeDialog, PreferencesDialog, ShortcutsDialog,
+    AccountsDialog, AttachmentsDialog, ComposeDialog, PreferencesDialog, RulesDialog, ShortcutsDialog,
 )
+from kikimail.ui import theme  # noqa: E402
 from kikimail.ui.main_window import MainWindow  # noqa: E402
 from kikimail.ui.widgets import badge_icon  # noqa: E402
 
@@ -281,6 +282,18 @@ def main() -> int:
         pump(6)
         check("刷新后仍按拖动顺序", [int(a["id"]) for a in store.accounts()] == want,
               str([int(a["id"]) for a in store.accounts()]))
+
+    # 过滤规则窗口：暗黑主题下规则文字必须是亮的（以前写死 #1e2430，黑底黑字）
+    win.apply_palette(theme.resolve("dark"))
+    pump(6)
+    rd = RulesDialog(store, win)
+    pump(6)
+    lights = [rd.list.item(i).foreground().color().lightness() for i in range(rd.list.count())]
+    check("暗黑下过滤规则文字是亮的", bool(lights) and all(v >= 140 for v in lights), str(lights))
+    rd.close()
+    pump(2)
+    win.apply_palette(theme.resolve("light"))
+    pump(6)
 
     win.close()
     print()

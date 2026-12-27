@@ -21,7 +21,20 @@ from ..mailparse import fmt_full_date
 from ..netmail import ROLE_LABEL
 from ..rules import ACTIONS, FIELDS, OPS, describe_rule
 from ..version import APP_NAME, APP_NAME_CN, APP_BUILD, APP_VERSION
+from . import theme
 from .widgets import dot_icon
+
+
+def dialog_text_color(parent=None) -> QColor:
+    """取当前生效主题的正文色。
+
+    对话框里的 QListWidgetItem 以前写死了深色字，暗黑主题下就是黑底黑字。
+    """
+    pal = getattr(parent, "p", None)
+    if not isinstance(pal, dict) or "text" not in pal:
+        pal = theme.resolve(None)
+    return QColor(pal.get("text", "#1e2430"))
+
 
 
 # ------------------------------------------------------------------ 账户
@@ -1080,9 +1093,11 @@ class RulesDialog(QDialog):
     def reload(self):
         self.list.clear()
         rules = self.store.rules()
+        fg = dialog_text_color(self.parent())
         if not rules:
             item = QListWidgetItem("（还没有规则，点「新建规则」开始）")
             item.setFlags(Qt.ItemFlag.NoItemFlags)
+            item.setForeground(fg)
             self.list.addItem(item)
             return
         for i, rule in enumerate(rules, 1):
@@ -1092,7 +1107,7 @@ class RulesDialog(QDialog):
             text = f"{i}. {rule.get('name')}{tag}{state}\n      {describe_rule(rule)}"
             item = QListWidgetItem(text)
             item.setData(Qt.ItemDataRole.UserRole, rule["id"])
-            item.setForeground(QColor("#1e2430"))
+            item.setForeground(fg)
             item.setFont(QFont("Microsoft YaHei UI", 10))
             self.list.addItem(item)
 
