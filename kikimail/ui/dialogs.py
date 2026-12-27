@@ -2091,6 +2091,16 @@ class PreferencesDialog(QDialog):
         self.sync_start.setChecked(self.store.get_setting("sync_on_start", "0") == "1")
         form.addRow("启动", self.sync_start)
 
+        # 配色方案（网易那位「自定义皮肤」卖的就是这个，本地零成本）
+        self.variant = QComboBox()
+        for key, label, _color in theme.VARIANTS:
+            self.variant.addItem(label, key)
+        current_variant = theme.normalize_variant(
+            self.store.get_setting("theme_variant", theme.DEFAULT_VARIANT))
+        index = self.variant.findData(current_variant)
+        self.variant.setCurrentIndex(max(0, index))
+        form.addRow("配色方案", self.variant)
+
         root.addLayout(form)
         tip = QLabel("提示：撤销发送只在本机生效——延迟期间邮件还没连服务器，点「撤销」等于没发。")
         tip.setObjectName("sub")
@@ -2151,6 +2161,7 @@ class PreferencesDialog(QDialog):
         self.store.set_setting("notify_tray", "1" if self.notify.isChecked() else "0")
         self.store.set_setting("sync_paused", "1" if self.paused.isChecked() else "0")
         self.store.set_setting("sync_on_start", "1" if self.sync_start.isChecked() else "0")
+        self.store.set_setting("theme_variant", str(self.variant.currentData() or theme.DEFAULT_VARIANT))
         self.applied.emit()
         self.accept()
 
@@ -2846,6 +2857,78 @@ def parse_attach_names(value) -> list[str]:
         return []
     parts = re.split(r"[|\n,;]+", text)
     return [x.strip() for x in parts if x.strip()]
+
+
+# ------------------------------------------------------------------ 最近查看
+class RecentDialog(QDialog):
+    """最近查看的邮件：本机记的浏览记录（最多 80 条），双击一行跳回那封。"""
+
+    open_message = pyqtSignal(int)
+
+    def __init__(self, store, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.rows = store.recent_viewed(80)
+        self.setWindowTitle("最近查看的邮件 · " + APP_NAME)
+        self.setMinimumSize(760, 520)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(8)
+
+        tip = QLabel(f"最近看过 {len(self.rows)} 封（只在本机记，最多留 80 条）；双击一行跳到那封邮件。")
+        tip.setObjectName("sub")
+        root.addWidget(tip)
+
+        self.table = QTableWidget(len(self.rows), 5)
+        self.table.setHorizontalHeaderLabels(["查看时间", "主题", "发件人", "邮箱", "备注"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setWordWrap(False)
+        for i, row in enumerate(self.rows):
+            self.table.setItem(i, 0, QTableWidgetItem(
+                time.strftime("%m-%d %H:%M", time.localtime(int(row.get("viewed_at") or 0)))))
+            self.table.setItem(i, 1, QTableWidgetItem(row.get("subject") or "（无主题）"))
+            who = row.get("from_name") or row.get("from_addr") or ""
+            self.table.setItem(i, 2, QTableWidgetItem(who))
+            self.table.setItem(i, 3, QTableWidgetItem(row.get("account_email") or ""))
+            note = (row.get("note") or "").replace("\n", " ")
+            self.table.setItem(i, 4, QTableWidgetItem(note))
+        self.table.cellDoubleClicked.connect(self._on_open)
+        root.addWidget(self.table, 1)
+
+        btns = QHBoxLayout()
+        clear = QPushButton("清空记录")
+        clear.setToolTip("把所有邮件的「查看时间」清掉，不影响邮件本身")
+        clear.clicked.connect(self.on_clear)
+        btns.addWidget(clear)
+        btns.addStretch(1)
+        close = QPushButton("关闭")
+        close.clicked.connect(self.accept)
+        btns.addWidget(close)
+        root.addLayout(btns)
+
+    def _on_open(self, row_index: int, _col: int):
+        if 0 <= row_index < len(self.rows):
+            self.open_message.emit(int(self.rows[row_index]["id"]))
+            self.accept()
+
+    def on_clear(self):
+        if not self.rows:
+            return
+        if QMessageBox.question(
+            self, "清空最近查看",
+            f"清掉本机记下的 {len(self.rows)} 条查看记录？邮件本身不受影响。",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.store.clear_viewed()
+        self.table.setRowCount(0)
+        self.rows = []
+        self.accept()
 
 
 # ------------------------------------------------------------------ 关于

@@ -454,6 +454,9 @@ class MessageDelegate(QStyledItemDelegate):
         # 待办邮件在卡片上带个 ☑，一眼能看出哪些是标了待办、置顶的那几封
         if int(row.get("todo") or 0) and not int(row.get("todo_done") or 0):
             prefix = "☑ " + prefix
+        # 有备注的带个 ✎（备注只在本机）
+        if (row.get("note") or "").strip():
+            prefix = "✎ " + prefix
         labels = [x for x in (row.get("labels") or "").split(",") if x]
         label_text = " ".join(f"#{x}" for x in labels[:2])
         sub_rect = QRect(left, r.top() + 33, width, 21)
@@ -549,6 +552,22 @@ class MessageListView(QListView):
             self.mail_activated.emit(row)
 
 
+def wrap_body(html: str, palette: dict) -> str:
+    """给正文套一层统一排版（阅读区和「导出长截图 / PDF」共用同一套样式）。"""
+    base = f"""
+    <style>
+      body {{ font-size: 14px; line-height: 1.6; color: {palette['text']}; }}
+      img {{ max-width: 100%; }}
+      table {{ max-width: 100%; }}
+      blockquote {{ color: {palette['text_mid']}; border-left: 3px solid {palette['border']};
+                    margin-left: 4px; padding-left: 10px; }}
+      a {{ color: {palette['accent']}; }}
+      pre {{ white-space: pre-wrap; }}
+    </style>
+    """
+    return base + html
+
+
 class MailReader(QTextBrowser):
     """只显示，不执行脚本；远程图片默认拦截。"""
 
@@ -622,15 +641,4 @@ class MailReader(QTextBrowser):
         )
 
     def _wrap(self, html: str) -> str:
-        base = f"""
-        <style>
-          body {{ font-size: 14px; line-height: 1.6; color: {self.p['text']}; }}
-          img {{ max-width: 100%; }}
-          table {{ max-width: 100%; }}
-          blockquote {{ color: {self.p['text_mid']}; border-left: 3px solid {self.p['border']};
-                        margin-left: 4px; padding-left: 10px; }}
-          a {{ color: {self.p['accent']}; }}
-          pre {{ white-space: pre-wrap; }}
-        </style>
-        """
-        return base + html
+        return wrap_body(html, self.p)

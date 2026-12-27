@@ -16,15 +16,17 @@ from PyQt6.QtWidgets import (
     QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .. import autostart, threadview, translate, workers
-from ..config import DEFAULT_GROUP_MODE, GROUP_MODE_KEYS, GROUP_MODE_LABELS, ROLE_ORDER, VIEWS
+from .. import autostart, threadview, translate, tts, workers
+from ..config import (
+    DEFAULT_GROUP_MODE, GROUP_MODE_KEYS, GROUP_MODE_LABELS, ROLE_ORDER, VIEWS, app_home,
+)
 from ..db import group_conversations, group_senders
 from ..mailparse import fmt_full_date, fmt_size
 from ..version import APP_BUILD, APP_NAME, APP_NAME_CN, APP_VERSION
-from . import theme
+from . import export, theme
 from .dialogs import (
     AboutDialog, AccountDialog, AccountsDialog, AttachmentsDialog, ComposeDialog, OAuthClientsDialog,
-    PreferencesDialog, RuleEditDialog, RulePacksDialog, RulesDialog, ShortcutsDialog,
+    PreferencesDialog, RecentDialog, RuleEditDialog, RulePacksDialog, RulesDialog, ShortcutsDialog,
 )
 from .widgets import (
     BADGE_ROLE, AccountTree, BigBranchStyle, MailReader, MessageListView, app_icon, badge_icon,
@@ -39,7 +41,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.store = store
         self.mode = theme.normalize(mode or store.get_setting("theme", theme.DEFAULT_MODE))
-        self.p = palette or theme.resolve(self.mode)
+        self.variant = theme.normalize_variant(store.get_setting("theme_variant", theme.DEFAULT_VARIANT))
+        self.p = palette or theme.resolve(self.mode, self.variant)
         self.sync_paused = store.get_setting("sync_paused", "0") == "1"
         self._unread = 0
         # 聚合（会话）阅读页里当前展开的那封：0 = 默认展开最上面（最新）那封
@@ -61,6 +64,7 @@ class MainWindow(QMainWindow):
         self._translation: str = ""     # 当前阅读区正在显示的译文
         self._translation_lang: str = ""
         self._codes: list = []
+        self._speak = None              # 朗读进程 (Popen, 临时文件)
         self.tasks: set = set()
         self._key_actions: list = []   # [(QAction, 内置快捷键)]，供快捷键自定义窗口用
         self._search_timer = QTimer(self)
@@ -324,24 +328,29 @@ class MainWindow(QMainWindow):
         self.btn_star = QPushButton("☆ 星标")
         self.btn_star.setObjectName("ghost")
         self.btn_star.clicked.connect(self.toggle_star)
-        self.btn_unread = QPushButton("标为未读")
-        self.btn_unread.setObjectName("ghost")
-        self.btn_unread.clicked.connect(self.mark_unread)
-        self.btn_delete = QPushButton("删除")
-        self.btn_delete.setObjectName("ghost")
-        self.btn_delete.clicked.connect(self.delete_current)
-        self.btn_snooze = QPushButton("稍后处理")
-        self.btn_snooze.setObjectName("ghost")
-        self.btn_snooze.clicked.connect(lambda: self._show_snooze_menu(self.btn_snooze))
         self.btn_translate = QPushButton("翻译")
         self.btn_translate.setObjectName("ghost")
         self.btn_translate.setToolTip("把正文译成中文（正文是中文就译成英文），译文显示在原文上方")
         self.btn_translate.clicked.connect(self.translate_current)
-        for b in (self.btn_images, self.btn_translate, self.btn_reply, self.btn_forward, self.btn_star,
-                  self.btn_unread, self.btn_snooze, self.btn_delete):
+        # 行内只留最常用的几个；标为未读 / 稍后处理 / 归档 / 删除 / 备注 / 朗读 / 导出
+        # 全收进「更多」，否则一行九个按钮挤成一团，最容易点错
+        for b in (self.btn_images, self.btn_translate, self.btn_reply, self.btn_forward, self.btn_star):
             actions.addWidget(b)
+        self.btn_more = QPushButton("更多 ▾")
+        self.btn_more.setObjectName("ghost")
+        self.btn_more.setToolTip("备注、朗读、长截图、导出 PDF、解压附件、标为未读、稍后处理、删除")
+        self.btn_more.clicked.connect(lambda: self._show_reader_more(self.btn_more))
+        actions.addWidget(self.btn_more)
         actions.addStretch(1)
         head_lay.addLayout(actions)
+
+        # 备注条：有备注就显示内容（点一下就能改），没有就显示「＋ 添加备注」
+        self.note_btn = QPushButton("＋ 添加备注")
+        self.note_btn.setObjectName("ghost")
+        self.note_btn.setStyleSheet("text-align:left; padding:5px 8px;")
+        self.note_btn.setToolTip("备注只存在本机数据库里，不会写到服务器，也不会改这封邮件")
+        self.note_btn.clicked.connect(self.edit_note_current)
+        head_lay.addWidget(self.note_btn)
 
         self.attach_box = QWidget()
         self.attach_lay = QHBoxLayout(self.attach_box)
@@ -409,6 +418,11 @@ class MainWindow(QMainWindow):
         m_mail.addAction(self._action("上一封", lambda: self.jump_mail(-1), "K"))
         m_mail.addSeparator()
         m_mail.addAction(self._action("快速回复发送", self.quick_reply, "Ctrl+Enter"))
+        m_mail.addSeparator()
+        m_mail.addAction(self._action("添加 / 编辑备注…", self.edit_note_current))
+        m_mail.addAction(self._action("朗读本封 / 停止朗读", self.toggle_speak))
+        m_mail.addAction(self._action("保存长截图…", self.save_long_screenshot))
+        m_mail.addAction(self._action("导出 PDF…", self.export_current_pdf))
 
         m_rule = bar.addMenu("规则")
         m_rule.addAction(self._action("管理过滤规则…", self.manage_rules))
@@ -418,6 +432,7 @@ class MainWindow(QMainWindow):
         m_tool = bar.addMenu("工具")
         m_tool.addAction(self._action("系统设置…", self.show_preferences, "Ctrl+,"))
         m_tool.addAction(self._action("附件中心…", self.show_attachments, "Ctrl+Shift+A"))
+        m_tool.addAction(self._action("最近查看的邮件…", self.show_recent))
         m_tool.addSeparator()
         act_pause = self._action("暂停自动收信", self.toggle_sync_paused)
         act_pause.setCheckable(True)
@@ -485,6 +500,12 @@ class MainWindow(QMainWindow):
             act = self.theme_actions.get(key)
             if act is not None:
                 appearance.addAction(act)
+        vappearance = QMenu("配色方案", appearance)
+        for key, _label, _color in theme.VARIANTS:
+            act = getattr(self, "variant_actions", {}).get(key)
+            if act is not None:
+                vappearance.addAction(act)
+        appearance.addMenu(vappearance)
         menu.addMenu(appearance)
         if getattr(self, "act_pause", None) is not None:
             menu.addAction(self.act_pause)
@@ -515,6 +536,22 @@ class MainWindow(QMainWindow):
             group.addAction(act)
             menu.addAction(act)
             self.theme_actions[key] = act
+        menu.addSeparator()
+        # 配色方案：只换强调色（网易那位「自定义皮肤」卖的就是这个，本地零成本）
+        vmenu = QMenu("配色方案", menu)
+        vgroup = QActionGroup(self)
+        vgroup.setExclusive(True)
+        self.variant_group = vgroup
+        self.variant_actions = {}
+        for key, label, _color in theme.VARIANTS:
+            act = QAction(label, self)
+            act.setCheckable(True)
+            act.setChecked(key == self.variant)
+            act.triggered.connect(lambda *_, k=key: self.set_theme_variant(k))
+            vgroup.addAction(act)
+            vmenu.addAction(act)
+            self.variant_actions[key] = act
+        menu.addMenu(vmenu)
         return menu
 
     def apply_palette(self, palette: dict):
@@ -541,10 +578,24 @@ class MainWindow(QMainWindow):
         act = self.theme_actions.get(self.mode)
         if act is not None and not act.isChecked():
             act.setChecked(True)
-        self.apply_palette(theme.resolve(self.mode))
+        self.apply_palette(theme.resolve(self.mode, self.variant))
         self.reload_sidebar()
         self._sync_theme_timer()
-        self.status_label.setText(f"外观风格：{theme.mode_label(self.mode)}")
+        self.status_label.setText(
+            f"外观风格：{theme.mode_label(self.mode)} · {theme.variant_label(self.variant)}")
+
+    def set_theme_variant(self, variant: str, persist: bool = True):
+        """切换配色方案（经典蓝 / 紫罗兰 / 松石绿 / 琥珀橙 / 玫瑰红）。"""
+        self.variant = theme.normalize_variant(variant)
+        if persist:
+            self.store.set_setting("theme_variant", self.variant)
+        act = getattr(self, "variant_actions", {}).get(self.variant)
+        if act is not None and not act.isChecked():
+            act.setChecked(True)
+        self.apply_palette(theme.resolve(self.mode, self.variant))
+        self.reload_sidebar()
+        self.status_label.setText(
+            f"外观风格：{theme.mode_label(self.mode)} · {theme.variant_label(self.variant)}")
 
     def _sync_theme_timer(self):
         if self.mode == "auto":
@@ -560,7 +611,7 @@ class MainWindow(QMainWindow):
             return
         want = theme.system_mode()
         if self.p.get("name") != want:
-            self.apply_palette(theme.resolve("auto"))
+            self.apply_palette(theme.resolve("auto", self.variant))
             self.reload_sidebar()
 
     def toggle_theme(self):
@@ -1556,6 +1607,12 @@ class MainWindow(QMainWindow):
             todo_menu.addSeparator()
             todo_menu.addAction(self._action("标为已完成", lambda *_: self.clear_todo_current(True)))
             todo_menu.addAction(self._action("取消待办", lambda *_: self.clear_todo_current(False)))
+        todo_menu.addSeparator()
+        if int(row.get("has_attachment") or 0):
+            todo_menu.addAction(self._action("附上本邮件附件（存到本机，跟待办一起留着）",
+                                             self.attach_files_to_todo))
+        if self.store.todo_files_of(int(row["id"])):
+            todo_menu.addAction(self._action("打开待办附件目录", self.open_todo_folder))
         menu.addAction(self._action("归档", lambda *_: self.archive_current()))
         menu.addAction(self._action("删除", lambda *_: self.delete_current()))
         menu.addSeparator()
@@ -1573,6 +1630,11 @@ class MainWindow(QMainWindow):
         if mine:
             label_menu.addSeparator()
             label_menu.addAction(self._action("清空这封的标签", self._clear_labels_current))
+        note_now = (self.store.note_of(int(row["id"])) or "").strip()
+        menu.addAction(self._action("编辑备注…" if note_now else "添加备注…", self.edit_note_current))
+        if self._attachment_names(row):
+            menu.addAction(self._action("解压附件到…",
+                                        lambda *_: self.pick_attachment_to_extract(self.btn_more)))
         # 自动打标签：网易邮箱大师的「自动为该发件人打标签 / 自动为特定主题关键词打标签」，
         # 落到本地就是一条「自动标签」规则，收信时自动套用（跟普通过滤规则共用一套引擎）
         addr_now = (row.get("from_addr") or "").strip() or (row.get("from_name") or "").strip()
@@ -1608,8 +1670,11 @@ class MainWindow(QMainWindow):
                                             lambda *_, f=int(folder["id"]): self.move_current_to(f)))
         if move_menu.isEmpty():
             move_menu.setEnabled(False)
-        menu.addAction(self._action("打印…", self.print_current))
-        menu.addAction(self._action("导出邮件（.eml）…", self.export_current_eml))
+        export_menu = menu.addMenu("导出 / 分享")
+        export_menu.addAction(self._action("保存长截图…", self.save_long_screenshot))
+        export_menu.addAction(self._action("导出 PDF…", self.export_current_pdf))
+        export_menu.addAction(self._action("打印…", self.print_current))
+        export_menu.addAction(self._action("导出邮件（.eml）…", self.export_current_eml))
         menu.addAction(self._action("把当前邮件转成过滤规则…", self.rule_from_current))
         low = "不重要" in [x.strip() for x in (row.get("labels") or "").split(",")]
         menu.addAction(self._action("取消「不重要」" if low else "标为不重要",
@@ -1823,6 +1888,268 @@ class MainWindow(QMainWindow):
         doc.print(printer)
         self.set_status("已发送到打印机")
 
+    # ------------------------------------------------------------ 备注 / 朗读 / 导出 / 解压
+    def edit_note_current(self, msg_id: int | None = None):
+        """邮件备注：只存本地库，不写回服务器，也不改邮件本身。"""
+        row = self.current_row
+        if msg_id is None and not row:
+            return
+        mid = int(msg_id if msg_id is not None else row["id"])
+        current = self.store.note_of(mid)
+        text, ok = QInputDialog.getMultiLineText(
+            self, "邮件备注",
+            "备注只保存在本机（不会写到服务器，也不影响这封邮件）：\n留空保存就是删掉备注。",
+            current,
+        )
+        if not ok:
+            return
+        value = self.store.set_note(mid, text)
+        if row and int(row["id"]) == mid:
+            row["note"] = value
+            self.current_row["note"] = value
+            self._update_note_btn(row)
+        self.reload_messages_quiet()
+        self.set_status("备注已保存" if value else "备注已清空")
+
+    def _update_note_btn(self, row: dict | None):
+        btn = getattr(self, "note_btn", None)
+        if btn is None:
+            return
+        note = ((row or {}).get("note") or "").strip()
+        parts: list[str] = []
+        if note:
+            one = note.replace("\n", "  ")
+            parts.append("✎ 备注：" + (one if len(one) <= 50 else one[:50] + "…"))
+        if row and row.get("id"):
+            files = self.store.todo_files_of(int(row["id"]))
+            if files:
+                parts.append(f"📎 待办附件 {len(files)} 个")
+        btn.setText("   ·   ".join(parts) if parts else "＋ 添加备注")
+        btn.setToolTip("点一下改备注；待办附件在右键「待办 → 打开待办附件目录」里" if parts
+                       else "备注只存在本机数据库里，不会写到服务器，也不会改这封邮件")
+
+    def _show_reader_more(self, anchor):
+        """阅读区「更多」：把不常用但必须有入口的动作收在这里。"""
+        row = self.current_row
+        menu = QMenu(self)
+        menu.addAction(self._action("添加 / 编辑备注…", self.edit_note_current))
+        speaking = self._speak is not None
+        menu.addAction(self._action("停止朗读" if speaking else "朗读本封", self.toggle_speak))
+        menu.addSeparator()
+        menu.addAction(self._action("保存长截图…", self.save_long_screenshot))
+        menu.addAction(self._action("导出 PDF…", self.export_current_pdf))
+        if row and self._attachment_names(row):
+            menu.addAction(self._action("解压附件到…", lambda: self.pick_attachment_to_extract(anchor)))
+        menu.addSeparator()
+        menu.addAction(self._action("标为未读", self.mark_unread))
+        snooze = menu.addMenu("稍后处理")
+        for label, ts in self._snooze_presets():
+            snooze.addAction(self._action(label, lambda *_, t=ts: self.snooze_current(t)))
+        if row and int(row.get("snooze_until") or 0) > time.time():
+            snooze.addAction(self._action("取消稍后处理", lambda *_: self.snooze_current(0)))
+        menu.addAction(self._action("归档", self.archive_current))
+        menu.addAction(self._action("删除", self.delete_current))
+        if anchor is not None:
+            menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+        else:
+            menu.exec(self.mapToGlobal(self.rect().center()))
+
+    def _snooze_presets(self) -> list[tuple[str, float]]:
+        now = time.time()
+        return [("1 小时后", now + 3600), ("3 小时后", now + 3 * 3600),
+                ("明天上午 9:00", self._next_morning(1)), ("下周一 9:00", self._next_morning(7))]
+
+    # ------------------------------------------------------------ 朗读
+    def toggle_speak(self):
+        if self._speak is not None:
+            self.stop_speak()
+            return
+        self.speak_current()
+
+    def speak_current(self):
+        row = self.current_row
+        if not row:
+            return
+        body = row.get("body_text") or ""
+        if not body.strip():
+            body = re.sub(r"<[^>]+>", " ", row.get("body_html") or "")
+        if not body.strip():
+            body = row.get("snippet") or ""
+        text = tts.speak_text(row.get("subject") or "",
+                              (row.get("from_addr") or "").strip() or (row.get("from_name") or ""),
+                              body)
+        try:
+            proc, path = tts.speak(text)
+        except Exception as exc:
+            QMessageBox.warning(self, "朗读不可用", f"系统朗读组件启动失败：{exc}")
+            return
+        self._speak = (proc, path)
+        self.set_status("正在朗读…（「更多 → 停止朗读」可随时中断）")
+
+    def stop_speak(self):
+        if self._speak is None:
+            return
+        proc, path = self._speak
+        tts.stop(proc, path)
+        self._speak = None
+        self.set_status("已停止朗读")
+
+    # ------------------------------------------------------------ 长截图 / PDF
+    def _export_document(self, palette: dict):
+        row = self.current_row
+        if not row:
+            return None, None
+        fresh = self.store.message(int(row["id"])) or row
+        merged = dict(fresh)
+        merged.update({"account_email": row.get("account_email") or self.current_row.get("account_email") or ""})
+        doc = export.body_document(merged, merged.get("body_html") or "", merged.get("body_text") or "", palette)
+        return merged, doc
+
+    def save_long_screenshot(self):
+        row, doc = self._export_document(self.p)
+        if not row:
+            self.set_status("先在列表里选一封邮件")
+            return
+        default = export.safe_file_name(row.get("subject") or "邮件") + "_长截图.png"
+        path = export.ask_png_path(self, default)
+        if not path:
+            return
+        try:
+            export.save_png(doc, self.p, path, scale=2.0)
+        except Exception as exc:
+            QMessageBox.warning(self, "保存失败", str(exc))
+            return
+        size_kb = max(1, os.path.getsize(path) // 1024)
+        self.set_status(f"长截图已保存：{path}（{size_kb} KB）")
+
+    def export_current_pdf(self):
+        row, _doc = self._export_document(self.p)
+        if not row:
+            self.set_status("先在列表里选一封邮件")
+            return
+        default = export.safe_file_name(row.get("subject") or "邮件") + ".pdf"
+        path = export.ask_pdf_path(self, default)
+        if not path:
+            return
+        try:
+            # PDF 固定白底深字：暗黑主题下也打得出来、发得出去
+            doc = export.body_document(row, row.get("body_html") or "", row.get("body_text") or "",
+                                       export.light_palette())
+            export.save_pdf(doc, path, title=row.get("subject") or "")
+        except Exception as exc:
+            QMessageBox.warning(self, "导出失败", str(exc))
+            return
+        size_kb = max(1, os.path.getsize(path) // 1024)
+        self.set_status(f"PDF 已导出：{path}（{size_kb} KB）")
+
+    # ------------------------------------------------------------ 附件解压 / 待办附件
+    def pick_attachment_to_extract(self, anchor=None):
+        row = self.current_row
+        names = self._attachment_names(row or {})
+        if not row or not names:
+            return
+        if len(names) == 1:
+            self.extract_attachment(0)
+            return
+        menu = QMenu(self)
+        for i, name in enumerate(names):
+            menu.addAction(self._action(name, lambda *_, idx=i: self.extract_attachment(idx)))
+        if anchor is not None:
+            menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+        else:
+            menu.exec(self.mapToGlobal(self.rect().center()))
+
+    def extract_attachment(self, index: int):
+        row = self.current_row
+        if not row:
+            return
+        names = self._attachment_names(row)
+        name = names[index] if index < len(names) else "attachment.bin"
+        if not re.search(r"\.(zip|tar|tar\.gz|tgz|tar\.bz2|tbz2|tar\.xz|txz)$", name, re.IGNORECASE):
+            QMessageBox.information(self, "不能在线解压",
+                                    f"「{name}」不是压缩包。\n支持 zip / tar / tar.gz；"
+                                    "rar、7z 请先另存再用 7-Zip 打开。")
+            return
+        target = QFileDialog.getExistingDirectory(self, f"把「{name}」解压到哪个文件夹")
+        if not target:
+            return
+        folder = self._attach_cache_dir(int(row["id"]))
+        cache = os.path.join(folder, re.sub(r"[\\/:*?\"<>|]", "_", name) or f"attach{index}")
+        task = workers.submit(workers.download_attachment, self.store, int(row["id"]), index, cache)
+        self._track(task)
+        self.set_status(f"正在取回 {name} …")
+        task.signals.done.connect(
+            lambda r, t=target, n=name: self._unzip_to(r.get("path") or cache, t, n))
+        task.signals.failed.connect(lambda m: QMessageBox.warning(self, "取回附件失败", m))
+
+    def _unzip_to(self, archive: str, target: str, name: str = ""):
+        try:
+            info = workers.unzip_archive(archive, target)
+        except Exception as exc:
+            QMessageBox.warning(self, "解压失败", str(exc))
+            return
+        self.set_status(f"已解压 {info['files']} 个文件到 {target}")
+        self.notify(APP_NAME, f"{name or '附件'} 解压完成：{info['files']} 个文件", 3000, copy_text=target)
+
+    def _todo_dir(self, msg_id: int) -> str:
+        path = app_home() / "todo" / str(int(msg_id))
+        path.mkdir(parents=True, exist_ok=True)
+        return str(path)
+
+    def attach_files_to_todo(self):
+        """给待办条目附上这封邮件的附件（拉到本机 todo 目录，跟着待办走）。"""
+        row = self.current_row
+        if not row:
+            QMessageBox.information(self, "先选一封邮件", "在列表里选一封带附件的邮件，再给它加待办附件。")
+            return
+        if not int(row.get("has_attachment") or 0):
+            QMessageBox.information(self, "这封没有附件",
+                                    "「待办添加附件」只能给带附件的邮件加：附件会拉到本机，跟待办一起留着。")
+            return
+        msg_id = int(row["id"])
+        target = self._todo_dir(msg_id)
+        task = workers.submit(workers.download_all_attachments, self.store, msg_id, target)
+        self._track(task)
+        self.set_status("正在把附件取回本机…")
+        task.signals.progress.connect(self.set_status)
+
+        def done(result):
+            files = result.get("files") or []
+            self.store.set_todo_files(msg_id, files)
+            if not int(self.store.todo_of(msg_id).get("todo") or 0):
+                self.store.set_todo(msg_id, 0, 0)   # 顺手标成待办（置顶）
+            self._update_note_btn(self.current_row)
+            self.reload_messages_quiet()
+            self.set_status(f"待办附件已收好：{len(files)} 个 · {target}")
+            self.notify(APP_NAME, f"已加进待办（{len(files)} 个附件）", 3000, copy_text=target)
+
+        task.signals.done.connect(done)
+        task.signals.failed.connect(lambda m: QMessageBox.warning(self, "加待办附件失败", m))
+
+    def open_todo_folder(self):
+        row = self.current_row
+        if not row:
+            return
+        files = self.store.todo_files_of(int(row["id"]))
+        if not files:
+            self.set_status("这封还没有待办附件")
+            return
+        folder = self._todo_dir(int(row["id"]))
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+    def open_todo_file(self, path: str):
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    # ------------------------------------------------------------ 最近查看
+    def show_recent(self):
+        dlg = RecentDialog(self.store, self)
+        dlg.open_message.connect(self._open_message_by_id)
+        dlg.exec()
+
     # ------------------------------------------------------------ 聚合到某个发件人 / 主题
     def _focus_by_sender(self, addr: str):
         addr = (addr or "").strip()
@@ -1870,6 +2197,10 @@ class MainWindow(QMainWindow):
         if getattr(self, "act_pause", None) is not None:
             self.act_pause.setChecked(self.sync_paused)
         self._update_tray_badge()
+        want_variant = theme.normalize_variant(
+            self.store.get_setting("theme_variant", theme.DEFAULT_VARIANT))
+        if want_variant != self.variant:
+            self.set_theme_variant(want_variant, persist=False)
         self.set_status("系统设置已保存")
 
     def show_attachments(self):
@@ -1899,6 +2230,10 @@ class MainWindow(QMainWindow):
         self._rendered_id = int(row["id"])
         self.current_row = row
         self.current_message_id = int(row["id"])
+        try:
+            self.store.touch_viewed(int(row["id"]))   # 「最近查看的邮件」靠它
+        except Exception:
+            pass
         self.render_header(row)
         self._set_reader_enabled(True)
         was_unread = not int(row.get("seen") or 0)
@@ -2125,6 +2460,7 @@ class MainWindow(QMainWindow):
         if row.get("account_email"):
             meta.append("来自 " + row["account_email"])
         self.meta_label.setText("   ·   ".join(x for x in meta if x))
+        self._update_note_btn(row)
         self._render_attachments(row)
 
     def _render_attachments(self, row: dict):
@@ -2141,9 +2477,29 @@ class MainWindow(QMainWindow):
         for i, name in enumerate(names):
             btn = QPushButton(f"附件：{name}")
             btn.setObjectName("ghost")
+            btn.setToolTip("点一下另存为；右键还有「解压到…」")
             btn.clicked.connect(lambda _=False, idx=i: self.save_attachment(idx))
+            btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            btn.customContextMenuRequested.connect(
+                lambda _pos, idx=i, b=btn: self._attach_menu(b, idx))
             self.attach_lay.addWidget(btn)
         self.attach_lay.addStretch(1)
+
+    def _attach_menu(self, anchor, index: int):
+        row = self.current_row
+        if not row:
+            return
+        names = self._attachment_names(row)
+        name = names[index] if index < len(names) else "附件"
+        menu = QMenu(self)
+        menu.addAction(self._action("另存为…", lambda *_: self.save_attachment(index)))
+        menu.addAction(self._action("解压到…", lambda *_: self.extract_attachment(index)))
+        files = self.store.todo_files_of(int(row["id"]))
+        if files:
+            menu.addSeparator()
+            menu.addAction(self._action("打开待办附件目录", self.open_todo_folder))
+        menu.setToolTipsVisible(True)
+        menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
 
     @staticmethod
     def _attachment_names(row: dict) -> list[str]:
@@ -2634,8 +2990,7 @@ class MainWindow(QMainWindow):
         self.status_label.setText(text)
 
     def _set_reader_enabled(self, enabled: bool):
-        for btn in (self.btn_reply, self.btn_forward, self.btn_star,
-                    self.btn_unread, self.btn_snooze, self.btn_delete):
+        for btn in (self.btn_reply, self.btn_forward, self.btn_star, self.btn_translate, self.btn_more):
             btn.setEnabled(enabled)
         self.quick_edit.setEnabled(enabled)
         self.btn_quick.setEnabled(enabled)

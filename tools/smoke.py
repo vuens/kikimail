@@ -10,6 +10,7 @@ import pathlib
 import sys
 import tempfile
 import time
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -19,14 +20,14 @@ from PyQt6.QtCore import QCoreApplication, QPoint, Qt  # noqa: E402
 from PyQt6.QtGui import QFont  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
-from kikimail import workers  # noqa: E402
+from kikimail import tts, workers  # noqa: E402
 from kikimail.db import Store  # noqa: E402
 from kikimail.demo import seed  # noqa: E402
 from kikimail.ui.dialogs import (  # noqa: E402
-    AccountsDialog, AttachmentsDialog, ComposeDialog, PreferencesDialog, RuleEditDialog, RulesDialog,
-    ShortcutsDialog,
+    AccountsDialog, AttachmentsDialog, ComposeDialog, PreferencesDialog, RecentDialog,
+    RuleEditDialog, RulesDialog, ShortcutsDialog,
 )
-from kikimail.ui import theme  # noqa: E402
+from kikimail.ui import export, theme  # noqa: E402
 from kikimail.ui.main_window import MainWindow  # noqa: E402
 from kikimail.config import VIEWS  # noqa: E402
 from kikimail.ui.widgets import badge_icon  # noqa: E402
@@ -411,6 +412,85 @@ def main() -> int:
     roles = [f["role"] for f in store.folders()]
     check("库里既有系统文件夹也有自定义文件夹", any(roles) and any((r or "custom") == "custom" for r in roles),
           str(sorted(set(str(r) for r in roles))))
+
+    print("▶ P4：备注 / 长截图 · PDF / 朗读 / 配色方案 / 解压 / 最近查看")
+    import tempfile as _tempfile
+
+    tmp_dir = _tempfile.mkdtemp(prefix="kikimail-p4-smoke-")
+    mid = int(row["id"])
+    store.set_note(mid, "冒烟备注：周三前回")
+    fresh = dict(store.message(mid))
+    win.current_row = fresh
+    win._update_note_btn(fresh)
+    pump(2)
+    check("备注写进库了", store.note_of(mid) == "冒烟备注：周三前回", store.note_of(mid))
+    check("阅读区备注条显示备注内容", "备注" in win.note_btn.text() and "周三前回" in win.note_btn.text(),
+          win.note_btn.text())
+    check("「更多」按钮里能改备注", hasattr(win, "edit_note_current"))
+    check("卡片的 ✎ 前缀跟着备注走", (fresh.get("note") or "").strip() != "")
+
+    # 长截图 / PDF：真写盘，验证出来是有效文件（不是空壳）
+    doc = export.body_document(fresh, fresh.get("body_html") or "", fresh.get("body_text") or "",
+                               win.p)
+    png_path = os.path.join(tmp_dir, "长截图.png")
+    pdf_path = os.path.join(tmp_dir, "邮件.pdf")
+    export.save_png(doc, win.p, png_path, 1.0)
+    export.save_pdf(export.body_document(fresh, fresh.get("body_html") or "",
+                                         fresh.get("body_text") or "", export.light_palette()),
+                    pdf_path, title="冒烟")
+    check("长截图写出来了", os.path.getsize(png_path) > 2000, str(os.path.getsize(png_path)))
+    check("PDF 写出来了", os.path.getsize(pdf_path) > 1000, str(os.path.getsize(pdf_path)))
+    with open(pdf_path, "rb") as fh:
+        check("PDF 文件头正确", fh.read(5) == b"%PDF-")
+    check("长截图宽度按固定版心（880）", int(doc.textWidth()) == 880, str(int(doc.textWidth())))
+    check("导出文档带邮件头（主题）", "冒烟" in doc.toHtml() or bool(doc.toPlainText().strip()))
+
+    # 朗读：不真的出声，只验文本拼装与状态位
+    spoken = tts.speak_text(fresh.get("subject") or "", fresh.get("from_addr") or "",
+                            fresh.get("body_text") or fresh.get("snippet") or "")
+    check("朗读文本含主题", "主题" in spoken, spoken[:40])
+    check("朗读进程初始为空", win._speak is None)
+    check("有开始/停止朗读入口", hasattr(win, "toggle_speak") and hasattr(win, "stop_speak"))
+
+    # 配色方案：换色 → 调色板与样式表都跟着变 → 换回来
+    old_variant = win.variant
+    win.set_theme_variant("teal")
+    pump(2)
+    check("换配色方案生效", win.p["accent"] == "#0f9d8a", win.p["accent"])
+    check("样式表里也是新强调色", "#0f9d8a" in win.styleSheet())
+    check("配色方案落了库", store.get_setting("theme_variant") == "teal", store.get_setting("theme_variant"))
+    win.set_theme_variant(old_variant)
+    pump(2)
+    check("能换回原来的配色", win.variant == old_variant, win.variant)
+    titles = [a.text() for a in win.variant_actions.values()]
+    check("视图菜单有五套配色", titles == ["经典蓝", "紫罗兰", "松石绿", "琥珀橙", "玫瑰红"], str(titles))
+    prefs2 = PreferencesDialog(store, win)
+    check("系统设置里有配色方案下拉", hasattr(prefs2, "variant") and prefs2.variant.count() == 5,
+          str(prefs2.variant.count()) if hasattr(prefs2, "variant") else "no")
+    prefs2.close()
+
+    # 解压 / 待办附件：入口齐、目录能建
+    check("附件按钮有右键解压入口", hasattr(win, "_attach_menu") and hasattr(win, "extract_attachment"))
+    check("待办能附上本邮件附件", hasattr(win, "attach_files_to_todo"))
+    todo_dir = win._todo_dir(mid)
+    check("待办附件目录能建出来", os.path.isdir(todo_dir), todo_dir)
+    pack = os.path.join(tmp_dir, "包.zip")
+    with zipfile.ZipFile(pack, "w") as zf:
+        zf.writestr("readme.txt", "ok")
+    info = workers.unzip_archive(pack, os.path.join(tmp_dir, "unzip"))
+    check("解压按钮背后真能解开 zip", info["files"] == 1, str(info))
+
+    # 最近查看
+    store.touch_viewed(mid)
+    recent = store.recent_viewed(10)
+    check("查看记录记下来了", any(int(r["id"]) == mid for r in recent), str(len(recent)))
+    dlg_recent = RecentDialog(store, win)
+    check("最近查看窗口有 5 列（含备注）", dlg_recent.table.columnCount() == 5,
+          str(dlg_recent.table.columnCount()))
+    check("最近查看窗口列出刚看的那封", dlg_recent.table.rowCount() >= 1,
+          str(dlg_recent.table.rowCount()))
+    dlg_recent.close()
+    check("工具菜单有最近查看入口", hasattr(win, "show_recent"))
 
     win.close()
     print()

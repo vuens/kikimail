@@ -73,6 +73,9 @@ CREATE TABLE IF NOT EXISTS messages (
     todo INTEGER DEFAULT 0,
     todo_due INTEGER DEFAULT 0,
     todo_done INTEGER DEFAULT 0,
+    note TEXT DEFAULT '',
+    todo_files TEXT DEFAULT '',
+    viewed_at INTEGER DEFAULT 0,
     UNIQUE(account_id, folder_id, uid)
 );
 CREATE INDEX IF NOT EXISTS idx_msg_folder_date ON messages(folder_id, date_ts DESC);
@@ -215,6 +218,9 @@ class Store:
             ("todo", "ALTER TABLE messages ADD COLUMN todo INTEGER DEFAULT 0"),
             ("todo_due", "ALTER TABLE messages ADD COLUMN todo_due INTEGER DEFAULT 0"),
             ("todo_done", "ALTER TABLE messages ADD COLUMN todo_done INTEGER DEFAULT 0"),
+            ("note", "ALTER TABLE messages ADD COLUMN note TEXT DEFAULT ''"),
+            ("todo_files", "ALTER TABLE messages ADD COLUMN todo_files TEXT DEFAULT ''"),
+            ("viewed_at", "ALTER TABLE messages ADD COLUMN viewed_at INTEGER DEFAULT 0"),
         ):
             if name not in cols:
                 c.execute(ddl)
@@ -923,6 +929,62 @@ class Store:
             " COALESCE(todo_done,0) AS todo_done FROM messages WHERE id=?", (int(msg_id),)
         ).fetchone()
         return dict(row) if row else {}
+
+    # ------------------------------------------------------------ 备注 / 待办附件 / 最近查看
+    def set_note(self, msg_id: int, text: str) -> str:
+        """邮件备注：只存本地库，不写回服务器，也不改邮件本身。"""
+        value = (text or "").strip()
+        c = self.conn()
+        c.execute("UPDATE messages SET note=? WHERE id=?", (value, int(msg_id)))
+        c.commit()
+        return value
+
+    def note_of(self, msg_id: int) -> str:
+        row = self.conn().execute(
+            "SELECT COALESCE(note,'') AS note FROM messages WHERE id=?", (int(msg_id),)
+        ).fetchone()
+        return str(row["note"] or "") if row else ""
+
+    def set_todo_files(self, msg_id: int, paths) -> list[str]:
+        """待办附件：本机文件的绝对路径，用 | 拼成一列存着。"""
+        items = [str(p).strip() for p in (paths or []) if str(p).strip()]
+        c = self.conn()
+        c.execute("UPDATE messages SET todo_files=? WHERE id=?", ("|".join(items), int(msg_id)))
+        c.commit()
+        return items
+
+    def todo_files_of(self, msg_id: int) -> list[str]:
+        row = self.conn().execute(
+            "SELECT COALESCE(todo_files,'') AS files FROM messages WHERE id=?", (int(msg_id),)
+        ).fetchone()
+        text = str(row["files"] or "") if row else ""
+        return [x for x in text.split("|") if x.strip()]
+
+    def touch_viewed(self, msg_id: int):
+        """记一下这封是什么时候看的，给「最近查看的邮件」用。"""
+        c = self.conn()
+        c.execute("UPDATE messages SET viewed_at=? WHERE id=?", (int(time.time()), int(msg_id)))
+        c.commit()
+
+    def recent_viewed(self, limit: int = 60) -> list[dict]:
+        rows = self.conn().execute(
+            "SELECT m.id, m.subject, m.from_name, m.from_addr, m.date_ts,"
+            " COALESCE(m.viewed_at,0) AS viewed_at, COALESCE(m.note,'') AS note,"
+            " m.folder_id, m.has_attachment,"
+            " a.email AS account_email, a.color AS account_color"
+            " FROM messages m JOIN folders f ON m.folder_id=f.id JOIN accounts a ON m.account_id=a.id"
+            " WHERE COALESCE(m.viewed_at,0)>0 AND f.role<>'trash'"
+            " ORDER BY m.viewed_at DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def clear_viewed(self) -> int:
+        c = self.conn()
+        n = c.execute("SELECT COUNT(*) AS n FROM messages WHERE COALESCE(viewed_at,0)>0").fetchone()["n"]
+        c.execute("UPDATE messages SET viewed_at=0")
+        c.commit()
+        return int(n or 0)
 
     def attachment_messages(self, limit: int = 300) -> list[dict]:
         rows = self.conn().execute(

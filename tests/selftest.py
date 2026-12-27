@@ -7,6 +7,7 @@ import pathlib
 import sys
 import tempfile
 import time
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -1348,6 +1349,110 @@ def test_backup_and_webdav():
     check("补 https 前缀", WebDavClient("dav.example.com/dav").base.startswith("https://"))
 
 
+def test_p4_extras():
+    """备注 / 待办附件 / 最近查看 / 配色方案 / 朗读清洗 / 附件解压 / 导出命名。"""
+    from kikimail import tts, workers
+    from kikimail.ui import export, theme
+
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="kikimail-p4-"))
+    store = Store(tmp / "mail.db")
+    acc = store.save_account({"email": "p4@x.com", "provider": "custom", "imap_host": "h",
+                              "imap_port": 993, "smtp_host": "h", "smtp_port": 465,
+                              "username": "p4@x.com", "secret": "s", "sync_days": 0})
+    inbox = store.ensure_folder(acc, "INBOX", "收件箱", "inbox")
+    mid = store.upsert_message({"account_id": acc, "folder_id": inbox, "uid": 11,
+                                "message_id": "p4@x", "subject": "报价单", "from_name": "李工",
+                                "from_addr": "li@x.com", "to_addrs": "p4@x.com", "cc_addrs": "",
+                                "date_ts": 1700000500, "size": 20, "seen": 1, "flagged": 0,
+                                "answered": 0, "labels": "", "has_attachment": 1,
+                                "attach_names": "报价.zip|图纸.pdf", "snippet": "附件请看"
+                                })[0]
+
+    # 备注：只存本机，写进去读得出来，空串等于删除
+    check("新邮件没有备注", store.note_of(mid) == "", repr(store.note_of(mid)))
+    store.set_note(mid, "记得周三前回")
+    check("备注写进去了", store.note_of(mid) == "记得周三前回", store.note_of(mid))
+    check("备注能清空", store.set_note(mid, "  ") == "" and store.note_of(mid) == "")
+
+    # 待办附件：路径列表按 | 存，读出来是列表
+    check("新邮件没有待办附件", store.todo_files_of(mid) == [], str(store.todo_files_of(mid)))
+    saved = store.set_todo_files(mid, ["C:/tmp/a.zip", "C:/tmp/b.pdf"])
+    check("待办附件落了库", store.todo_files_of(mid) == ["C:/tmp/a.zip", "C:/tmp/b.pdf"],
+          str(store.todo_files_of(mid)))
+    check("待办附件返回写入项", saved == ["C:/tmp/a.zip", "C:/tmp/b.pdf"], str(saved))
+    store.set_todo_files(mid, [])
+    check("待办附件可清空", store.todo_files_of(mid) == [])
+
+    # 最近查看：看了才记，按时间倒序，能清
+    check("没看过不出现", store.recent_viewed() == [], str(store.recent_viewed()))
+    store.touch_viewed(mid)
+    recent = store.recent_viewed(10)
+    check("查看记录有一封", [r["id"] for r in recent] == [mid], str(recent))
+    check("查看记录带主题", recent[0]["subject"] == "报价单", str(recent[0].get("subject")))
+    check("查看记录带邮箱", recent[0]["account_email"] == "p4@x.com", str(recent[0].get("account_email")))
+    check("清空查看记录", store.clear_viewed() == 1 and store.recent_viewed() == [])
+    store.close()
+
+    # 配色方案：五套，换的只是强调色，其它字段不动，非法值回落经典蓝
+    keys = [k for k, _l, _c in theme.VARIANTS]
+    check("配色方案五套", keys == ["classic", "violet", "teal", "amber", "rose"], str(keys))
+    base = theme.resolve("light", "classic")
+    check("经典蓝就是原来那套", base["accent"] == theme.LIGHT["accent"], base["accent"])
+    violet = theme.resolve("light", "violet")
+    check("换方案换强调色", violet["accent"] == "#7c5cff", violet["accent"])
+    check("换方案不动底子", violet["bg"] == theme.LIGHT["bg"] and violet["text"] == theme.LIGHT["text"])
+    check("暗黑下也换成同色", theme.resolve("dark", "violet")["accent"] == "#7c5cff")
+    check("选中底色跟着变淡", violet["accent_soft"] != base["accent_soft"], violet["accent_soft"])
+    check("非法方案回落经典蓝", theme.normalize_variant("nope") == "classic")
+    check("方案有中文名", theme.variant_label("teal") == "松石绿", theme.variant_label("teal"))
+
+    # 朗读：引用块、URL、长邮件都要先清洗
+    raw = "开头一句\n> 引用内容\nhttps://example.com/x\n结尾一句"
+    clean = tts.clean_text(raw)
+    check("朗读去掉引用块", "引用内容" not in clean, clean)
+    check("朗读去掉网址", "example.com" not in clean, clean)
+    check("朗读保留正文", "开头一句" in clean and "结尾一句" in clean, clean)
+    check("朗读自动截断", tts.clean_text("啊" * 100, limit=20).endswith("先读到这里。"))
+    spoken = tts.speak_text("主题A", "a@x.com", "正文B")
+    check("朗读先报主题和发件人", spoken.startswith("主题：主题A") and "a@x.com" in spoken, spoken)
+    check("空正文给提示", "没有可朗读的正文" in tts.speak_text("t", "a@x.com", ""))
+
+    # 附件解压：zip 解得出、目录越界被挡、非压缩包给明确提示
+    pack_dir = tmp / "pack"
+    pack_dir.mkdir()
+    (pack_dir / "a.txt").write_text("hello", encoding="utf-8")
+    zip_path = tmp / "报价.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.write(pack_dir / "a.txt", "a.txt")
+        zf.writestr("../escape.txt", "bad")
+    out_dir = tmp / "out"
+    info = workers.unzip_archive(str(zip_path), str(out_dir))
+    check("zip 解压出文件", info["files"] == 1, str(info))
+    check("解压内容正确", (out_dir / "a.txt").read_text(encoding="utf-8") == "hello")
+    check("越界条目被丢掉", not (tmp / "escape.txt").exists())
+    bad = tmp / "x.rar"
+    bad.write_bytes(b"Rar!")
+    check("rar 给明确提示", _raises(workers.MailError, lambda: workers.unzip_archive(str(bad), str(out_dir))))
+    cleaned = workers.safe_name('a/b:c*?d.pdf')
+    check("附件名去非法字符", not set(cleaned) & set('/:*?"<>|'), cleaned)
+    (tmp / "dup.txt").write_text("1", encoding="utf-8")
+    check("同名不覆盖", workers.unique_path(str(tmp / "dup.txt")).endswith("dup(2).txt"),
+          workers.unique_path(str(tmp / "dup.txt")))
+
+    # 导出：文件名与邮件头（长截图 / PDF 顶上那块）
+    check("导出文件名去掉非法字符", export.safe_file_name('环网/割接:方案*?') == "环网_割接_方案",
+          export.safe_file_name('环网/割接:方案*?'))
+    check("空主题给默认名", export.safe_file_name("") == "邮件", export.safe_file_name(""))
+    row = {"subject": "报价 <A>", "from_name": "李工", "from_addr": "li@x.com",
+           "date_ts": 1700000500, "note": "周三前回\n第二行", "labels": "财务", "account_email": "p4@x.com"}
+    head = export.header_html(row, theme.resolve("light", "classic"))
+    check("导出头有主题（已转义）", "报价 &lt;A&gt;" in head, head[:60])
+    check("导出头有发件人", "li@x.com" in head)
+    check("导出头带备注", "周三前回" in head)
+    check("导出头带标签", "#财务" in head)
+    check("导出 PDF 用白底", export.light_palette()["name"] == "light")
+
+
 def _raises(exc_type, fn) -> bool:
     try:
         fn()
@@ -1365,7 +1470,8 @@ def main() -> int:
                test_rulepack, test_otp, test_sidebar_and_sync, test_delete_stays_deleted,
                test_sync_span_and_flags, test_translate, test_thread_view, test_device_flow,
                test_body_prefetch, test_account_order, test_folder_display,
-               test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav):
+               test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
+               test_p4_extras):
         print(f"▶ {fn.__name__}")
         fn()
     print()

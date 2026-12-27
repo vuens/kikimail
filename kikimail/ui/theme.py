@@ -56,6 +56,64 @@ DEFAULT_MODE = "auto"
 
 _PALETTES = {"light": LIGHT, "dark": DARK}
 
+# 配色方案：只换强调色，底子还是那两套（明亮 / 暗黑）。
+# 网易邮箱大师的「自定义皮肤」卖的就是这个——本地做起来零成本。
+VARIANTS = (
+    ("classic", "经典蓝", "#2f6fed"),
+    ("violet", "紫罗兰", "#7c5cff"),
+    ("teal", "松石绿", "#0f9d8a"),
+    ("amber", "琥珀橙", "#e08b1f"),
+    ("rose", "玫瑰红", "#e0447a"),
+)
+VARIANT_KEYS = tuple(key for key, _label, _color in VARIANTS)
+VARIANT_LABELS = {key: label for key, label, _color in VARIANTS}
+DEFAULT_VARIANT = "classic"
+
+
+def _rgb(color: str) -> tuple[int, int, int]:
+    text = (color or "").lstrip("#")
+    if len(text) != 6:
+        return (47, 111, 237)
+    return int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)
+
+
+def _hex(rgb: tuple[float, float, float]) -> str:
+    return "#%02x%02x%02x" % tuple(max(0, min(255, int(round(v)))) for v in rgb)
+
+
+def mix(color_a: str, color_b: str, t: float) -> str:
+    """把 a 按比例 t 混进 b（t=0 全是 b，t=1 全是 a）。"""
+    ra, ga, ba = _rgb(color_a)
+    rb, gb, bb = _rgb(color_b)
+    t = max(0.0, min(1.0, float(t)))
+    return _hex((ra * t + rb * (1 - t), ga * t + gb * (1 - t), ba * t + bb * (1 - t)))
+
+
+def normalize_variant(variant: str | None) -> str:
+    value = (variant or DEFAULT_VARIANT).strip().lower()
+    return value if value in VARIANT_KEYS else DEFAULT_VARIANT
+
+
+def variant_label(variant: str | None) -> str:
+    return VARIANT_LABELS.get(normalize_variant(variant), VARIANT_LABELS[DEFAULT_VARIANT])
+
+
+def apply_variant(base: dict, variant: str | None) -> dict:
+    """按配色方案给一套调色板换强调色（不认识的方案原样返回）。"""
+    key = normalize_variant(variant)
+    palette = dict(base)
+    accent = dict((k, c) for k, _l, c in VARIANTS).get(key)
+    if not accent or key == DEFAULT_VARIANT:
+        palette["variant"] = DEFAULT_VARIANT
+        return palette
+    dark = base.get("name") == "dark"
+    palette["accent"] = accent
+    palette["accent_dark"] = mix("#ffffff" if dark else "#000000", accent, 0.26)
+    # 选中/悬停底色：往面板色里掺一点点强调色（暗黑下掺得稍多才看得出来）
+    palette["accent_soft"] = mix(accent, base["panel"], 0.18 if dark else 0.14)
+    palette["variant"] = key
+    return palette
+
 
 def _windows_dark() -> bool | None:
     """读注册表：AppsUseLightTheme=0 表示系统是深色。读不到返回 None。"""
@@ -102,11 +160,11 @@ def normalize(mode: str | None) -> str:
     return value if value in MODE_KEYS else DEFAULT_MODE
 
 
-def resolve(mode: str | None) -> dict:
-    """把 light / dark / auto 解析成实际配色。"""
+def resolve(mode: str | None, variant: str | None = None) -> dict:
+    """把 light / dark / auto 解析成实际配色，再叠一层配色方案。"""
     value = normalize(mode)
     name = system_mode() if value == "auto" else value
-    return _PALETTES.get(name, LIGHT)
+    return apply_variant(_PALETTES.get(name, LIGHT), variant)
 
 
 def mode_label(mode: str | None) -> str:

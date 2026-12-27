@@ -5,8 +5,12 @@
 
 from __future__ import annotations
 
+import os
+import re
 import time
 import traceback
+import zipfile
+import tarfile
 
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 
@@ -331,6 +335,97 @@ def download_attachment(store, msg_id: int, index: int, target_path: str, progre
     with open(target_path, "wb") as fh:
         fh.write(data)
     return {"path": target_path, "size": len(data), "filename": files[index]["filename"]}
+
+
+# ------------------------------------------------------------------ 附件批量 / 解压
+_BAD_NAME = re.compile(r'[\\/:*?"<>|\r\n\t]+')
+
+
+def safe_name(name: str, fallback: str = "attach") -> str:
+    """附件名洗成能落盘的文件名（去掉 Windows 不认的字符）。"""
+    cleaned = _BAD_NAME.sub("_", (name or "").strip()).strip(" .")
+    return (cleaned or fallback)[:120]
+
+
+def unique_path(path: str) -> str:
+    """同名文件不覆盖，自动加 (2)(3)。"""
+    if not os.path.exists(path):
+        return path
+    stem, ext = os.path.splitext(path)
+    n = 2
+    while os.path.exists(f"{stem}({n}){ext}"):
+        n += 1
+    return f"{stem}({n}){ext}"
+
+
+def download_all_attachments(store, msg_id: int, target_dir: str, progress=None) -> dict:
+    """一封邮件的全部附件一次拉下来，按原文件名存进 target_dir（待办附件用）。"""
+    row = store.message(msg_id)
+    if row is None:
+        raise MailError("邮件已不存在")
+    acc = dict(store.account(row["account_id"]) or {})
+    acc["password"] = secret.decrypt(acc.get("secret") or "")
+    folder = store.folder(row["folder_id"])
+    if progress:
+        progress("正在下载附件…")
+    with ImapSession(acc) as sess:
+        sess.select(folder["name"], readonly=True)
+        raw = sess.fetch_raw(int(row["uid"]))
+    files = (parse_mail(raw, keep_attachments=True).get("attachments") or [])
+    if not files:
+        raise MailError("这封邮件里没有附件")
+    os.makedirs(target_dir, exist_ok=True)
+    saved: list[str] = []
+    for i, one in enumerate(files):
+        path = unique_path(os.path.join(target_dir, safe_name(one.get("filename") or "", f"attach{i + 1}")))
+        with open(path, "wb") as fh:
+            fh.write(one.get("_payload") or b"")
+        saved.append(path)
+    return {"files": saved, "dir": target_dir}
+
+
+def _inside(target_dir: str, name: str) -> str | None:
+    """解压路径必须落在目标目录里，挡住 ../ 这类越界条目。"""
+    root = os.path.abspath(target_dir)
+    out = os.path.abspath(os.path.join(root, name))
+    return out if (out == root or out.startswith(root + os.sep)) else None
+
+
+def unzip_archive(archive: str, target_dir: str) -> dict:
+    """在线解压：zip / tar(.gz/.bz2/.xz) 走标准库，其余格式给明确提示。"""
+    lower = (archive or "").lower()
+    if not os.path.isfile(archive):
+        raise MailError("压缩包还没下载下来")
+    os.makedirs(target_dir, exist_ok=True)
+    count = 0
+    if lower.endswith(".zip"):
+        with zipfile.ZipFile(archive) as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                dest = _inside(target_dir, info.filename)
+                if dest is None:
+                    continue
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with zf.open(info) as src, open(dest, "wb") as out:
+                    out.write(src.read())
+                count += 1
+    elif lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")):
+        with tarfile.open(archive) as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                dest = _inside(target_dir, member.name)
+                if dest is None:
+                    continue
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with tf.extractfile(member) as src, open(dest, "wb") as out:
+                    out.write(src.read())
+                count += 1
+    else:
+        raise MailError("这个格式没法在线解压（支持 zip / tar / tar.gz），"
+                        "rar / 7z 请用 7-Zip 或 WinRAR 打开")
+    return {"files": count, "target": target_dir}
 
 
 # ------------------------------------------------------------------ 发信
