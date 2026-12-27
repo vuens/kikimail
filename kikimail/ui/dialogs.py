@@ -7,12 +7,12 @@ import re
 import time
 
 from PyQt6.QtCore import QSize, Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPalette
+from PyQt6.QtGui import QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPalette
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
-    QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-    QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
-    QTextEdit, QVBoxLayout, QWidget,
+    QGridLayout, QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QStackedWidget,
+    QTableWidget, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from .. import oauth, rulepack, secret, workers
@@ -293,7 +293,6 @@ class AccountDialog(QDialog):
         form.addRow("SMTP 服务器", self._wrap(smtp_row))
         form.addRow("发信加密", self._wrap(mode_row))
         form.addRow("收信范围", self._wrap(sync_row))
-        form.addRow("签名", self.signature)
 
         # 账户颜色：每个账户一个圆点色，默认自动挑没被占用的
         used = [
@@ -323,12 +322,106 @@ class AccountDialog(QDialog):
         self.status.setObjectName("sub")
         self.status.setWordWrap(True)
 
+        # 像邮箱大师那样分四个 tab：账号 / 写信 / 收信 / 其他
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+
+        # --- 账号
+        account_page = QWidget()
+        acc_lay = QVBoxLayout(account_page)
+        acc_lay.setContentsMargins(2, 8, 2, 2)
+        acc_lay.setSpacing(8)
+        acc_lay.addLayout(form)
+        acc_lay.addStretch(1)
+        self.tabs.addTab(account_page, "账号")
+
+        # --- 写信
+        write_page = QWidget()
+        write_lay = QVBoxLayout(write_page)
+        write_lay.setContentsMargins(2, 8, 2, 2)
+        write_lay.setSpacing(8)
+        write_form = QFormLayout()
+        write_form.setVerticalSpacing(9)
+        self.signature.setPlaceholderText("签名（可选），写信时自动带在正文末尾")
+        write_form.addRow("签名", self.signature)
+        write_lay.addLayout(write_form)
+        self.reply_quote = QCheckBox("回复时引上原文（关掉就只留空正文）")
+        self.reply_quote.setChecked(self.store.get_setting("reply_quote", "1") == "1")
+        write_lay.addWidget(self.reply_quote)
+        self.send_confirm = QCheckBox("发送成功后弹提示")
+        self.send_confirm.setChecked(self.store.get_setting("send_toast", "1") == "1")
+        write_lay.addWidget(self.send_confirm)
+        write_lay.addStretch(1)
+        self.tabs.addTab(write_page, "写信")
+
+        # --- 收信
+        recv_page = QWidget()
+        recv_lay = QVBoxLayout(recv_page)
+        recv_lay.setContentsMargins(2, 8, 2, 2)
+        recv_lay.setSpacing(6)
+
+        self.auto_images = QCheckBox("自动加载邮件正文图片（远程图片会暴露「已读」行为）")
+        self.auto_images.setChecked(self.store.get_setting("auto_load_images", "0") == "1")
+        recv_lay.addWidget(self.auto_images)
+        self.auto_attach = QCheckBox("自动加载邮件附件（打开邮件就拉到本地缓存）")
+        self.auto_attach.setChecked(self.store.get_setting("auto_load_attachments", "0") == "1")
+        recv_lay.addWidget(self.auto_attach)
+        recv_lay.addSpacing(4)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(10)
+        rows = [
+            ("来信分类", "规则 / 规则包：按发件人、主题、关键词自动搬文件夹", "设置", self.on_rules),
+            ("标签", "改名或删掉不要的标签", "设置", self.on_labels),
+            ("黑白名单", "黑名单进垃圾邮件，白名单永远不拦", "设置", self.on_senders),
+            ("自动回复", "开启后对新邮件自动回一封（同发件人 24 小时一次）", "查看详情", self.on_autoreply),
+            ("自动转发", "新邮件转给指定地址", "查看详情", self.on_autoforward),
+        ]
+        for i, (name, desc, btn_text, slot) in enumerate(rows):
+            label = QLabel(name)
+            f = QFont(label.font())
+            f.setBold(True)
+            label.setFont(f)
+            grid.addWidget(label, i, 0)
+            hint = QLabel(desc)
+            hint.setObjectName("sub")
+            hint.setWordWrap(True)
+            grid.addWidget(hint, i, 1)
+            btn = QPushButton(btn_text)
+            btn.clicked.connect(slot)
+            grid.addWidget(btn, i, 2)
+        grid.setColumnStretch(1, 1)
+        recv_lay.addLayout(grid)
+        recv_lay.addStretch(1)
+        self.tabs.addTab(recv_page, "收信")
+
+        # --- 其他
+        other_page = QWidget()
+        other_lay = QVBoxLayout(other_page)
+        other_lay.setContentsMargins(2, 8, 2, 2)
+        other_lay.setSpacing(8)
+        self.notify = QCheckBox("这个账户收到新邮件时提醒（弹窗 + 托盘未读）")
+        self.notify.setChecked(self.store.get_setting("notify_tray", "1") == "1")
+        other_lay.addWidget(self.notify)
+        shortcuts_row = QHBoxLayout()
+        btn_short = QPushButton("快捷键设置…")
+        btn_short.setToolTip("改快捷键，冲突会当场标红")
+        btn_short.clicked.connect(self.on_shortcuts)
+        shortcuts_row.addWidget(btn_short)
+        shortcuts_hint = QLabel("写邮件、回复、收取、搜索等快捷键都能改")
+        shortcuts_hint.setObjectName("sub")
+        shortcuts_row.addWidget(shortcuts_hint, 1)
+        other_lay.addLayout(shortcuts_row)
+        other_lay.addStretch(1)
+        self.tabs.addTab(other_page, "其他")
+
         # 表单放进滚动区：屏幕矮的时候不会把按钮挤出去，也不会把两列压得字被裁
         inner = QWidget()
         inner_lay = QVBoxLayout(inner)
         inner_lay.setContentsMargins(0, 0, 8, 0)
         inner_lay.setSpacing(10)
-        inner_lay.addLayout(form)
+        inner_lay.addWidget(self.tabs, 1)
         inner_lay.addWidget(self.status)
         inner_lay.addStretch(1)
         self.scroll = QScrollArea()
@@ -623,6 +716,39 @@ class AccountDialog(QDialog):
         self.btn_test.setEnabled(True)
         self.status.setText("❌ " + message)
 
+    # --- 收信 / 其他 tab 里的几个入口，设置改完立刻生效（不用点保存）
+    def on_rules(self):
+        dlg = RulesDialog(self.store, self)
+        dlg.applied.connect(self._reload_hint)
+        dlg.exec()
+        self._reload_hint()
+
+    def on_labels(self):
+        dlg = LabelsDialog(self.store, self)
+        dlg.changed.connect(self._reload_hint)
+        dlg.exec()
+
+    def on_senders(self):
+        SenderListDialog(self.store, self).exec()
+
+    def _this_account_id(self) -> int:
+        return int((self.account or {}).get("id") or 0)
+
+    def on_autoreply(self):
+        if self._this_account_id():
+            AutoReplyDialog(self.store, self._this_account_id(), self).exec()
+
+    def on_autoforward(self):
+        if self._this_account_id():
+            AutoForwardDialog(self.store, self._this_account_id(), self).exec()
+
+    def on_shortcuts(self):
+        win = self.window()
+        ShortcutsDialog(win if hasattr(win, "_key_actions") else self, self).exec()
+
+    def _reload_hint(self):
+        self.status.setText("设置已更新（列表下次刷新时生效）")
+
     def on_save(self):
         data = self.values()
         err = self._validate(data)
@@ -634,6 +760,12 @@ class AccountDialog(QDialog):
         data.pop("password", None)
         acc_id = self.store.save_account(data)
         self.accepted_id = acc_id
+        # 写信 / 收信 / 其他 三个 tab 里不用按保存也生效的开关，这里顺手落库
+        self.store.set_setting("reply_quote", "1" if self.reply_quote.isChecked() else "0")
+        self.store.set_setting("send_toast", "1" if self.send_confirm.isChecked() else "0")
+        self.store.set_setting("auto_load_images", "1" if self.auto_images.isChecked() else "0")
+        self.store.set_setting("auto_load_attachments", "1" if self.auto_attach.isChecked() else "0")
+        self.store.set_setting("notify_tray", "1" if self.notify.isChecked() else "0")
         if self.embedded:
             self.status.setText(f"✅ 已保存：{data['email']}")
             self.saved.emit(int(acc_id))
@@ -1770,31 +1902,318 @@ SEARCH_ROWS = [
 ]
 
 
-class ShortcutsDialog(QDialog):
-    def __init__(self, parent=None):
+# ------------------------------------------------------------------ 标签管理
+class LabelsDialog(QDialog):
+    """邮箱设置 → 收信 → 标签：改名、删掉不要的标签。"""
+
+    changed = pyqtSignal()
+
+    def __init__(self, store, parent=None):
         super().__init__(parent)
+        self.store = store
+        self.setWindowTitle("标签管理 · " + APP_NAME)
+        self.resize(460, 480)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(8)
+
+        tip = QLabel("标签打在邮件上（右键邮件 → 添加标签）。这里改名字或删掉整个标签，都会作用到所有邮件。")
+        tip.setObjectName("sub")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+
+        self.list = QListWidget()
+        root.addWidget(self.list, 1)
+
+        row = QHBoxLayout()
+        btn_rename = QPushButton("重命名…")
+        btn_rename.clicked.connect(self.on_rename)
+        btn_delete = QPushButton("删除标签")
+        btn_delete.clicked.connect(self.on_delete)
+        row.addWidget(btn_rename)
+        row.addWidget(btn_delete)
+        row.addStretch(1)
+        btn_close = QPushButton("完成")
+        btn_close.setObjectName("primary")
+        btn_close.clicked.connect(self.accept)
+        row.addWidget(btn_close)
+        root.addLayout(row)
+        self.reload()
+
+    def reload(self):
+        self.list.clear()
+        labels = self.store.label_list()
+        for name in labels:
+            self.list.addItem(name)
+        if not labels:
+            item = QListWidgetItem("还没有标签。右键任意邮件 →「新建标签…」就能建一个。")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            item.setForeground(dialog_text_color(self.parent()))
+            self.list.addItem(item)
+
+    def _current(self) -> str:
+        item = self.list.currentItem()
+        if item is None or not (item.flags() & Qt.ItemFlag.ItemIsEnabled):
+            return ""
+        return item.text()
+
+    def on_rename(self):
+        old = self._current()
+        if not old:
+            return
+        new, ok = QInputDialog.getText(self, "重命名标签", "新名字：", text=old)
+        new = (new or "").strip()
+        if not ok or not new or new == old:
+            return
+        n = self.store.rename_label(old, new)
+        self.reload()
+        self.changed.emit()
+        QMessageBox.information(self, "已重命名", f"「{old}」→「{new}」，改了 {n} 封邮件。")
+
+    def on_delete(self):
+        name = self._current()
+        if not name:
+            return
+        if QMessageBox.question(self, "删除标签", f"把所有邮件上的标签「{name}」都摘掉？",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        n = self.store.delete_label(name)
+        self.reload()
+        self.changed.emit()
+        QMessageBox.information(self, "已删除", f"从 {n} 封邮件上摘掉了「{name}」。")
+
+
+# ------------------------------------------------------------------ 黑白名单
+class SenderListDialog(QDialog):
+    """邮箱设置 → 收信 → 黑白名单。黑名单的邮件收下来直接进垃圾箱（不删），白名单永远不拦。"""
+
+    changed = pyqtSignal()
+
+    def __init__(self, store, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.setWindowTitle("黑白名单 · " + APP_NAME)
+        self.resize(520, 560)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(8)
+
+        tip = QLabel("填完整地址（a@b.com）或域名（@b.com / b.com），一行一个，逗号也行。\n"
+                     "黑名单：新收到的邮件直接放进「垃圾邮件」，不删；同时命中白名单的不拦。")
+        tip.setObjectName("sub")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+
+        self.black = QPlainTextEdit()
+        self.black.setPlaceholderText("黑名单：spam@example.com\n@ad-domain.com")
+        self.white = QPlainTextEdit()
+        self.white.setPlaceholderText("白名单：boss@company.com\n@company.com")
+
+        grid = QGridLayout()
+        grid.addWidget(QLabel("黑名单"), 0, 0)
+        grid.addWidget(QLabel("白名单"), 0, 1)
+        grid.addWidget(self.black, 1, 0)
+        grid.addWidget(self.white, 1, 1)
+        root.addLayout(grid, 1)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton("保存")
+        ok.setObjectName("primary")
+        ok.clicked.connect(self.on_save)
+        btns.addWidget(cancel)
+        btns.addWidget(ok)
+        root.addLayout(btns)
+
+        self.black.setPlainText("\n".join(self._list("black_senders")))
+        self.white.setPlainText("\n".join(self._list("white_senders")))
+
+    def _list(self, key: str) -> list[str]:
+        return [x.strip() for x in (self.store.get_setting(key, "") or "").split(",") if x.strip()]
+
+    @staticmethod
+    def _clean(text: str) -> str:
+        items: list[str] = []
+        for line in (text or "").replace("，", ",").splitlines():
+            for part in line.split(","):
+                part = part.strip().lower()
+                if part and part not in items:
+                    items.append(part)
+        return ",".join(items)
+
+    def on_save(self):
+        self.store.set_setting("black_senders", self._clean(self.black.toPlainText()))
+        self.store.set_setting("white_senders", self._clean(self.white.toPlainText()))
+        self.changed.emit()
+        self.accept()
+
+
+# ------------------------------------------------------------------ 自动回复
+class AutoReplyDialog(QDialog):
+    def __init__(self, store, account_id: int, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.account_id = int(account_id)
+        self.setWindowTitle("自动回复 · " + APP_NAME)
+        self.resize(520, 460)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(8)
+
+        self.on = QCheckBox("开启自动回复（只对新收到的邮件生效）")
+        self.on.setChecked(self._get("autoreply_on", "0") == "1")
+        root.addWidget(self.on)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.subject = QLineEdit(self._get("autoreply_subject"))
+        self.subject.setPlaceholderText("留空就用「自动回复：原主题」")
+        self.body = QPlainTextEdit(self._get("autoreply_body"))
+        self.body.setPlaceholderText("例如：我在休假，2 月 3 日回来，急事请打 1xx…")
+        form.addRow("主题", self.subject)
+        form.addRow("正文", self.body)
+        root.addLayout(form, 1)
+
+        tip = QLabel("同一个发件人 24 小时内只自动回一次，防止两边来回互回。\n"
+                     "自己发给自己、以及被判进垃圾邮件的邮件不会自动回复。")
+        tip.setObjectName("sub")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton("保存")
+        ok.setObjectName("primary")
+        ok.clicked.connect(self.on_save)
+        btns.addWidget(cancel)
+        btns.addWidget(ok)
+        root.addLayout(btns)
+
+    def _key(self, name: str) -> str:
+        return f"{name}.{self.account_id}"
+
+    def _get(self, name: str, default: str = "") -> str:
+        return self.store.get_setting(self._key(name), default)
+
+    def on_save(self):
+        self.store.set_setting(self._key("autoreply_on"), "1" if self.on.isChecked() else "0")
+        self.store.set_setting(self._key("autoreply_subject"), self.subject.text().strip())
+        self.store.set_setting(self._key("autoreply_body"), self.body.toPlainText().strip())
+        self.accept()
+
+
+# ------------------------------------------------------------------ 自动转发
+class AutoForwardDialog(QDialog):
+    def __init__(self, store, account_id: int, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.account_id = int(account_id)
+        self.setWindowTitle("自动转发 · " + APP_NAME)
+        self.resize(500, 340)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(8)
+
+        self.on = QCheckBox("开启自动转发（新收到的邮件转给下面的地址）")
+        self.on.setChecked(self._get("auto_forward_on", "0") == "1")
+        root.addWidget(self.on)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.to = QLineEdit(self._get("auto_forward_to"))
+        self.to.setPlaceholderText("a@b.com,c@d.com（逗号分隔）")
+        form.addRow("转发到", self.to)
+        root.addLayout(form)
+
+        tip = QLabel("转发走这个账户自己的 SMTP，发出后在本机「已发送」里留一份。\n"
+                     "被判进垃圾邮件的邮件不转发；自动转发不会转发自己发出的邮件。")
+        tip.setObjectName("sub")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+        root.addStretch(1)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton("保存")
+        ok.setObjectName("primary")
+        ok.clicked.connect(self.on_save)
+        btns.addWidget(cancel)
+        btns.addWidget(ok)
+        root.addLayout(btns)
+
+    def _key(self, name: str) -> str:
+        return f"{name}.{self.account_id}"
+
+    def _get(self, name: str, default: str = "") -> str:
+        return self.store.get_setting(self._key(name), default)
+
+    def on_save(self):
+        self.store.set_setting(self._key("auto_forward_on"), "1" if self.on.isChecked() else "0")
+        self.store.set_setting(self._key("auto_forward_to"), self.to.text().strip())
+        self.accept()
+
+
+# ------------------------------------------------------------------ 快捷键
+class ShortcutsDialog(QDialog):
+    """快捷键可以改：点按键格直接按新组合，冲突的当场标红，保存写库。"""
+
+    def __init__(self, win, parent=None):
+        super().__init__(parent or win)
+        self.win = win
+        self.store = getattr(win, "store", None)
         self.setWindowTitle("快捷键与搜索语法 · " + APP_NAME)
-        self.setMinimumSize(560, 620)
+        self.setMinimumSize(620, 680)
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 16)
         root.setSpacing(8)
 
-        head = QLabel("快捷键")
+        head = QLabel("快捷键（点右边按键格，直接按新的组合；按 Backspace 清空）")
         f = QFont(head.font())
         f.setBold(True)
         head.setFont(f)
         root.addWidget(head)
-        table = QTableWidget(len(SHORTCUT_ROWS), 2)
-        table.setHorizontalHeaderLabels(["按键", "动作"])
-        table.verticalHeader().setVisible(False)
-        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        table.horizontalHeader().setStretchLastSection(True)
-        for i, (key, text) in enumerate(SHORTCUT_ROWS):
-            table.setItem(i, 0, QTableWidgetItem(key))
-            table.setItem(i, 1, QTableWidgetItem(text))
-        table.resizeColumnsToContents()
-        root.addWidget(table, 1)
+
+        entries = list(getattr(win, "_key_actions", []) or [])
+        # 同一个动作只留一行（菜单和托盘可能重复挂了同一个快捷键）
+        uniq: dict[str, tuple] = {}
+        for act, default in entries:
+            uniq.setdefault(act.text(), (act, default))
+        rows = sorted(uniq.items(), key=lambda kv: kv[0])
+
+        self.table = QTableWidget(len(rows), 2)
+        self.table.setHorizontalHeaderLabels(["动作", "按键"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.editors: list[QKeySequenceEdit] = []
+        self.defaults: list[str] = []
+        for i, (text, (act, default)) in enumerate(rows):
+            item = QTableWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, text)
+            self.table.setItem(i, 0, item)
+            editor = QKeySequenceEdit()
+            editor.setKeySequence(QKeySequence(act.shortcut().toString() or default))
+            editor.setClearButtonEnabled(True)
+            editor.editingFinished.connect(self.check_conflicts)
+            self.table.setCellWidget(i, 1, editor)
+            self.editors.append(editor)
+            self.defaults.append(default)
+        self.table.resizeColumnToContents(0)
+        self.table.resizeRowsToContents()
+        root.addWidget(self.table, 2)
+
+        self.tip = QLabel("")
+        self.tip.setObjectName("sub")
+        self.tip.setWordWrap(True)
+        root.addWidget(self.tip)
 
         head2 = QLabel("搜索语法（输入框里可以直接用）")
         head2.setFont(f)
@@ -1812,12 +2231,72 @@ class ShortcutsDialog(QDialog):
         root.addWidget(table2, 1)
 
         btns = QHBoxLayout()
+        btn_reset = QPushButton("恢复默认")
+        btn_reset.clicked.connect(self.on_reset)
+        btns.addWidget(btn_reset)
         btns.addStretch(1)
-        ok = QPushButton("知道了")
-        ok.setObjectName("primary")
-        ok.clicked.connect(self.accept)
-        btns.addWidget(ok)
+        btn_cancel = QPushButton("取消")
+        btn_cancel.clicked.connect(self.reject)
+        btns.addWidget(btn_cancel)
+        self.btn_save = QPushButton("保存")
+        self.btn_save.setObjectName("primary")
+        self.btn_save.clicked.connect(self.on_save)
+        btns.addWidget(self.btn_save)
         root.addLayout(btns)
+        self.check_conflicts()
+
+    # --- 冲突检测
+    def _keys(self) -> list[str]:
+        return [ed.keySequence().toString().strip() for ed in self.editors]
+
+    def _conflicts(self) -> dict[str, list[int]]:
+        seen: dict[str, list[int]] = {}
+        for i, key in enumerate(self._keys()):
+            if key:
+                seen.setdefault(key.lower(), []).append(i)
+        return {k: v for k, v in seen.items() if len(v) > 1}
+
+    def check_conflicts(self):
+        color = QColor("#e5484d")
+        normal = self.palette().color(QPalette.ColorRole.WindowText)
+        bad = self._conflicts()
+        for i in range(self.table.rowCount()):
+            item = self.table.item(i, 0)
+            if item is None:
+                continue
+            item.setForeground(color if any(i in v for v in bad.values()) else normal)
+        if bad:
+            first = sorted(bad.items(), key=lambda kv: kv[0])[0]
+            names = "、".join(self.table.item(i, 0).text() for i in first[1])
+            self.tip.setText(f"⚠ 快捷键 {first[0]} 被多个动作占用：{names}（保存前先改掉）")
+        else:
+            self.tip.setText("")
+        self.btn_save.setEnabled(not bad)
+        return not bad
+
+    def on_reset(self):
+        for editor, default in zip(self.editors, self.defaults):
+            editor.setKeySequence(QKeySequence(default))
+        self.check_conflicts()
+
+    def on_save(self):
+        if not self.check_conflicts():
+            return
+        if self.store is None:
+            self.accept()
+            return
+        for i, editor in enumerate(self.editors):
+            text = self.table.item(i, 0).data(Qt.ItemDataRole.UserRole) or ""
+            key = editor.keySequence().toString().strip()
+            default = self.defaults[i]
+            # 和内置一致就不占库，删掉自定义项
+            if key == default:
+                self.store.set_setting(f"keymap.{text}", "")
+            else:
+                self.store.set_setting(f"keymap.{text}", key)
+        if hasattr(self.win, "apply_shortcuts"):
+            self.win.apply_shortcuts()
+        self.accept()
 
 
 # ------------------------------------------------------------------ 附件中心

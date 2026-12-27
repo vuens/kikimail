@@ -320,6 +320,32 @@ def main() -> int:
     check("回复全部有实现（reply 支持 all_recipients）",
           "all_recipients" in inspect.signature(win.reply).parameters)
 
+    print("▶ 账号设置 4 个 tab / 快捷键可改 / 删文件夹")
+    dlg = AccountsDialog(store, None, win)
+    panel = dlg._panels[0] if dlg._panels else None
+    if panel is not None:
+        titles = [panel.tabs.tabText(i) for i in range(panel.tabs.count())]
+        check("账号设置分 4 个 tab", titles == ["账号", "写信", "收信", "其他"], str(titles))
+        check("收信 tab 有「自动加载正文图片」开关", hasattr(panel, "auto_images"))
+        check("收信 tab 有「自动加载附件」开关", hasattr(panel, "auto_attach"))
+        check("写信 tab 有签名框", hasattr(panel, "signature"))
+        check("账号 tab 还在（邮箱地址输入框）", hasattr(panel, "email"))
+    dlg.close()
+    store.set_setting("keymap.写邮件", "Ctrl+Alt+N")
+    win.apply_shortcuts()
+    target = [a for a, _d in win._key_actions if a.text() == "写邮件"]
+    got = target[0].shortcut().toString() if target else "none"
+    check("快捷键能改成自定义", got == "Ctrl+Alt+N", got)
+    store.set_setting("keymap.写邮件", "")
+    win.apply_shortcuts()
+    target = [a for a, _d in win._key_actions if a.text() == "写邮件"]
+    got = target[0].shortcut().toString() if target else "none"
+    check("清掉自定义就回到内置默认", got == "Ctrl+N", got)
+    # 删文件夹的入口只漏给自定义文件夹：系统角色不该有「删除这个文件夹…」
+    roles = [f["role"] for f in store.folders()]
+    check("库里既有系统文件夹也有自定义文件夹", any(roles) and any((r or "custom") == "custom" for r in roles),
+          str(sorted(set(str(r) for r in roles))))
+
     win.close()
     print()
     if FAILS:

@@ -1177,13 +1177,59 @@ def test_folder_display():
     store.close()
 
 
+def test_labels_and_folders():
+    """标签改名/删除、删文件夹只删本地记录、黑白名单匹配。"""
+    from kikimail.workers import _sender_matches
+
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="kikimail-labels-"))
+    store = Store(tmp / "mail.db")
+    acc = store.save_account({"email": "l@x.com", "provider": "custom", "imap_host": "h",
+                              "imap_port": 993, "smtp_host": "h", "smtp_port": 465,
+                              "username": "l@x.com", "secret": "s", "sync_days": 0})
+    inbox = store.ensure_folder(acc, "INBOX", "收件箱", "inbox")
+    extra = store.ensure_folder(acc, "Temp", "Temp", "custom")
+    r1 = store.upsert_message({"account_id": acc, "folder_id": inbox, "uid": 1,
+                               "message_id": "a@x", "subject": "一", "from_name": "A",
+                               "from_addr": "a@x.com", "to_addrs": "l@x.com", "cc_addrs": "",
+                               "date_ts": 1700000000, "size": 10, "seen": 0, "flagged": 0,
+                               "answered": 0, "labels": "财务,杂事", "has_attachment": 0,
+                               "snippet": ""})[0]
+    check("标签列表去重排序", store.label_list() == ["杂事", "财务"], str(store.label_list()))
+    n = store.rename_label("财务", "报销")
+    check("改名影响到的封数", n == 1, str(n))
+    check("改名后旧名没了", "财务" not in store.label_list(), str(store.label_list()))
+    check("改名后新名在", "报销" in store.label_list(), str(store.label_list()))
+    n = store.delete_label("杂事")
+    check("删除标签摘掉的封数", n == 1, str(n))
+    check("删除后列表只剩一个", store.label_list() == ["报销"], str(store.label_list()))
+    store.set_labels(r1, "报销,杂事")
+    check("set_labels 直接覆盖", "杂事" in store.label_list(), str(store.label_list()))
+
+    # 删文件夹：本地邮件记录一起清，文件夹本身没了
+    store.conn().execute("UPDATE messages SET folder_id=? WHERE id=?", (extra, r1))
+    store.conn().commit()
+    info = store.remove_folder(extra)
+    check("删文件夹回报搬走的邮件数", int(info.get("removed") or 0) == 1, str(info))
+    check("文件夹真的没了", store.folder(extra) is None)
+    check("里面的邮件记录也没了", store.message(r1) is None)
+    check("系统文件夹不受影响", store.folder(inbox) is not None)
+    store.close()
+
+    check("黑名单整地址命中", _sender_matches("spam@x.com", ["spam@x.com"]))
+    check("黑名单 @域名 命中", _sender_matches("ads@promo.x.com", ["@promo.x.com"]))
+    check("黑名单裸域名命中", _sender_matches("a@bad.com", ["bad.com"]))
+    check("名字相近不误伤", not _sender_matches("a@notbad.com", ["bad.com"]))
+    check("空地址不命中", not _sender_matches("", ["@x.com"]))
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
                test_autostart, test_query_syntax, test_snooze_and_attach, test_oauth,
                test_rulepack, test_otp, test_sidebar_and_sync, test_delete_stays_deleted,
                test_sync_span_and_flags, test_translate, test_thread_view, test_device_flow,
-               test_body_prefetch, test_account_order, test_folder_display):
+               test_body_prefetch, test_account_order, test_folder_display,
+               test_labels_and_folders):
         print(f"▶ {fn.__name__}")
         fn()
     print()

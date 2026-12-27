@@ -460,6 +460,22 @@ class Store:
         c.commit()
         return int(cur.lastrowid)
 
+    def remove_folder(self, folder_id: int) -> dict:
+        """删掉一个本地文件夹和它里面的邮件记录（服务器那边由 worker 先删）。"""
+        c = self.conn()
+        folder = c.execute("SELECT * FROM folders WHERE id=?", (int(folder_id),)).fetchone()
+        if folder is None:
+            return {"removed": 0}
+        n = c.execute("SELECT COUNT(*) AS n FROM messages WHERE folder_id=?", (int(folder_id),)).fetchone()
+        c.execute("DELETE FROM messages WHERE folder_id=?", (int(folder_id),))
+        c.execute("DELETE FROM folders WHERE id=?", (int(folder_id),))
+        c.commit()
+        muted = self.muted_folders()
+        if int(folder_id) in muted:
+            muted.discard(int(folder_id))
+            self.set_setting("muted_folders", ",".join(str(x) for x in sorted(muted)))
+        return {"removed": int(n["n"] if n else 0), "name": folder["name"]}
+
     def folders(self, account_id: int | None = None) -> list[sqlite3.Row]:
         if account_id is None:
             return list(self.conn().execute("SELECT * FROM folders ORDER BY account_id, id").fetchall())
@@ -779,6 +795,47 @@ class Store:
                 if item:
                     found[item] = None
         return sorted(found)
+
+    def rename_label(self, old: str, new: str) -> int:
+        """把所有邮件上的标签 old 换成 new，返回改了多少封。"""
+        old, new = (old or "").strip(), (new or "").strip()
+        if not old or not new:
+            return 0
+        c = self.conn()
+        changed = 0
+        rows = c.execute("SELECT id, labels FROM messages WHERE labels LIKE ?", (f"%{old}%",)).fetchall()
+        for row in rows:
+            items = [x.strip() for x in str(row["labels"] or "").split(",") if x.strip()]
+            if old not in items:
+                continue
+            items = [new if x == old else x for x in items]
+            # 改名后可能和已有标签重名，去重但保序
+            seen: list[str] = []
+            for x in items:
+                if x not in seen:
+                    seen.append(x)
+            c.execute("UPDATE messages SET labels=? WHERE id=?", (",".join(seen), row["id"]))
+            changed += 1
+        c.commit()
+        return changed
+
+    def delete_label(self, name: str) -> int:
+        """从所有邮件上摘掉这个标签，返回改了多少封。"""
+        name = (name or "").strip()
+        if not name:
+            return 0
+        c = self.conn()
+        changed = 0
+        rows = c.execute("SELECT id, labels FROM messages WHERE labels LIKE ?", (f"%{name}%",)).fetchall()
+        for row in rows:
+            items = [x.strip() for x in str(row["labels"] or "").split(",") if x.strip()]
+            if name not in items:
+                continue
+            kept = [x for x in items if x != name]
+            c.execute("UPDATE messages SET labels=? WHERE id=?", (",".join(kept), row["id"]))
+            changed += 1
+        c.commit()
+        return changed
 
     # ------------------------------------------------------------ 稍后处理
     def set_snooze(self, msg_id: int, until_ts: int):

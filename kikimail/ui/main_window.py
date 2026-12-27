@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 import time
 from html import escape
 
 from PyQt6.QtCore import QSize, Qt, QTimer
-from PyQt6.QtGui import QAction, QActionGroup, QColor, QFont
+from PyQt6.QtGui import QAction, QActionGroup, QColor, QFont, QKeySequence
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
+    QAbstractItemView, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
     QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter, QStatusBar,
     QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
@@ -60,6 +62,7 @@ class MainWindow(QMainWindow):
         self._translation_lang: str = ""
         self._codes: list = []
         self.tasks: set = set()
+        self._key_actions: list = []   # [(QAction, 内置快捷键)]，供快捷键自定义窗口用
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(320)
@@ -73,6 +76,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._build_menu()
         self._build_tray()
+        self.apply_shortcuts()
         self.apply_palette(self.p)
         self.reload_sidebar()
         self.reload_messages()
@@ -442,7 +446,20 @@ class MainWindow(QMainWindow):
         act.triggered.connect(lambda *_: slot())
         if shortcut:
             act.setShortcut(shortcut)
+            # 记下来，偏好设置 / 快捷键窗口里能改，改完写库
+            self._key_actions.append((act, shortcut))
         return act
+
+    def apply_shortcuts(self):
+        """把库里的自定义快捷键套回每个 QAction（没改过的用内置默认）。"""
+        for act, default in self._key_actions:
+            key = self.store.get_setting(f"keymap.{act.text()}", default)
+            key = (key or "").strip()
+            # 空串 = 用户在快捷键窗口里清掉了自定义，回内置默认
+            if not key or key == default:
+                act.setShortcut(default)
+            else:
+                act.setShortcut(QKeySequence(key))
 
     def _build_tray(self):
         self.tray = None
@@ -854,6 +871,11 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction(self._action("设置自动分类规则…", lambda *_: RulesDialog(self.store, self).exec()))
         menu.addAction(self._action("执行自动分类规则", lambda *_: self._run_rules(folder_id=folder_id)))
+        # 只给自定义文件夹删的机会，系统文件夹（INBOX / 已删除 / 已发送…）删了会坏收信
+        role = (folder["role"] or "").strip()
+        if not role or role == "custom":
+            menu.addSeparator()
+            menu.addAction(self._action("删除这个文件夹…", lambda *_: self._delete_folder(folder_id)))
 
     def _view_menu(self, menu: QMenu, view: str):
         label = next((lab for key, lab, _g in VIEWS if key == view), view)
@@ -976,6 +998,36 @@ class MainWindow(QMainWindow):
         self.set_status(f"正在新建文件夹「{name}」…")
         task.signals.done.connect(lambda _r: (self.reload_sidebar(), self.set_status(f"已新建「{name}」")))
         task.signals.failed.connect(lambda m: self.set_status("新建文件夹失败：" + m))
+
+    def _delete_folder(self, folder_id: int):
+        folder = self.store.folder(folder_id)
+        if folder is None:
+            return
+        label = folder["display"] or folder["name"]
+        count = int(dict(self.store.conn().execute(
+            "SELECT COUNT(*) AS n FROM messages WHERE folder_id=?", (int(folder_id),)).fetchone())["n"])
+        answer = QMessageBox.question(
+            self, "删除文件夹",
+            f"删除文件夹「{label}」？\n\n"
+            f"· 服务器上这个文件夹会一起删掉（IMAP DELETE），里面的邮件也跟着没\n"
+            f"· 本地这 {count} 封记录会从列表里清掉\n\n"
+            f"系统文件夹（收件箱、已删除、已发送、草稿、垃圾邮件、存档）不会出现在这个菜单里。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        task = workers.submit(workers.delete_folder, self.store, int(folder_id))
+        self._track(task)
+        self.set_status(f"正在删除文件夹「{label}」…")
+        task.signals.done.connect(lambda _r: self._after_folder_deleted(label))
+        task.signals.failed.connect(lambda m: QMessageBox.warning(self, "删除文件夹失败", m))
+
+    def _after_folder_deleted(self, label: str):
+        self.current_folder_id = None
+        self.reload_sidebar()
+        self.reload_messages()
+        self.set_status(f"已删除文件夹「{label}」")
 
     def _toggle_folder_mute(self, folder_id: int):
         muted = folder_id in self.store.muted_folders()
@@ -1390,6 +1442,10 @@ class MainWindow(QMainWindow):
         if move_menu.isEmpty():
             move_menu.setEnabled(False)
         menu.addAction(self._action("打印…", self.print_current))
+        menu.addAction(self._action("导出邮件（.eml）…", self.export_current_eml))
+        low = "不重要" in [x.strip() for x in (row.get("labels") or "").split(",")]
+        menu.addAction(self._action("取消「不重要」" if low else "标为不重要",
+                                    lambda *_: self.toggle_label_current("不重要")))
         menu.addSeparator()
         menu.addAction(self._action("原文" if self._translation else "翻译邮件",
                                     lambda *_: self.translate_current()))
@@ -1462,6 +1518,25 @@ class MainWindow(QMainWindow):
             self.set_status("已移动")
         self.reload_messages()
         self.reload_sidebar()
+
+    def export_current_eml(self):
+        row = self.current_row
+        if not row:
+            return
+        subject = re.sub(r"[\\/:*?\"<>|]", "_", (row.get("subject") or "邮件").strip())[:60] or "邮件"
+        path, _ = QFileDialog.getSaveFileName(self, "导出邮件", f"{subject}.eml",
+                                             "邮件文件 (*.eml);;所有文件 (*)")
+        if not path:
+            return
+        if not path.lower().endswith(".eml"):
+            path += ".eml"
+        task = workers.submit(workers.export_eml, self.store, int(row["id"]), path)
+        self._track(task)
+        self.set_status("正在导出邮件…")
+        task.signals.done.connect(
+            lambda r: self.set_status(f"已导出：{r.get('path','')}（{int(r.get('size') or 0) // 1024} KB"
+                                      f"{'，原始报文' if r.get('raw') else '，本地重组'}）"))
+        task.signals.failed.connect(lambda m: QMessageBox.warning(self, "导出失败", m))
 
     def print_current(self):
         row = self.current_row
@@ -1577,16 +1652,17 @@ class MainWindow(QMainWindow):
             html = row.get("body_html") or ""
             text = row.get("body_text") or ""
             if html or text:
-                self.reader.allow_remote = False
+                self.reader.allow_remote = self.auto_images()
                 self.reader.show_mail(row, html, text, translation=self._translation,
                                       translation_lang=self._translation_lang)
                 self.blocked = bool(_IMG_RE.search(html))
-                self.btn_images.setVisible(self.blocked)
+                self.btn_images.setVisible(self.blocked and not self.reader.allow_remote)
             else:
                 self.blocked = False
                 self.btn_images.setVisible(False)
                 self.reader.show_mail(row, loading=True)
                 self._fetch_body(int(row["id"]))
+            self._maybe_prefetch_attachments(row)
         if was_unread:
             self.reload_messages_quiet()
             self.reload_sidebar()
@@ -1638,7 +1714,7 @@ class MainWindow(QMainWindow):
             self.p, rows, self._thread_expanded,
             colors=self._thread_colors(rows), loading_id=self._thread_loading,
         )
-        self.reader.allow_remote = False
+        self.reader.allow_remote = self.auto_images()
         self.reader.show_mail({"subject": title}, html,
                               translation=self._translation, translation_lang=self._translation_lang)
         return len(rows)
@@ -1828,7 +1904,7 @@ class MainWindow(QMainWindow):
             })
             self.current_row = row
             self.render_header(row)
-            self.reader.allow_remote = False
+            self.reader.allow_remote = self.auto_images()
             self.reader.show_mail(row, row.get("body_html") or "", row.get("body_text") or "",
                                   translation=self._translation, translation_lang=self._translation_lang)
             self.blocked = bool(_IMG_RE.search(row.get("body_html") or ""))
@@ -1973,6 +2049,38 @@ class MainWindow(QMainWindow):
         self.reload_messages()
         self.reload_sidebar()
 
+    def auto_images(self) -> bool:
+        """收信设置里的「自动加载正文图片」，默认关（远程图片会暴露已读）。"""
+        return self.store.get_setting("auto_load_images", "0") == "1"
+
+    def auto_attachments(self) -> bool:
+        return self.store.get_setting("auto_load_attachments", "0") == "1"
+
+    def _attach_cache_dir(self, msg_id: int) -> str:
+        base = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(),
+                            "KikiMail", "attach_cache", str(int(msg_id)))
+        os.makedirs(base, exist_ok=True)
+        return base
+
+    def _maybe_prefetch_attachments(self, row: dict):
+        """开了「自动加载附件」就把这封的附件提前拉到本地缓存，点保存时不用等。"""
+        if not row or not self.auto_attachments():
+            return
+        if not int(row.get("has_attachment") or 0):
+            return
+        names = self._attachment_names(row)
+        if not names:
+            return
+        folder = self._attach_cache_dir(int(row["id"]))
+        for index, name in enumerate(names):
+            safe = re.sub(r"[\\/:*?\"<>|]", "_", name) or f"attach{index}"
+            path = os.path.join(folder, safe)
+            if os.path.exists(path):
+                continue
+            task = workers.submit(workers.download_attachment, self.store, int(row["id"]), index, path)
+            self._track(task)
+            task.signals.failed.connect(lambda _m: None)
+
     def show_images(self):
         if not self.current_row:
             return
@@ -2013,7 +2121,7 @@ class MainWindow(QMainWindow):
         if not row:
             return
         account_id = row["account_id"]
-        quote = self._quote(row)
+        quote = self._quote(row) if self.store.get_setting("reply_quote", "1") == "1" else ""
         subj = row.get("subject") or ""
         if not re.match(r"^(re|回复)\s*[:：]", subj, re.IGNORECASE):
             subj = "Re: " + subj

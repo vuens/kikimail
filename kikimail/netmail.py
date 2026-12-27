@@ -424,6 +424,14 @@ class ImapSession:
             raise MailError(f"新建文件夹失败：{data}")
         return True
 
+    def remove_folder(self, name: str):
+        """服务器上删掉文件夹（IMAP DELETE）。系统文件夹（INBOX 等）由上层先挡掉。"""
+        assert self.conn is not None
+        typ, data = self.conn.delete(_q(name))
+        if typ != "OK":
+            raise MailError(f"服务器删除文件夹失败：{data}")
+        return True
+
     def mark_flagged(self, uid: int, flagged: bool = True):
         assert self.conn is not None
         op = "+FLAGS" if flagged else "-FLAGS"

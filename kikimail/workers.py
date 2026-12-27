@@ -187,6 +187,16 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
                                 "from_name": rec["from_name"],
                                 "account_email": acc["email"],
                             })
+                    if info["role"] == "inbox":
+                        # 黑白名单 / 自动转发 / 自动回复（都只在「新进收件箱」时判一次）
+                        try:
+                            auto = inbox_auto_actions(store, acc, rec, int(mid), info, known)
+                        except Exception:   # 自动动作失败不能影响收信
+                            auto = {}
+                        if auto.get("junk"):
+                            result["moved"] += 1
+                        result["forwarded"] = result.get("forwarded", 0) + int(auto.get("forwarded") or 0)
+                        result["replied"] = result.get("replied", 0) + int(auto.get("replied") or 0)
                 if not (is_new and info["role"] == "inbox" and rules):
                     continue
                 msg = dict(rec)
@@ -563,6 +573,176 @@ def move_message(store, msg_id: int, target_folder_id: int) -> dict:
     finally:
         sess.close()
     return {"ok": True, "server": True}
+
+
+def _sender_matches(addr: str, patterns: list[str]) -> bool:
+    """发件人是否命中名单：支持完整地址、@域名、裸域名。"""
+    addr = (addr or "").strip().lower()
+    if not addr:
+        return False
+    for p in patterns:
+        p = (p or "").strip().lower()
+        if not p:
+            continue
+        if p.startswith("@"):
+            if addr.endswith(p):
+                return True
+        elif addr == p or addr.endswith("@" + p):
+            return True
+    return False
+
+
+def _acc_setting(store, acc: dict, key: str, default: str = "") -> str:
+    """账户级设置优先，没有就回退全局同名项。"""
+    aid = int(acc.get("id") or 0)
+    if aid:
+        value = store.get_setting(f"{key}.{aid}", None)
+        if value not in (None, ""):
+            return value
+    return store.get_setting(key, default)
+
+
+def _split_setting(store, key: str) -> list[str]:
+    return [x.strip() for x in (store.get_setting(key, "") or "").split(",") if x.strip()]
+
+
+def inbox_auto_actions(store, acc: dict, rec: dict, msg_id: int, info: dict, known: dict) -> dict:
+    """新进收件箱的一封：黑白名单 → 自动转发 → 自动回复。
+
+    三条都是「开关关着就什么都不做」，错了最多是没动静，不会误删信：
+    黑名单只是把这封挪进垃圾箱（本地立刻，服务器下次收信对齐），不直接删。
+    """
+    out = {"junk": 0, "forwarded": 0, "replied": 0}
+    addr = (rec.get("from_addr") or "").strip().lower()
+    me = (acc.get("email") or "").strip().lower()
+    if not addr or addr == me:
+        return out
+
+    black = _split_setting(store, "black_senders")
+    white = _split_setting(store, "white_senders")
+    junked = False
+    if black and _sender_matches(addr, black) and not _sender_matches(addr, white):
+        junk = next((v for v in known.values() if v["role"] == "junk"), None)
+        if junk is not None:
+            store.move_message(int(msg_id), int(junk["id"]))
+            if int(rec.get("uid") or 0) > 0:
+                store.queue_op("move", int(info.get("account_id") or rec["account_id"]),
+                               info["name"], uid=int(rec["uid"]), value=junk["name"])
+            out["junk"] = 1
+            junked = True
+
+    # 自动转发：开关 + 目标地址都填了才做；黑名单里被扔进垃圾箱的不转发
+    if not junked and _acc_setting(store, acc, "auto_forward_on", "0") == "1":
+        targets = [a.strip() for a in (_acc_setting(store, acc, "auto_forward_to") or "").split(",") if a.strip()]
+        if targets:
+            body_row = store.message(int(msg_id))
+            body_text = (dict(body_row).get("body_text") or "") if body_row else ""
+            draft = {
+                "to": targets,
+                "subject": "转发：" + (rec.get("subject") or ""),
+                "body_text": (f"---------- 自动转发 ----------\n"
+                              f"发件人：{rec.get('from_name') or ''} <{rec.get('from_addr') or ''}>\n"
+                              f"时间：{time.strftime('%Y-%m-%d %H:%M', time.localtime(int(rec.get('date_ts') or time.time())))}\n"
+                              f"收件箱：{acc.get('email') or ''}\n\n" + body_text),
+            }
+            try:
+                send_mail(store, int(acc["id"]), draft)
+                out["forwarded"] = 1
+            except (MailError, OSError, Exception):
+                pass
+
+    # 自动回复：24 小时内同一个发件人只回一次，避免对骂式循环
+    if not junked and _acc_setting(store, acc, "autoreply_on", "0") == "1":
+        body = _acc_setting(store, acc, "autoreply_body") or ""
+        if body.strip():
+            log = [x for x in (_acc_setting(store, acc, "autoreply_log") or "").split("|") if x]
+            now = int(time.time())
+            fresh = [x for x in log if now - int(x.split(":")[-1] or 0) < 86400]
+            if not any(x.rsplit(":", 1)[0] == addr for x in fresh):
+                draft = {
+                    "to": [rec.get("from_addr") or ""],
+                    "subject": _acc_setting(store, acc, "autoreply_subject") or ("自动回复：" + (rec.get("subject") or "")),
+                    "body_text": body,
+                }
+                try:
+                    send_mail(store, int(acc["id"]), draft)
+                    out["replied"] = 1
+                    fresh.append(f"{addr}:{now}")
+                    store.set_setting(f"autoreply_log.{int(acc['id'])}", "|".join(fresh[-50:]))
+                except (MailError, OSError, Exception):
+                    pass
+    return out
+
+
+def export_eml(store, msg_id: int, path: str) -> dict:
+    """导出一封邮件成 .eml：服务器上能取到原始报文就原样存，取不到就用本地字段拼一个。"""
+    msg = store.message(int(msg_id))
+    if msg is None:
+        raise MailError("邮件不在了")
+    msg = dict(msg)
+    folder = store.folder(int(msg["folder_id"])) if msg.get("folder_id") else None
+    uid = int(msg.get("uid") or 0)
+    raw = b""
+    if folder is not None and uid > 0:
+        try:
+            sess, _f = _open_for_folder(store, int(folder["id"]))
+        except MailError:
+            sess = None
+        if sess is not None:
+            try:
+                raw = sess.fetch_raw(uid) or b""
+            except MailError:
+                raw = b""
+            finally:
+                sess.close()
+    if raw:
+        with open(path, "wb") as fh:
+            fh.write(raw)
+        return {"path": path, "size": len(raw), "raw": True}
+    from email.message import EmailMessage
+    from email.utils import formatdate
+
+    em = EmailMessage()
+    em["Subject"] = msg.get("subject") or ""
+    name = (msg.get("from_name") or "").strip()
+    addr = (msg.get("from_addr") or "").strip()
+    em["From"] = f"{name} <{addr}>" if name and addr else (addr or name)
+    em["To"] = msg.get("to_addrs") or ""
+    if msg.get("cc_addrs"):
+        em["Cc"] = msg.get("cc_addrs")
+    if msg.get("message_id"):
+        em["Message-ID"] = msg.get("message_id")
+    em["Date"] = formatdate(int(msg.get("date_ts") or 0))
+    em.set_content(msg.get("body_text") or "")
+    if msg.get("body_html"):
+        em.add_alternative(msg.get("body_html") or "", subtype="html")
+    data = bytes(em)
+    with open(path, "wb") as fh:
+        fh.write(data)
+    return {"path": path, "size": len(data), "raw": False}
+
+
+def delete_folder(store, folder_id: int, progress=None) -> dict:
+    """删一个自定义文件夹：先删服务器上的（IMAP DELETE），成功后才清本地。
+
+    系统文件夹（INBOX / 已删除 / 已发送 / 草稿 / 垃圾 / 存档 这类有 role 的）一律不删，
+    删了会把这个账户收信发信的正常路径弄坏。
+    """
+    folder = store.folder(int(folder_id))
+    if folder is None:
+        raise MailError("文件夹不存在")
+    role = (folder["role"] or "").strip()
+    if role and role != "custom":
+        raise MailError("这是系统文件夹，不能删")
+    name = folder["name"]
+    acc = dict(store.account(int(folder["account_id"])) or {})
+    if not acc:
+        raise MailError("账户不存在")
+    acc["password"] = secret.decrypt(acc.get("secret") or "")
+    with ImapSession(acc) as sess:
+        sess.remove_folder(name)
+    info = store.remove_folder(int(folder_id))
+    return {"name": name, "removed": info.get("removed", 0)}
 
 
 def create_folder(store, account_id: int, name: str, progress=None) -> dict:
