@@ -673,18 +673,23 @@ def main() -> int:
         win._on_tree_double_clicked(parent_folder, 0)
         check("再双击一次又合上", not parent_folder.isExpanded() and fid not in win._expanded_folders)
 
-    # 显示名称默认取 @ 前面那段，别把整串邮箱当成人名
+    # 显示名称默认跟邮箱地址一模一样；用户自己改过的不覆盖
     adlg = AccountDialog(store, None, win)
     adlg.email.setText("user.b@example.com")
     adlg._fill_provider()
-    check("显示名称默认是 @ 前面那段", adlg.display.text() == "demo", adlg.display.text())
-    adlg.display.setText("演示用户")
+    check("显示名称默认就是邮箱地址", adlg.display.text() == "user.b@example.com",
+          adlg.display.text())
     adlg.email.setText("other@gmail.com")
+    adlg._fill_provider()
+    check("没改过名字就跟着邮箱变", adlg.display.text() == "other@gmail.com", adlg.display.text())
+    adlg.display.setText("演示用户")
+    adlg.email.setText("third@gmail.com")
     adlg._fill_provider()
     check("自己改过的名字不被覆盖", adlg.display.text() == "演示用户", adlg.display.text())
     adlg.close()
-    adlg2 = AccountDialog(store, {"id": 999, "email": "a@b.com", "display_name": "a@b.com"}, win)
-    check("老数据存成整串邮箱时给出 @ 前面那段", adlg2.display.text() == "a", adlg2.display.text())
+    adlg2 = AccountDialog(store, {"id": 999, "email": "a@b.com", "display_name": ""}, win)
+    check("老账户没填过显示名称时等于邮箱地址", adlg2.display.text() == "a@b.com",
+          adlg2.display.text())
     adlg2.close()
 
     win.close()

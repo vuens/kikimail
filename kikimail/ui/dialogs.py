@@ -718,12 +718,17 @@ class AccountDialog(QDialog):
     # --- 数据
     @staticmethod
     def _default_display(email: str) -> str:
-        """显示名称的默认值：取 @ 前面那段，别把整串邮箱当成人名。"""
-        email = (email or "").strip()
-        return email.split("@")[0] if "@" in email else email
+        """显示名称的默认值：跟邮箱地址一模一样。"""
+        return (email or "").strip()
 
     def _fill_provider(self):
         email = self.email.text().strip()
+        # 显示名称默认跟邮箱地址一致；用户自己改过的名字不动（老账户改地址时也跟着走）
+        current = self.display.text().strip()
+        auto = getattr(self, "_auto_display", "")
+        if email and (not current or (auto and current in (auto, email))):
+            self.display.setText(email)
+            self._auto_display = email
         if not email or self._manual:
             return
         preset = guess_provider(email)
@@ -736,23 +741,16 @@ class AccountDialog(QDialog):
         hint = preset.get("hint") or ""
         self.provider_hint.setText(hint)
         self.provider_hint.setVisible(bool(hint))   # 空着就藏起来，别在表单里留一大块空洞
-        # 显示名称只默认 @ 前面那段；用户自己改过就不再动
-        local = self._default_display(email)
-        current = self.display.text().strip()
-        auto = getattr(self, "_auto_display", "")
-        if not current or current == email or (auto and current == auto):
-            self.display.setText(local)
-            self._auto_display = local
 
     def _load(self, acc: dict):
         self.email.setText(acc.get("email", ""))
-        auto = self._default_display(acc.get("email", ""))
+        email = (acc.get("email") or "").strip()
         saved = (acc.get("display_name") or "").strip()
-        # 老数据里显示名称被存成了整串邮箱，编辑时直接换成 @ 前面那段
-        if saved and saved == (acc.get("email") or "").strip():
-            saved = auto
+        # 没单独填过显示名称的账户，编辑时默认跟邮箱地址一致
+        if not saved:
+            saved = email
         self.display.setText(saved)
-        self._auto_display = auto if saved == auto else ""
+        self._auto_display = email if saved == email else ""
         self.password.setPlaceholderText("已保存（留空则不修改）")
         self.imap_host.setText(acc.get("imap_host", ""))
         self.imap_port.setValue(int(acc.get("imap_port") or 993))

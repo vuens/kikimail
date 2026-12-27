@@ -282,6 +282,17 @@ class Store:
                     c.execute("UPDATE accounts SET display_name=? WHERE id=?", (local, int(row["id"])))
             c.execute("PRAGMA user_version=4")
 
+        # 一次性：v4 曾把「显示名称 = 整串邮箱」的账户改成了 @ 前面那段，那不是用户要的。
+        # 这里把它改回来：显示名称跟邮箱地址保持一致；真名（演示用户、老用户…）不动。
+        if c.execute("PRAGMA user_version").fetchone()[0] < 5:
+            for row in c.execute("SELECT id, email, display_name FROM accounts").fetchall():
+                email = (row["email"] or "").strip()
+                local = email.split("@")[0] if "@" in email else email
+                name = (row["display_name"] or "").strip()
+                if email and (not name or name.lower() == local.lower()):
+                    c.execute("UPDATE accounts SET display_name=? WHERE id=?", (email, int(row["id"])))
+            c.execute("PRAGMA user_version=5")
+
     # ------------------------------------------------------------ 连接
     def conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)
@@ -310,11 +321,11 @@ class Store:
         ]
         data = {k: acc.get(k) for k in fields}
         data = {k: (v if v is not None else "") for k, v in data.items()}
-        # 显示名称不该是整串邮箱：空的或带 @ 的，统一换成 @ 前面那段（用户自己写的人名不动）
+        # 显示名称留空时默认跟邮箱地址一模一样；用户自己写的（哪怕就是整串邮箱）原样保留
         name = str(data.get("display_name") or "").strip()
         email = str(data.get("email") or "").strip()
-        if email and (not name or "@" in name):
-            data["display_name"] = email.split("@")[0] if "@" in email else email
+        if email and not name:
+            data["display_name"] = email
         acc_id = acc.get("id")
         if acc_id:
             sets = ", ".join(f"{k}=?" for k in fields)

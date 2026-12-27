@@ -2000,10 +2000,9 @@ def test_1250():
     print("▶ test_1250")
     from kikimail.ui.dialogs import AccountDialog
 
-    check("显示名称默认取 @ 前面那段",
-          AccountDialog._default_display("user.b@example.com") == "demo")
-    check("没有 @ 就原样给",
-          AccountDialog._default_display("  localonly ") == "localonly")
+    check("显示名称默认就是邮箱地址",
+          AccountDialog._default_display("user.b@example.com") == "user.b@example.com")
+    check("首尾空格去掉", AccountDialog._default_display("  a@b.com  ") == "a@b.com")
     check("空邮箱给空串", AccountDialog._default_display("") == "")
 
 
@@ -2014,23 +2013,25 @@ def test_1251():
     db = pathlib.Path(tempfile.mkdtemp()) / "p1251.db"
     store = Store(db)
     a1 = store.save_account({"email": "user.b@example.com", "display_name": "user.b@example.com"})
-    check("新存账户的显示名称不会是整串邮箱",
-          store.account(a1)["display_name"] == "demo", store.account(a1)["display_name"])
+    check("显示名称跟邮箱地址一样时原样保留",
+          store.account(a1)["display_name"] == "user.b@example.com", store.account(a1)["display_name"])
     a2 = store.save_account({"email": "work@corp.com", "display_name": "演示用户"})
     check("自己写的人名原样保留", store.account(a2)["display_name"] == "演示用户")
     a3 = store.save_account({"email": "blank@corp.com", "display_name": ""})
-    check("空显示名称补成 @ 前面那段", store.account(a3)["display_name"] == "blank")
+    check("空显示名称默认补成邮箱地址", store.account(a3)["display_name"] == "blank@corp.com")
 
-    # 老库：显示名称被存成整串邮箱 + user_version 停在 3 → 打开时自动修正一次
+    # 老库：v4 曾把整串邮箱改成 @ 前面那段，打开时按 v5 改回邮箱地址
     conn = store.conn()
-    conn.execute("UPDATE accounts SET display_name=email WHERE id=?", (a1,))
-    conn.execute("PRAGMA user_version=3")
+    conn.execute("UPDATE accounts SET display_name=? WHERE id=?", ("demo", a1))
+    conn.execute("PRAGMA user_version=4")
     conn.commit()
     store2 = Store(db)
-    check("老库打开时把整串邮箱换成 @ 前面那段",
-          store2.account(a1)["display_name"] == "demo", store2.account(a1)["display_name"])
-    check("迁移只跑一次（版本号推进到 4）",
-          store2.conn().execute("PRAGMA user_version").fetchone()[0] == 4)
+    check("v5 把 @ 前面那段改回邮箱地址",
+          store2.account(a1)["display_name"] == "user.b@example.com",
+          store2.account(a1)["display_name"])
+    check("真名不会被 v5 动", store2.account(a2)["display_name"] == "演示用户")
+    check("迁移只跑一次（版本号推进到 5）",
+          store2.conn().execute("PRAGMA user_version").fetchone()[0] == 5)
 
 
 def main() -> int:
