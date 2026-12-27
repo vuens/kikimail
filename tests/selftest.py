@@ -2034,6 +2034,25 @@ def test_1251():
           store2.conn().execute("PRAGMA user_version").fetchone()[0] == 5)
 
 
+def test_1252():
+    print("▶ test_1252")
+    from kikimail import netproxy, oauth
+
+    check("代理地址拆出主机", netproxy.proxy_host_of("http://127.0.0.1:7897") == "127.0.0.1")
+    check("代理地址拆出端口", netproxy.proxy_port_of("http://127.0.0.1:7897") == 7897)
+    check("不带协议的代理也能拆", netproxy.proxy_port_of("127.0.0.1:1080") == 1080)
+    check("空代理不炸", netproxy.proxy_host_of("") == "" and netproxy.proxy_port_of("") == 0)
+
+    cid_google, sec_google = oauth.DEFAULT_CLIENTS["google"]["client_id"], oauth.DEFAULT_CLIENTS["google"]["client_secret"]
+    check("Google 客户端 ID 有内置默认值", cid_google.endswith(".apps.googleusercontent.com"), cid_google)
+    check("Google 客户端密钥不在仓库里（空）", sec_google == "", sec_google)
+    check("微软内置的是公共客户端（不用密钥）",
+          oauth.DEFAULT_CLIENTS["microsoft"]["client_secret"] == "",
+          oauth.DEFAULT_CLIENTS["microsoft"]["client_secret"])
+    check("微软内置客户端 ID 是 GUID",
+          bool(oauth._GUID_RE.match(oauth.DEFAULT_CLIENTS["microsoft"]["client_id"])))
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
@@ -2044,7 +2063,7 @@ def main() -> int:
                test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
                test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark, test_1243,
                test_1245, test_1246, test_1247, test_1248, test_1249, test_1250,
-               test_1251):
+               test_1251, test_1252):
         print(f"▶ {fn.__name__}")
         fn()
     print()

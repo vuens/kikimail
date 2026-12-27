@@ -56,26 +56,45 @@ SYNC_SPANS = [
 ]
 
 
-class OAuthClientsPanel(QWidget):
-    """授权应用凭据表单（Google / Microsoft 各一份）。塞进「邮箱设置 → 授权登录」页里用。"""
+def _probe_proxy_task(url: str, progress=None) -> dict:
+    """后台测代理（workers 的 done 只吃 dict，这里包一层）。"""
+    ok, seconds, msg = netproxy.probe(url)
+    return {"ok": ok, "seconds": seconds, "msg": msg}
 
-    def __init__(self, parent=None, focus: str = "", show_tip: bool = True):
+
+class OAuthClientsPanel(QWidget):
+    """授权应用凭据表单（Google / Microsoft 各一份）+ 代理。塞进「邮箱设置 → 授权登录」页里用。"""
+
+    def __init__(self, parent=None, focus: str = "", show_tip: bool = True,
+                 store=None, dialog=None):
         super().__init__(parent)
+        self.store = store
+        self.dialog = dialog
+        self._proxy_task = None
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
 
         if show_tip:
-            tip = QLabel("这里填的是你自己的 OAuth 应用凭据：Google 和 Microsoft 各注册一个即可。"
-                         "一份客户端 ID 能授权多个同类型邮箱（多个 Gmail、多个微软账户），"
-                         "每个账户各自点一次「授权登录」，token 分开存，互不覆盖。"
-                         "内容只存在本机配置文件里。")
+            tip = QLabel("客户端 ID 已经内置好，一般不用自己注册：Google 只补一个客户端密钥 + 代理，"
+                         "Microsoft 什么都不用填。一份凭据能授权多个同类型邮箱，"
+                         "每个账户各点一次授权，token 分开存；内容只存在本机。")
             tip.setObjectName("sub")
             tip.setWordWrap(True)
             root.addWidget(tip)
 
+        # 代理放在最上面：Google 直连不通，先把它填好、测通了再授权
+        root.addWidget(self._build_proxy())
+        self.state = QLabel("")
+        self.state.setObjectName("sub")
+        self.state.setWordWrap(True)
+        self.state.setVisible(False)
+        root.addWidget(self.state)
+
+
         clients = oauth.load_clients()
         self.fields: dict[str, tuple[QLineEdit, QLineEdit]] = {}
+        self.go_btns: dict[str, QPushButton] = {}
         for name, meta in oauth.PROVIDERS.items():
             cfg = clients.get(name) or {}
             box = QFrame()
@@ -96,7 +115,8 @@ class OAuthClientsPanel(QWidget):
             form = QFormLayout()
             form.setHorizontalSpacing(12)
             form.setVerticalSpacing(6)
-            cid = QLineEdit(cfg.get("client_id") or "")
+            cid = QLineEdit(oauth.client_of(name)[0] or (cfg.get("client_id") or ""))
+            cid.setCursorPosition(0)
             csec = QLineEdit(cfg.get("client_secret") or "")
             csec.setEchoMode(QLineEdit.EchoMode.Password)
             if name == "microsoft":
@@ -119,11 +139,144 @@ class OAuthClientsPanel(QWidget):
             steps.setWordWrap(True)
             lay.addWidget(steps)
 
+            go_row = QHBoxLayout()
+            go = QPushButton("直接授权登录" if name == "google" else "设备码登录")
+            go.setMinimumHeight(30)
+            go.setToolTip("凭据填好、代理测通之后，点这里一步开浏览器授权，不用再来回切页签")
+            go.clicked.connect(lambda _=False, p=name: self._authorize(p))
+            go_row.addWidget(go)
+            self.go_btns[name] = go
+            lay.addLayout(go_row)
+
             root.addWidget(box)
             self.fields[name] = (cid, csec)
 
         if focus in self.fields:
             self.fields[focus][0].setFocus()
+        elif focus == "proxy":
+            self.proxy_host.setFocus()
+
+    # --- 代理
+    def _build_proxy(self) -> QWidget:
+        box = QFrame()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 6, 0, 6)
+        lay.setSpacing(6)
+
+        head = QHBoxLayout()
+        title = QLabel("代理（Google 授权需要，直连通常连不上）")
+        title.setObjectName("h2")
+        head.addWidget(title)
+        head.addStretch(1)
+        sys_btn = QPushButton("用系统代理")
+        sys_btn.setToolTip("从 Windows「Internet 选项」里读出本机代理，例如 127.0.0.1:7897")
+        sys_btn.clicked.connect(self.on_system_proxy)
+        head.addWidget(sys_btn)
+        lay.addLayout(head)
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.proxy_host = QLineEdit(netproxy.proxy_host_of(
+            netproxy.proxy_url(self.store) if self.store else ""))
+        self.proxy_host.setPlaceholderText("地址，如 127.0.0.1")
+        self.proxy_port = QSpinBox()
+        self.proxy_port.setRange(0, 65535)
+        self.proxy_port.setValue(netproxy.proxy_port_of(
+            netproxy.proxy_url(self.store) if self.store else "") or 0)
+        self.proxy_port.setFixedWidth(96)
+        self.proxy_port.setSpecialValueText("端口")
+        btn_test = QPushButton("测试")
+        btn_test.setFixedWidth(64)
+        btn_test.clicked.connect(self.on_proxy_test)
+        row.addWidget(self.proxy_host, 1)
+        row.addWidget(self.proxy_port)
+        row.addWidget(btn_test)
+        lay.addLayout(row)
+
+        self.proxy_state = QLabel("")
+        self.proxy_state.setObjectName("sub")
+        self.proxy_state.setWordWrap(True)
+        lay.addWidget(self.proxy_state)
+
+        self.proxy_host.editingFinished.connect(self.on_proxy_test)
+        self.proxy_port.editingFinished.connect(self.on_proxy_test)
+        self._refresh_proxy_state()
+        return box
+
+    def proxy_value(self) -> str:
+        host = self.proxy_host.text().strip()
+        port = int(self.proxy_port.value() or 0)
+        if not host:
+            return ""
+        if not host.startswith("http://") and not host.startswith("socks"):
+            host = "http://" + host
+        return f"{host}:{port}" if port else host
+
+    def _refresh_proxy_state(self):
+        saved = netproxy.proxy_url(self.store) if self.store else ""
+        sys_url = netproxy.system_proxy()
+        if saved:
+            self.proxy_state.setText(f"当前用：{saved}")
+        elif sys_url:
+            self.proxy_state.setText(f"没单独填，跟系统代理：{sys_url}（想固定下来就在上面填一致的地址）")
+        else:
+            self.proxy_state.setText("没填代理时直连；连不上再填。")
+
+    def on_system_proxy(self):
+        url = netproxy.system_proxy()
+        if not url:
+            self.proxy_state.setText("⚠ 系统里没开代理（Internet 选项 → 连接 → 局域网设置）")
+            return
+        self.proxy_host.setText(netproxy.proxy_host_of(url))
+        self.proxy_port.setValue(netproxy.proxy_port_of(url) or 0)
+        self.on_proxy_test()
+
+    def on_proxy_test(self):
+        url = self.proxy_value()
+        if not url:
+            self._refresh_proxy_state()
+            return
+        self.proxy_state.setText("正在测代理…")
+        self.proxy_state.setStyleSheet("")
+        self._proxy_task = workers.submit(_probe_proxy_task, url)
+        self._proxy_task.signals.done.connect(self._on_proxy_probe)
+        self._proxy_task.signals.failed.connect(
+            lambda msg: self.proxy_state.setText(f"❌ {msg}"))
+
+    def _on_proxy_probe(self, result: dict):
+        ok = bool(result.get("ok"))
+        seconds = float(result.get("seconds") or 0)
+        msg = result.get("msg") or ""
+        if not ok:
+            self.proxy_state.setStyleSheet("color:#e2564d;")
+            self.proxy_state.setText(f"❌ 代理不通：{msg}")
+            return
+        if self.store:
+            self.store.set_setting("proxy_url", self.proxy_value())
+            netproxy.install(self.store)
+        self.proxy_state.setStyleSheet("color:#39c46e; font-weight:600;")
+        self.proxy_state.setText(f"✅ 代理可用：{msg}，{seconds:.2f}s（已保存，授权就走它）")
+
+    def _authorize(self, prov: str):
+        """填完这里直接开授权：先落盘凭据，再让账户页去走登录流程。"""
+        self.state.setVisible(True)
+        if not self.save():
+            return
+        client_id, client_secret = oauth.client_of(prov)
+        label = oauth.PROVIDERS[prov]["label"]
+        if not client_id:
+            self.state.setText(f"⚠ 先把 {label} 的客户端 ID 填上")
+            self.fields[prov][0].setFocus()
+            return
+        if prov == "google" and not client_secret:
+            self.state.setText("⚠ Google 还要客户端密钥（GOCSPX- 开头那串），填上再点")
+            self.fields[prov][1].setFocus()
+            return
+        if self.dialog is None or not hasattr(self.dialog, "_oauth_start"):
+            self.state.setText("凭据已保存：回到账户页点「授权登录」就能用了")
+            return
+        self.state.setText("")
+        self.dialog._oauth_start(prov)
 
     def save(self) -> bool:
         data = oauth.load_clients()
@@ -405,6 +558,10 @@ class AccountDialog(QDialog):
         self.client_btn = QPushButton("客户端 ID…")
         self.client_btn.setToolTip("填 / 改 Google、Microsoft 的 OAuth 客户端 ID，以及查看各自的控制台地址")
         self.client_btn.clicked.connect(self.on_edit_client_id)
+        # 代理：Google 直连不通，单独给个入口，点开就是填地址+端口、测通亮绿标
+        self.proxy_btn = QPushButton("代理…")
+        self.proxy_btn.setToolTip("填代理地址和端口，填完自动测试；测出绿标再点「用 Google 登录」")
+        self.proxy_btn.clicked.connect(self.on_edit_proxy)
         # 设备码单独给一格大字，免得埋在说明文字里看不见
         self.device_box = QLineEdit()
         self.device_box.setReadOnly(True)
@@ -451,6 +608,7 @@ class AccountDialog(QDialog):
         oauth_row = QHBoxLayout()
         oauth_row.addWidget(self.oauth_btn)
         oauth_row.addWidget(self.oauth_state, 1)
+        oauth_row.addWidget(self.proxy_btn)
         oauth_row.addWidget(self.client_btn)
         form.addRow("授权登录", self._wrap(oauth_row))
         form.addRow("设备码", self.device_box)
@@ -640,9 +798,9 @@ class AccountDialog(QDialog):
         self.oauth_tab_state.setObjectName("sub")
         self.oauth_tab_state.setWordWrap(True)
         oauth_lay.addWidget(self.oauth_tab_state)
-        go_btn = QPushButton("浏览器授权登录…")
-        go_btn.setMinimumHeight(32)
-        go_btn.setToolTip("弹浏览器让你登一次，KikiMail 只存 token，不存密码")
+        go_btn = QPushButton("一步授权登录")
+        go_btn.setMinimumHeight(34)
+        go_btn.setToolTip("弹浏览器让你登一次，KikiMail 只存 token，不存密码；缺凭据/代理会自动跳到下面那格")
         go_btn.clicked.connect(self.on_oauth_login)
         oauth_lay.addWidget(go_btn, 0, Qt.AlignmentFlag.AlignLeft)
 
@@ -654,7 +812,7 @@ class AccountDialog(QDialog):
         head_app = QLabel("应用凭据（全机共用一份，多个同类型邮箱都用它）")
         head_app.setObjectName("section")
         oauth_lay.addWidget(head_app)
-        self.oauth_panel = OAuthClientsPanel(oauth_page)
+        self.oauth_panel = OAuthClientsPanel(oauth_page, store=self.store, dialog=self)
         oauth_lay.addWidget(self.oauth_panel)
         oauth_lay.addStretch(1)
         self.oauth_page = oauth_page
@@ -669,7 +827,6 @@ class AccountDialog(QDialog):
         inner_lay.setContentsMargins(0, 0, 8, 0)
         inner_lay.setSpacing(10)
         inner_lay.addWidget(self.tabs, 1)
-        inner_lay.addWidget(self.status)
         inner_lay.addStretch(1)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -679,6 +836,10 @@ class AccountDialog(QDialog):
                                   "QScrollArea > QWidget > QWidget{background:transparent;}")
         self.scroll.setWidget(inner)
         root.addWidget(self.scroll, 1)
+        # 状态行放在滚动区外面、按钮上面：按了保存/测试没成，一眼能看见原因，不会被卷走
+        self.status.setMinimumHeight(22)
+        self.status.setStyleSheet("font-size:13px;")
+        root.addWidget(self.status)
 
         buttons = QHBoxLayout()
         self.btn_test = QPushButton("测试连接")
@@ -811,36 +972,54 @@ class AccountDialog(QDialog):
             cid.selectAll()
         self.oauth_state.setText("已切到「授权登录」页：改完点这一页下面的保存即可")
 
+    def on_edit_proxy(self):
+        """代理：跳到「授权登录」页最上面那一格，填完自动测试、通了亮绿标。"""
+        self.tabs.setCurrentWidget(self.oauth_page)
+        host = self.oauth_panel.proxy_host
+        if not host.text().strip():
+            sys_url = netproxy.system_proxy()
+            if sys_url:
+                host.setText(netproxy.proxy_host_of(sys_url))
+                self.oauth_panel.proxy_port.setValue(netproxy.proxy_port_of(sys_url) or 0)
+                self.oauth_panel.on_proxy_test()
+        host.setFocus()
+        host.selectAll()
+        self.oauth_tab_state.setText("在这里填代理地址和端口，填完自动测试；出现绿标就说明 Google 连得上，再点授权")
+
     def on_oauth_login(self):
         email = self.email.text().strip()
         prov = oauth.provider_for_email(email)
         if not prov:
             self.oauth_state.setText("⚠ 先在上面填一个 Gmail / Outlook / Hotmail / Live 地址，才能用授权登录")
             return
+        self._oauth_start(prov)
+
+    def _oauth_start(self, prov: str):
+        """统一入口：凭据/代理缺什么就跳到「授权登录」页补什么，都齐了就一步开授权。"""
         label = oauth.PROVIDERS[prov]["label"]
         client_id, client_secret = oauth.client_of(prov)
+        missing = []
         if not client_id:
-            self.oauth_state.setText(f"还没有配置 {label} 的客户端 ID，先填一下（只需一次）")
-            if OAuthClientsDialog(self, focus=prov).exec() != QDialog.DialogCode.Accepted:
-                return
-            client_id, client_secret = oauth.client_of(prov)
-            if not client_id:
-                self.oauth_state.setText("⚠ 没有客户端 ID，没法授权登录")
-                return
+            missing.append("客户端 ID")
+        if prov == "google" and not client_secret:
+            missing.append("客户端密钥")
+        if missing:
+            self._goto_oauth_page(f"⚠ {label} 还差{'、'.join(missing)}：填在下面「{label}」那一节，"
+                                  f"填完直接点「直接授权登录」，不用再来回切页签（只需一次，全机共用）")
+            self.oauth_panel.fields[prov][0 if not client_id else 1].setFocus()
+            return
         problem = oauth.check_client_id(prov, client_id)
         if problem:
-            self.oauth_state.setText("⚠ " + problem)
-            OAuthClientsDialog(self, focus=prov).exec()
+            self._goto_oauth_page("⚠ " + problem)
+            self.oauth_panel.fields[prov][0].setFocus()
             return
-        if prov == "google" and not client_secret:
-            # Google 桌面客户端换令牌必须带客户端密钥，缺了会在换令牌那步报 client_secret is missing
+        if not netproxy.effective(self.store):
             self.oauth_state.setText(
-                "⚠ Google 桌面客户端还要填「客户端密钥」：Google Cloud 控制台 → 客户端 → 桌面客户端 详情里复制"
-                "（GOCSPX- 开头），填到「授权登录」页的客户端密钥框")
-            OAuthClientsDialog(self, focus=prov).exec()
-            client_id, client_secret = oauth.client_of(prov)
-            if not client_secret:
-                return
+                "⚠ 还没设代理：Google 直连一般连不上。到「授权登录」页最上面填代理（或点「用系统代理」），"
+                "测试出绿标后再点授权。")
+            self._goto_oauth_page("⚠ 先在上面把代理填好并测通，再点「直接授权登录」")
+            self.oauth_panel.proxy_host.setFocus()
+            return
         if prov == "microsoft":
             # 微软这侧改走设备码：不用注册重定向 URI，应用里也不用配平台
             self._oauth_device(prov, client_id)
@@ -856,12 +1035,14 @@ class AccountDialog(QDialog):
         self.oauth_btn.setEnabled(False)
         self.oauth_state.setText(f"已在浏览器打开 {label} 授权页：登录并点「允许」后这里会自动继续…"
                                  f"（浏览器没弹出来就再点一次按钮）")
-        if prov == "microsoft":
-            # 浏览器里报 redirect_uri 无效时，就是应用没注册这个回调
-            self.provider_hint.setText(
-                f"回调地址：{self._flow.redirect_uri}"
-                f"（Azure「身份验证」→「添加平台」→「移动和桌面应用程序」→ 勾上现成的 http://localhost 即可，端口会被忽略）")
-            self.provider_hint.setVisible(True)
+        self._task = workers.submit(workers.oauth_wait, self._flow)
+        self._task.signals.done.connect(self._on_oauth_ok)
+        self._task.signals.failed.connect(self._on_oauth_fail)
+
+    def _goto_oauth_page(self, message: str):
+        self.tabs.setCurrentWidget(self.oauth_page)
+        self.status.setText(message)
+        self.oauth_tab_state.setText(message)
         self._task = workers.submit(workers.oauth_wait, self._flow)
         self._task.signals.done.connect(self._on_oauth_ok)
         self._task.signals.failed.connect(self._on_oauth_fail)

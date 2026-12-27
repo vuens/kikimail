@@ -41,11 +41,11 @@ PROVIDERS: dict[str, dict] = {
         "domains": ("gmail.com", "googlemail.com"),
         "need_secret": True,
         "help": (
-            "1. 打开 console.cloud.google.com → 选择或新建项目\n"
-            "2. 「API 和服务」→「OAuth 同意屏幕」→ 外部 → 填应用名 → 测试用户里加上你的 Gmail\n"
-            "3. 「凭据」→ 创建凭据 → OAuth 客户端 ID → 应用类型选「桌面应用」\n"
-            "4. 把生成的客户端 ID 和客户端密钥填到这里\n"
-            "说明：只给自己用就不用送审，测试模式下最多 100 个账号。"
+            "客户端 ID 已内置，只差两样：\n"
+            "① 客户端密钥：控制台 →「客户端」→ 点开「桌面客户端」→ 复制「客户端密钥」（GOCSPX- 开头），填上格子里。\n"
+            "② 代理：上面填 127.0.0.1:7897（或你自己的端口），测出绿标。\n"
+            "然后点「直接授权登录」→ 浏览器选账号、点同意，回来自动继续。\n"
+            "浏览器报 403「尚未完成 Google 验证流程」＝这个 Gmail 还没加进「受众 → 测试用户」，加上就好（测试模式 100 个账号够用）。"
         ),
         "console": "https://console.cloud.google.com/apis/credentials",
     },
@@ -62,18 +62,9 @@ PROVIDERS: dict[str, dict] = {
         "need_secret": False,
         "device_url": "https://login.microsoftonline.com/common/oauth2/v2.0/devicecode",
         "help": (
-            "个人 Microsoft 账户（live.com / outlook.com / hotmail.com）已不能自己新建应用，"
-            "点「新注册」只会提示「在目录外部创建应用程序的功能已被弃用」。两条路：\n"
-            "① 用已有应用：控制台 →「应用注册」→ 点开任意已有应用 → 左侧「Authentication"
-            "（新版门户叫 Authentication (Preview)，旧版叫「身份验证」）」→ 顶部「设置」选项卡 →"
-            "把「允许公共客户端流 / Allow public client flows」设成「是」→ 保存；"
-            "再到「API 权限」加 Office 365 Exchange Online 的委托权限 IMAP.AccessAsUser.All 与 SMTP.Send。\n"
-            "② 新要目录：加入 M365 开发人员计划或注册 Azure，在新目录里「新注册」，"
-            "账户类型选「任何组织目录中的账户和个人 Microsoft 账户」，其余同上。\n"
-            "登录走设备码：点「用 Microsoft 登录」后浏览器会打开授权页，把界面上那串代码填进去、"
-            "登录、点「允许」即可，不需要配任何重定向 URI。\n"
-            "名字对照：门户里的「应用程序(客户端) ID」就是上面那格；「机密 ID」和"
-            "「值」都是密钥（在「证书和密码」页生成），公共客户端用不上，不用填。"
+            "什么都不用注册：客户端 ID 已内置、公共客户端不用密钥、也不用配回调地址。\n"
+            "点「设备码登录」→ 浏览器里把界面上那串代码填进去 → 登录 → 点「允许」。"
+            "个人 live.com / outlook.com / hotmail.com 账户同样适用。"
         ),
         "console": "https://portal.azure.com/#blade/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/RegisteredApps",
     },
@@ -110,6 +101,20 @@ def check_client_id(provider: str, client_id: str) -> str:
 
 
 # ------------------------------------------------------------------ 客户端配置
+# 内置一份默认客户端，省掉「先去控制台注册应用」这一步。
+# 客户端 ID 本身是公开信息（会出现在授权链接里）；客户端密钥才是隐私，Google 那份只能自己填在本机。
+DEFAULT_CLIENTS = {
+    "google": {
+        "client_id": "900015021229-mamr55p8jkceloa67ebbfd3bjp3ja8j1.apps.googleusercontent.com",
+        "client_secret": "",
+    },
+    "microsoft": {
+        "client_id": "6c1b339b-55e2-47a2-89ec-81450d59bda9",
+        "client_secret": "",
+    },
+}
+
+
 def clients_path():
     return app_home() / "oauth_clients.json"
 
@@ -135,7 +140,10 @@ def save_clients(data: dict):
 
 def client_of(provider: str) -> tuple[str, str]:
     cfg = (load_clients() or {}).get(provider) or {}
-    return (cfg.get("client_id") or "").strip(), (cfg.get("client_secret") or "").strip()
+    cid = (cfg.get("client_id") or "").strip()
+    secret = (cfg.get("client_secret") or "").strip()
+    builtin = DEFAULT_CLIENTS.get(provider) or {}
+    return (cid or (builtin.get("client_id") or "")), (secret or (builtin.get("client_secret") or ""))
 
 
 def provider_for_email(email: str) -> str:
