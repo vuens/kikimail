@@ -113,6 +113,12 @@ def detect_role(name: str) -> str:
     low = n.lower()
     if low in ("inbox", "收件箱"):
         return "inbox"
+    if any(k in low for k in ("starred", "已加星标", "加星标")):
+        return "starred"
+    if any(k in low for k in ("snoozed", "已延后", "延后")):
+        return "snoozed"
+    if any(k in low for k in ("important", "重要邮件", "重要")):
+        return "important"
     if any(k in low for k in ("sent", "已发送", "已发邮件", "已发")) and "草稿" not in low:
         return "sent"
     if any(k in low for k in ("draft", "草稿")):
@@ -127,9 +133,26 @@ def detect_role(name: str) -> str:
 
 
 ROLE_LABEL = {
-    "inbox": "收件箱", "sent": "已发送", "drafts": "草稿箱",
+    "inbox": "收件箱", "starred": "已加星标", "snoozed": "已延后",
+    "important": "重要邮件", "sent": "已发送", "drafts": "草稿箱",
     "trash": "已删除", "junk": "垃圾邮件", "archive": "归档", "custom": "",
 }
+
+# Gmail 的侧栏顺序和叫法跟服务器上的英文/中文名不完全一样，按 Gmail 网页版对齐
+GMAIL_LABELS = {
+    "inbox": "收件箱", "starred": "已加星标", "snoozed": "已延后", "important": "重要邮件",
+    "sent": "已发邮件", "drafts": "草稿", "archive": "所有邮件",
+    "junk": "垃圾邮件", "trash": "已删除邮件",
+}
+
+# Gmail 的「购物」这类分类标签不进侧栏（用户明确不要）
+HIDDEN_LEAVES = ("购物", "shopping")
+
+
+def is_hidden_folder(name: str) -> bool:
+    leaf = (name or "").strip().split("/")[-1].strip().lower()
+    return leaf in HIDDEN_LEAVES
+
 
 
 # Gmail 把系统文件夹都挂在 [Gmail] 这个命名空间容器下；它只是 IMAP 的壳，不是给人看的层级
@@ -159,6 +182,12 @@ def folder_display(name: str) -> str:
         return label or name.split(".")[-1]
     top, rest = name.split("/", 1)
     if is_namespace_shim(top):
+        head, tail = rest, ""
+        if "/" in rest:
+            head, tail = rest.split("/", 1)
+        label = GMAIL_LABELS.get(detect_role(head))
+        if label:
+            return f"{label} / {tail}" if tail else label
         return rest
     trole = detect_role(top)
     tlabel = ROLE_LABEL.get(trole) or ""
@@ -271,6 +300,8 @@ class ImapSession:
             role = detect_role(name)
             if is_namespace_shim(name):
                 continue          # [Gmail] 这种容器不进侧栏，子项已经在里面了
+            if is_hidden_folder(name):
+                continue          # Gmail 的「购物」这类分类标签不要
             display = folder_display(name)
             out.append({"name": name, "display": display, "role": role})
         return out

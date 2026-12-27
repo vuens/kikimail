@@ -12,7 +12,7 @@ import threading
 import time
 
 from .config import db_path
-from .netmail import folder_display
+from .netmail import detect_role, folder_display, is_hidden_folder
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -318,6 +318,23 @@ class Store:
                 else:
                     c.execute("DELETE FROM folders WHERE id=?", (int(row["id"]),))
             c.execute("PRAGMA user_version=6")
+
+        # 一次性：Gmail 侧栏顺序对齐 Gmail 网页版（收件箱 / 已加星标 / 已延后 / 重要邮件 /
+        # 已发邮件 / 草稿 / 所有邮件 / 垃圾邮件 / 已删除邮件 / 标签），顺手把「购物」去掉。
+        if c.execute("PRAGMA user_version").fetchone()[0] < 7:
+            for row in c.execute("SELECT id, name FROM folders").fetchall():
+                name = (row["name"] or "").strip()
+                if is_hidden_folder(name):
+                    has_mail = c.execute("SELECT 1 FROM messages WHERE folder_id=? LIMIT 1",
+                                         (int(row["id"]),)).fetchone()
+                    if not has_mail:
+                        c.execute("DELETE FROM folders WHERE id=?", (int(row["id"]),))
+                        continue
+                disp = folder_display(name)
+                if disp:
+                    c.execute("UPDATE folders SET display=?, role=? WHERE id=?",
+                              (disp, detect_role(name), int(row["id"])))
+            c.execute("PRAGMA user_version=7")
 
     # ------------------------------------------------------------ 连接
     def conn(self) -> sqlite3.Connection:

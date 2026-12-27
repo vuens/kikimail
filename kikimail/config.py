@@ -280,4 +280,4 @@ ROLE_DISPLAY = {
     "custom": "自定义",
 }
 
-ROLE_ORDER = ["inbox", "drafts", "sent", "archive", "junk", "trash", "custom"]
+ROLE_ORDER = ["inbox", "starred", "snoozed", "important", "sent", "drafts", "archive", "junk", "trash", "custom"]

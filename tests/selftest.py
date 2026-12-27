@@ -12,10 +12,10 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from kikimail import mailparse, rules, secret  # noqa: E402
-from kikimail.config import guess_provider  # noqa: E402
+from kikimail.config import ROLE_ORDER, guess_provider  # noqa: E402
 from kikimail.db import Store, group_conversations, group_senders, thread_key_of  # noqa: E402
 from kikimail.netmail import (  # noqa: E402
-    build_message, detect_role, folder_display, imap_utf7_decode, imap_utf7_encode,
+    build_message, detect_role, folder_display, imap_utf7_decode, imap_utf7_encode, is_hidden_folder,
 )
 
 PASS = 0
@@ -2101,9 +2101,19 @@ def test_1254():
     check("普通父目录不是容器", is_namespace_shim("Deleted") is False)
     check("Gmail 子文件夹提成一级", folder_display("[Gmail]/已发邮件") == "已发邮件",
           folder_display("[Gmail]/已发邮件"))
-    check("Gmail 子文件夹的二级仍带父级", folder_display("[Gmail]/已加星标/Boss") == "已加星标/Boss")
+    check("Gmail 子文件夹的二级仍带父级", folder_display("[Gmail]/已加星标/Boss") == "已加星标 / Boss",
+          folder_display("[Gmail]/已加星标/Boss"))
     check("Outlook 的二级照样带父级", folder_display("Deleted/Mailspring") == "已删除 / Mailspring",
           folder_display("Deleted/Mailspring"))
+    check("Gmail 星标/重要/延后都认得",
+          detect_role("[Gmail]/已加星标") == "starred"
+          and detect_role("[Gmail]/重要邮件") == "important"
+          and detect_role("[Gmail]/已延后") == "snoozed")
+    check("Gmail 顺序照网页版",
+          [r for r in ROLE_ORDER][:9] == ["inbox", "starred", "snoozed", "important", "sent", "drafts",
+                                          "archive", "junk", "trash"], str(ROLE_ORDER))
+    check("购物不进侧栏", is_hidden_folder("[Gmail]/购物") and is_hidden_folder("Shopping"))
+    check("普通标签不受影响", is_hidden_folder("[Gmail]/PINterest") is False)
 
     db = pathlib.Path(tempfile.mkdtemp()) / "p1254.db"
     store = Store(db)
@@ -2113,13 +2123,19 @@ def test_1254():
               (acc, "[Gmail]", "[Gmail]", "custom"))
     c.execute("INSERT INTO folders(account_id,name,display,role,unread,total) VALUES(?,?,?,?,0,0)",
               (acc, "[Gmail]/已发邮件", "[Gmail] / 已发邮件", "sent"))
+    c.execute("INSERT INTO folders(account_id,name,display,role,unread,total) VALUES(?,?,?,?,0,0)",
+              (acc, "[Gmail]/已加星标", "[Gmail] / 已加星标", "custom"))
+    c.execute("INSERT INTO folders(account_id,name,display,role,unread,total) VALUES(?,?,?,?,0,0)",
+              (acc, "[Gmail]/购物", "[Gmail] / 购物", "custom"))
     c.execute("PRAGMA user_version=5")
     c.commit()
     store2 = Store(db)
-    names = [(r["name"], r["display"]) for r in store2.folders(acc)]
-    check("v6 删掉 [Gmail] 容器", all(n != "[Gmail]" for n, _ in names), str(names))
-    check("v6 把子项改成一级名字", ("[Gmail]/已发邮件", "已发邮件") in names, str(names))
-    check("版本推进到 6", store2.conn().execute("PRAGMA user_version").fetchone()[0] == 6)
+    rows = {r["name"]: (r["display"], r["role"]) for r in store2.folders(acc)}
+    check("v6 删掉 [Gmail] 容器", "[Gmail]" not in rows, str(rows))
+    check("v6 把子项改成一级名字", rows.get("[Gmail]/已发邮件", ("", ""))[0] == "已发邮件", str(rows))
+    check("v7 星标拿到 starred 角色", rows.get("[Gmail]/已加星标", ("", ""))[1] == "starred", str(rows))
+    check("v7 购物被清掉", "[Gmail]/购物" not in rows, str(rows))
+    check("版本推进到 7", store2.conn().execute("PRAGMA user_version").fetchone()[0] == 7)
 
 
 def main() -> int:
@@ -2147,5 +2163,6 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
 
 

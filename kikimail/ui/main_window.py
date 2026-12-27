@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .. import autostart, lock, threadview, translate, tts, urlsafe, workers
+from ..netmail import is_hidden_folder
 from ..config import (
     DEFAULT_GROUP_MODE, GROUP_MODE_KEYS, GROUP_MODE_LABELS, ROLE_ORDER, VIEWS, app_home,
 )
@@ -58,6 +59,10 @@ def _hier_folders(rows: list) -> list:
     def key(r):
         parts = [p for p in (r["name"] or "").split("/") if p]
         root = parts[0] if parts else ""
+        # Gmail 的 [Gmail] 容器已经被跳过了，这类子项的「根」就是它自己，
+        # 否则查不到父项位置会被统统排到最底下。
+        if root not in pos:
+            root = r["name"]
         return (pos.get(root, total), len(parts), pos.get(r["name"], total))
 
     return sorted(rows, key=key)
@@ -817,6 +822,8 @@ class MainWindow(QMainWindow):
             hidden = self._hidden_folders()
             if hidden:
                 rows = [r for r in rows if int(r["id"]) not in hidden]
+            # Gmail 的「购物」这类分类标签不显示（用户不要）
+            rows = [r for r in rows if not is_hidden_folder(r["name"])]
             rows = sorted(rows, key=lambda r: ROLE_ORDER.index(r["role"]) if r["role"] in ROLE_ORDER else 99)
             rows = _hier_folders(rows)
             inside = False
