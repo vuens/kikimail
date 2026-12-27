@@ -1463,6 +1463,101 @@ def _raises(exc_type, fn) -> bool:
     return False
 
 
+def test_cloud_and_urlsafe():
+    print("▶ test_cloud_and_urlsafe")
+    from kikimail import urlsafe, workers
+
+    store = Store(pathlib.Path(tempfile.mkdtemp()) / "cloud.db")
+    acc = store.save_account({"email": "a@b.com", "provider": "custom", "imap_host": "imap.b.com",
+                              "smtp_host": "smtp.b.com", "username": "a@b.com", "secret": ""})
+    folder = store.ensure_folder(int(acc), "收件箱", "收件箱", "inbox")
+    msg_id, _ = store.upsert_message({
+        "account_id": int(acc), "folder_id": int(folder), "uid": 1, "message_id": "<x@b>",
+        "subject": "带附件的信", "from_addr": "x@y.com", "date_ts": 1700000000, "size": 10,
+        "has_attachment": 1,
+    })
+
+    # --- 云附件记账
+    rec = store.add_cloud_file(msg_id, "报表.xlsx", 2048, "KikiMail/cloud/1_报表.xlsx",
+                               "https://dav.example.com/KikiMail/cloud/1_%E6%8A%A5%E8%A1%A8.xlsx",
+                               int(acc))
+    check("云附件记录写进去了", rec.get("id") and rec.get("name") == "报表.xlsx", str(rec.get("id")))
+    rows = store.cloud_files()
+    check("云附件列表能读出来", len(rows) == 1 and rows[0]["subject"] == "带附件的信", str(len(rows)))
+    check("按邮件筛云附件", len(store.cloud_files(msg_id)) == 1)
+    n, total = store.cloud_usage()
+    check("云附件统计（个数/字节）", (n, total) == (1, 2048), f"{n}/{total}")
+    check("云附件详情按 id 取", store.cloud_file(int(rec["id"]))["remote"].endswith("报表.xlsx"))
+    check("删云附件记录", store.delete_cloud_file(int(rec["id"])) and not store.cloud_files())
+    check("删不存在的记录返回 False", store.delete_cloud_file(99999) is False)
+
+    # --- 目录/路径拼装
+    store.set_setting("webdav_folder", "KikiMail")
+    store.set_setting("webdav_cloud_folder", "cloud")
+    check("云附件目录 = 远端文件夹/子目录", workers.cloud_dir(store) == "KikiMail/cloud",
+          workers.cloud_dir(store))
+    path = workers.cloud_path(store, 12, 'a/b:c.pdf')
+    check("云端路径带邮件 id 且洗过非法字符",
+          path.startswith("KikiMail/cloud/12_a_b_c.pdf"), path)
+    store.set_setting("webdav_cloud_folder", "")
+    check("云附件子目录留空回落到 cloud", workers.cloud_dir(store) == "KikiMail/cloud",
+          workers.cloud_dir(store))
+
+    # --- 链接提取
+    html = ('<p>点这里 <a href="https://Evil-Login.example.com/verify?id=1">登录</a></p>'
+            '<a href="https://ok.example.com/a?b=1&amp;c=2">ok</a>'
+            '<a href="https://ok.example.com/a?b=1&amp;c=2">重复</a>'
+            '<a href="mailto:x@y.com">邮件</a>')
+    links = urlsafe.extract_links(html)
+    check("从 HTML 里抠出链接", len(links) == 2, str(links))
+    check("HTML 实体还原（&amp; → &）", any("&c=2" in u for u in links), str(links))
+    check("mailto 不算链接", not any(u.startswith("mailto") for u in links))
+    check("重复链接只留一个", len(set(links)) == len(links))
+
+    # --- 本地规则
+    puny = urlsafe.check_local("https://xn--80ak6aa92e.com/login")
+    check("punycode 判为有风险", puny["level"] == urlsafe.RISK, str(puny))
+    ip_row = urlsafe.check_local("http://192.168.1.1/admin")
+    check("IP 直连判为可疑", ip_row["level"] == urlsafe.WARN, str(ip_row))
+    at_row = urlsafe.check_local("https://good.com@evil.cn/pay")
+    check("「@」混淆判为有风险", at_row["level"] == urlsafe.RISK and at_row["host"] == "evil.cn",
+          str(at_row))
+    short = urlsafe.check_local("https://t.cn/abc")
+    check("短链判为可疑", short["level"] == urlsafe.WARN, str(short))
+    plain = urlsafe.check_local("http://example.com/x")
+    check("纯 http 至少给一句提醒", any("https" in r for r in plain["reasons"]), str(plain))
+    good = urlsafe.check_local("https://www.baidu.com/s?wd=1")
+    check("正常 https 不吓人", good["level"] == urlsafe.SAFE, str(good))
+    check("域名解析", urlsafe.host_of("https://A.B.com/x") == "a.b.com")
+
+    # --- 云查合并（不联网，只测合并逻辑）
+    rows2 = [{"url": "https://x.com", "host": "x.com", "level": urlsafe.SAFE, "reasons": []}]
+    merged = urlsafe.merge_cloud(rows2, {"x.com": {"qq": 2, "wechat": 1}})
+    check("QQ 拦截 → 判为有风险", merged[0]["level"] == urlsafe.RISK, str(merged[0]))
+    check("原因里写明被 QQ 拦截", any("QQ 拦截" in r for r in merged[0]["reasons"]),
+          str(merged[0]["reasons"]))
+    rows3 = [{"url": "https://y.com", "host": "y.com", "level": urlsafe.SAFE, "reasons": []}]
+    ok = urlsafe.merge_cloud(rows3, {"y.com": {"qq": 1, "wechat": 1}})
+    check("两边都正常 → 仍然安全并加一句说明", ok[0]["level"] == urlsafe.SAFE, str(ok[0]))
+
+    try:
+        urlsafe.boce_check(["x.com"], "")
+        check("没填 BOCE key 要报错", False)
+    except urlsafe.UrlSafeError as exc:
+        check("没填 BOCE key 要报错", "key" in str(exc), str(exc))
+
+    # --- 汇总文案
+    check("汇总：有风险", "有风险" in urlsafe.summarize([{"level": urlsafe.RISK}]))
+    check("汇总：没有链接", "没有可点的链接" in urlsafe.summarize([]))
+    check("结论文案", urlsafe.level_text({"level": urlsafe.WARN}) == "可疑",
+          urlsafe.level_text({"level": urlsafe.WARN}))
+
+    # --- check_text 没 key 时只跑本地、不联网
+    rows4 = urlsafe.check_text("<a href='https://xn--abc.com/login'>x</a>", store)
+    check("没配 key 时 check_text 只跑本地规则", len(rows4) == 1 and rows4[0]["level"] == urlsafe.RISK,
+          str(rows4))
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
@@ -1471,7 +1566,7 @@ def main() -> int:
                test_sync_span_and_flags, test_translate, test_thread_view, test_device_flow,
                test_body_prefetch, test_account_order, test_folder_display,
                test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
-               test_p4_extras):
+               test_p4_extras, test_cloud_and_urlsafe):
         print(f"▶ {fn.__name__}")
         fn()
     print()

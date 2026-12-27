@@ -101,11 +101,27 @@ class WebDavClient:
                     continue
                 raise
 
-    def put(self, path: str, data: bytes):
-        headers = {"Content-Type": "application/gzip"}
-        with self._request("PUT", path, data=data, headers=headers) as resp:
+    def put_bytes(self, path: str, data: bytes, content_type: str = "application/octet-stream"):
+        """上传任意文件（附件用它）。"""
+        with self._request("PUT", path, data=data,
+                           headers={"Content-Type": content_type}) as resp:
             if resp.status not in (200, 201, 204):
                 raise WebDavError(f"上传失败：{resp.status}")
+
+    def put(self, path: str, data: bytes):
+        self.put_bytes(path, data, "application/gzip")
+
+    def share_url(self, path: str, public_base: str = "") -> str:
+        """给外部用的链接。
+
+        填了「公开访问前缀」就用它拼（比如你在 PVE 上做了反代的公开目录），
+        否则退回 WebDAV 地址本身——那种链接别人打开也要账号密码，只适合自己用。
+        """
+        base = (public_base or "").strip().rstrip("/")
+        if not base:
+            return self.url(path)
+        quoted = "/".join(urllib.parse.quote(seg) for seg in (path or "").strip("/").split("/"))
+        return f"{base}/{quoted}" if quoted else base
 
     def get(self, path: str) -> bytes:
         with self._request("GET", path) as resp:

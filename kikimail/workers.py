@@ -384,6 +384,139 @@ def download_all_attachments(store, msg_id: int, target_dir: str, progress=None)
     return {"files": saved, "dir": target_dir}
 
 
+# ------------------------------------------------------------------ 云附件（自己的 WebDAV）
+def dav_client(store):
+    """按设置里的 WebDAV 参数建客户端；没配就抛错，消息直接给人看。"""
+    from .webdav import WebDavClient
+
+    url = (store.get_setting("webdav_url", "") or "").strip()
+    if not url:
+        raise MailError("还没配 WebDAV：系统设置 → WebDAV 同步，填服务器地址和账号后再用云附件")
+    return WebDavClient(url, store.get_setting("webdav_user", ""),
+                        store.get_setting("webdav_pass", ""))
+
+
+def cloud_dir(store) -> str:
+    """云附件放在 <远端文件夹>/<云附件子目录> 下。"""
+    base = (store.get_setting("webdav_folder", "KikiMail") or "KikiMail").strip().strip("/")
+    sub = (store.get_setting("webdav_cloud_folder", "cloud") or "cloud").strip().strip("/")
+    return f"{base}/{sub}" if base else sub
+
+
+def cloud_path(store, msg_id: int, name: str) -> str:
+    return f"{cloud_dir(store)}/{int(msg_id)}_{safe_name(name, 'attach')}"
+
+
+def _cloud_ready(store):
+    """返回 (客户端, 云目录)；出错转成 MailError。"""
+    from .webdav import WebDavError
+
+    client = dav_client(store)
+    folder = cloud_dir(store)
+    try:
+        client.mkcol(folder)
+    except WebDavError as exc:
+        raise MailError(f"云端目录建不出来：{exc}") from exc
+    return client, folder
+
+
+def upload_attachment_to_cloud(store, msg_id: int, index: int, progress=None) -> dict:
+    """把一个附件传到自己的 WebDAV，返回链接。"""
+    from .webdav import WebDavError
+
+    row = store.message(msg_id)
+    if row is None:
+        raise MailError("邮件已不存在")
+    acc = dict(store.account(row["account_id"]) or {})
+    acc["password"] = secret.decrypt(acc.get("secret") or "")
+    folder = store.folder(row["folder_id"])
+    if progress:
+        progress("正在取附件…")
+    with ImapSession(acc) as sess:
+        sess.select(folder["name"], readonly=True)
+        raw = sess.fetch_raw(int(row["uid"]))
+    files = parse_mail(raw, keep_attachments=True).get("attachments") or []
+    if index >= len(files):
+        raise MailError("附件已不在邮件里")
+    name = files[index].get("filename") or f"attach{index + 1}"
+    data = files[index].get("_payload") or b""
+    if not data:
+        raise MailError("这个附件是空的，传上去也没用")
+    client, _folder = _cloud_ready(store)
+    if progress:
+        progress(f"正在上传 {name}…")
+    remote = cloud_path(store, msg_id, name)
+    try:
+        client.put_bytes(remote, data)
+    except WebDavError as exc:
+        raise MailError(f"上传失败：{exc}") from exc
+    url = client.share_url(remote, store.get_setting("webdav_public_base", ""))
+    rec = store.add_cloud_file(int(msg_id), name, len(data), remote, url,
+                               int(row["account_id"] or 0))
+    return {"record": rec, "name": name, "size": len(data), "remote": remote, "url": url}
+
+
+def upload_all_attachments_to_cloud(store, msg_id: int, progress=None) -> dict:
+    """一封邮件的附件全传上去，逐个报进度。"""
+    row = store.message(msg_id)
+    if row is None:
+        raise MailError("邮件已不存在")
+    acc = dict(store.account(row["account_id"]) or {})
+    acc["password"] = secret.decrypt(acc.get("secret") or "")
+    folder = store.folder(row["folder_id"])
+    if progress:
+        progress("正在取附件…")
+    with ImapSession(acc) as sess:
+        sess.select(folder["name"], readonly=True)
+        raw = sess.fetch_raw(int(row["uid"]))
+    files = parse_mail(raw, keep_attachments=True).get("attachments") or []
+    if not files:
+        raise MailError("这封邮件里没有附件")
+    client, _folder = _cloud_ready(store)
+    saved: list[dict] = []
+    for i, one in enumerate(files):
+        name = one.get("filename") or f"attach{i + 1}"
+        data = one.get("_payload") or b""
+        if not data:
+            continue
+        if progress:
+            progress(f"正在上传 {name}（{i + 1}/{len(files)}）…")
+        remote = cloud_path(store, msg_id, name)
+        try:
+            client.put_bytes(remote, data)
+        except WebDavError as exc:
+            raise MailError(f"传 {name} 失败：{exc}") from exc
+        url = client.share_url(remote, store.get_setting("webdav_public_base", ""))
+        rec = store.add_cloud_file(int(msg_id), name, len(data), remote, url,
+                                   int(row["account_id"] or 0))
+        saved.append({"record": rec, "name": name, "size": len(data),
+                      "remote": remote, "url": url})
+    if not saved:
+        raise MailError("附件都是空的，没东西可传")
+    return {"files": saved, "count": len(saved)}
+
+
+def delete_cloud_attachment(store, cid: int, progress=None) -> dict:
+    """从云端删掉一个附件；连不上服务器也把本地记录清掉，允许用户自己再删。"""
+    from .webdav import WebDavError
+
+    rec = store.cloud_file(cid)
+    if not rec:
+        raise MailError("这条记录已经不在了")
+    remote = rec.get("remote") or ""
+    error = ""
+    if remote:
+        try:
+            client = dav_client(store)
+            if progress:
+                progress("正在删除云端文件…")
+            client.delete(remote)
+        except (WebDavError, MailError) as exc:
+            error = str(exc)
+    store.delete_cloud_file(int(cid))
+    return {"deleted": True, "remote": remote, "error": error}
+
+
 def _inside(target_dir: str, name: str) -> str | None:
     """解压路径必须落在目标目录里，挡住 ../ 这类越界条目。"""
     root = os.path.abspath(target_dir)

@@ -20,12 +20,12 @@ from PyQt6.QtCore import QCoreApplication, QPoint, Qt  # noqa: E402
 from PyQt6.QtGui import QFont  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
-from kikimail import tts, workers  # noqa: E402
+from kikimail import tts, urlsafe, workers  # noqa: E402
 from kikimail.db import Store  # noqa: E402
 from kikimail.demo import seed  # noqa: E402
 from kikimail.ui.dialogs import (  # noqa: E402
-    AccountsDialog, AttachmentsDialog, ComposeDialog, PreferencesDialog, RecentDialog,
-    RuleEditDialog, RulesDialog, ShortcutsDialog,
+    AccountsDialog, AttachmentsDialog, CloudFilesDialog, ComposeDialog, LinkCheckDialog,
+    PreferencesDialog, RecentDialog, RuleEditDialog, RulesDialog, ShortcutsDialog, WebDavDialog,
 )
 from kikimail.ui import export, theme  # noqa: E402
 from kikimail.ui.main_window import MainWindow  # noqa: E402
@@ -491,6 +491,46 @@ def main() -> int:
           str(dlg_recent.table.rowCount()))
     dlg_recent.close()
     check("工具菜单有最近查看入口", hasattr(win, "show_recent"))
+
+    print("▶ P4b：云附件（WebDAV）/ 链接安全检查")
+    check("工具菜单有「云附件空间」", hasattr(win, "show_cloud"))
+    check("工具菜单有「链接安全检查」", hasattr(win, "check_links_current"))
+    check("附件菜单能传单个/全部到云附件",
+          hasattr(win, "upload_attachment_cloud") and hasattr(win, "upload_all_cloud"))
+
+    cloud_dlg = CloudFilesDialog(store, win)
+    check("云附件空间窗口 5 列（含链接列）", cloud_dlg.table.columnCount() == 5,
+          str(cloud_dlg.table.columnCount()))
+    cloud_dlg.close()
+
+    seed_links = ('<a href="https://xn--80ak6aa92e.com/login">仿冒站</a>'
+                  '<a href="https://www.baidu.com/">正常站</a>')
+    link_rows = urlsafe.check_text(seed_links, store)
+    check("链接检测两条都拿到", len(link_rows) == 2, str(len(link_rows)))
+    check("punycode 那条判为有风险", link_rows[0]["level"] == urlsafe.RISK, str(link_rows[0]))
+    check("正常站不报风险", link_rows[1]["level"] == urlsafe.SAFE, str(link_rows[1]))
+    link_dlg = LinkCheckDialog(link_rows, win)
+    check("链接检查窗口列出两条", link_dlg.table.rowCount() == 2, str(link_dlg.table.rowCount()))
+    check("结论列第一条写着「有风险」", link_dlg.table.item(0, 0).text().endswith("有风险"),
+          link_dlg.table.item(0, 0).text())
+    link_dlg.close()
+
+    prefs3 = PreferencesDialog(store, win)
+    check("系统设置里有链接安全检查（BOCE key）", hasattr(prefs3, "boce_key"))
+    prefs3.close()
+
+    dav_dlg = WebDavDialog(store, win)
+    check("WebDAV 设置里能填云附件子目录与公开前缀",
+          hasattr(dav_dlg, "cloud_folder") and hasattr(dav_dlg, "public_base"))
+    dav_dlg.close()
+
+    rec_cloud = store.add_cloud_file(mid, "冒烟.txt", 12, "KikiMail/cloud/1_冒烟.txt",
+                                     "https://dav.example.com/x")
+    listed = store.cloud_files(mid)
+    check("云附件记录落在本机库并挂到邮件上",
+          any(int(r["id"]) == int(rec_cloud["id"]) for r in listed), str(len(listed)))
+    store.delete_cloud_file(int(rec_cloud["id"]))
+    check("云附件记录能删掉", not store.cloud_files(mid))
 
     win.close()
     print()

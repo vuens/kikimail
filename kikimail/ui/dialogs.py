@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .. import backup, oauth, rulepack, secret, workers
+from .. import backup, oauth, rulepack, secret, urlsafe, workers
 from ..config import DEFAULT_COLORS, PROVIDERS, guess_provider, pick_account_color
 from ..mailparse import fmt_full_date
 from ..netmail import ROLE_LABEL
@@ -2101,6 +2101,14 @@ class PreferencesDialog(QDialog):
         self.variant.setCurrentIndex(max(0, index))
         form.addRow("配色方案", self.variant)
 
+        # 链接安全检查：本地规则免费；填了 BOCE 的 key 才查 QQ / 微信拦截
+        self.boce_key = QLineEdit(self.store.get_setting("boce_key", ""))
+        self.boce_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.boce_key.setPlaceholderText("可选：boce.com 申请后填这里，留空就只跑本地规则")
+        self.boce_key.setToolTip("BOCE（拨测）的 API Key。填了才会把邮件里的域名送去查「QQ 拦截 / 微信拦截」，"
+                                 "按次扣波点（10 波点 ≈ 0.02 元/域名）；不填就只跑本地规则，不联网。")
+        form.addRow("链接安全检查", self.boce_key)
+
         root.addLayout(form)
         tip = QLabel("提示：撤销发送只在本机生效——延迟期间邮件还没连服务器，点「撤销」等于没发。")
         tip.setObjectName("sub")
@@ -2162,6 +2170,7 @@ class PreferencesDialog(QDialog):
         self.store.set_setting("sync_paused", "1" if self.paused.isChecked() else "0")
         self.store.set_setting("sync_on_start", "1" if self.sync_start.isChecked() else "0")
         self.store.set_setting("theme_variant", str(self.variant.currentData() or theme.DEFAULT_VARIANT))
+        self.store.set_setting("boce_key", (self.boce_key.text() or "").strip())
         self.applied.emit()
         self.accept()
 
@@ -2502,6 +2511,13 @@ class WebDavDialog(QDialog):
         form.addRow("用户名", self.user)
         form.addRow("密码", self.password)
         form.addRow("远端文件夹", self._wrap(folder_row))
+
+        self.cloud_folder = QLineEdit(self.store.get_setting("webdav_cloud_folder", "cloud"))
+        self.cloud_folder.setPlaceholderText("云附件放这里，留空就用 cloud")
+        self.public_base = QLineEdit(self.store.get_setting("webdav_public_base", ""))
+        self.public_base.setPlaceholderText("可选：别人也能打开的地址前缀；留空就用 WebDAV 地址本身")
+        form.addRow("云附件子目录", self.cloud_folder)
+        form.addRow("公开访问前缀", self.public_base)
         root.addLayout(form)
 
         line = QFrame()
@@ -2513,7 +2529,7 @@ class WebDavDialog(QDialog):
         root.addWidget(head)
 
         self.parts: dict[str, QCheckBox] = {}
-        for key, label in PART_LABELS.items():
+        for key, label in backup.PART_LABELS.items():
             box = QCheckBox(label)
             box.setChecked(self.store.get_setting(f"webdav_part_{key}", "1" if key != "mail" else "0") == "1")
             self.parts[key] = box
@@ -2570,6 +2586,9 @@ class WebDavDialog(QDialog):
         if self.password.text():
             self.store.set_setting("webdav_pass", self.password.text())
         self.store.set_setting("webdav_folder", self._folder_path())
+        self.store.set_setting("webdav_cloud_folder",
+                               (self.cloud_folder.text() or "cloud").strip().strip("/") or "cloud")
+        self.store.set_setting("webdav_public_base", (self.public_base.text() or "").strip().rstrip("/"))
         for key, box in self.parts.items():
             self.store.set_setting(f"webdav_part_{key}", "1" if box.isChecked() else "0")
 
@@ -2638,7 +2657,7 @@ class WebDavDialog(QDialog):
             return
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(int(payload.get("exported_at") or 0)))
         parts = self._selected_parts() or (payload.get("parts") or [])
-        names = "、".join(PART_LABELS.get(p, p) for p in parts)
+        names = "、".join(backup.PART_LABELS.get(p, p) for p in parts)
         answer = QMessageBox.question(
             self, "从云端恢复",
             f"云端备份时间：{when}\n要恢复：{names}\n\n"
@@ -2959,3 +2978,239 @@ class AboutDialog(QDialog):
         close.setObjectName("primary")
         close.clicked.connect(self.accept)
         root.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+
+
+# ------------------------------------------------------------------ 云附件空间
+def _human_size(n: int) -> str:
+    size = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} GB"
+
+
+class CloudFilesDialog(QDialog):
+    """工具 → 云附件空间：哪些附件已经传到自己的 WebDAV 了。"""
+
+    def __init__(self, store, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.setWindowTitle("云附件空间 · " + APP_NAME)
+        self.resize(900, 560)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(10)
+
+        count, total = store.cloud_usage()
+        base = store.get_setting("webdav_url", "")
+        folder = workers.cloud_dir(store)
+        tip = QLabel(
+            f"已上传 {count} 个附件，共 {_human_size(total)}。存放位置：{folder}"
+            if base else "还没配 WebDAV。先到「系统设置 → WebDAV 同步」填服务器和账号。"
+        )
+        tip.setObjectName("sub")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["上传时间", "文件", "大小", "来自哪封邮件", "链接"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        head = self.table.horizontalHeader()
+        head.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        head.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        head.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        head.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        head.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.table.setColumnWidth(0, 130)
+        self.table.setColumnWidth(1, 190)
+        self.table.setColumnWidth(2, 80)
+        self.table.doubleClicked.connect(lambda *_: self.on_open())
+        root.addWidget(self.table, 1)
+
+        btns = QHBoxLayout()
+        b_copy = QPushButton("复制链接")
+        b_copy.clicked.connect(self.on_copy)
+        b_open = QPushButton("打开链接")
+        b_open.clicked.connect(self.on_open)
+        b_down = QPushButton("下载到本机…")
+        b_down.clicked.connect(self.on_download)
+        b_del = QPushButton("从云端删除")
+        b_del.clicked.connect(self.on_delete)
+        btns.addWidget(b_copy)
+        btns.addWidget(b_open)
+        btns.addWidget(b_down)
+        btns.addStretch(1)
+        btns.addWidget(b_del)
+        close = QPushButton("关闭")
+        close.setObjectName("primary")
+        close.clicked.connect(self.accept)
+        btns.addWidget(close)
+        root.addLayout(btns)
+
+        self.reload()
+
+    # --- 数据
+    def reload(self):
+        self.rows = self.store.cloud_files(limit=500)
+        self.table.setRowCount(len(self.rows))
+        for i, rec in enumerate(self.rows):
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(int(rec.get("created_at") or 0)))
+            self.table.setItem(i, 0, QTableWidgetItem(when))
+            self.table.setItem(i, 1, QTableWidgetItem(rec.get("name") or ""))
+            self.table.setItem(i, 2, QTableWidgetItem(_human_size(int(rec.get("size") or 0))))
+            subject = rec.get("subject") or ""
+            who = rec.get("from_addr") or ""
+            label = f"{subject}　{who}".strip() or "（原邮件已删）"
+            self.table.setItem(i, 3, QTableWidgetItem(label))
+            self.table.setItem(i, 4, QTableWidgetItem(rec.get("url") or ""))
+
+    def _current(self) -> dict:
+        idx = self.table.currentRow()
+        if idx < 0 or idx >= len(getattr(self, "rows", [])):
+            return {}
+        return self.rows[idx]
+
+    # --- 动作
+    def on_copy(self):
+        rec = self._current()
+        if not rec:
+            return
+        from PyQt6.QtWidgets import QApplication
+
+        QApplication.clipboard().setText(rec.get("url") or "")
+
+    def on_open(self):
+        rec = self._current()
+        if not rec:
+            return
+        from PyQt6.QtGui import QDesktopServices
+
+        QDesktopServices.openUrl(QUrl(rec.get("url") or ""))
+
+    def on_download(self):
+        rec = self._current()
+        if not rec:
+            return
+        from PyQt6.QtWidgets import QFileDialog
+
+        target, _ = QFileDialog.getSaveFileName(self, "下载到本机", rec.get("name") or "附件")
+        if not target:
+            return
+        try:
+            client = workers.dav_client(self.store)
+            data = client.get(rec.get("remote") or "")
+            with open(target, "wb") as fh:
+                fh.write(data)
+        except Exception as exc:      # noqa: BLE001 - 前端只要一句人话
+            QMessageBox.warning(self, "下载失败", str(exc))
+            return
+        QMessageBox.information(self, "下载完成", f"已保存到：{target}")
+
+    def on_delete(self):
+        rec = self._current()
+        if not rec:
+            return
+        if QMessageBox.question(self, "从云端删除",
+                                f"确定把「{rec.get('name')}」从你的 WebDAV 上删掉？") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            result = workers.delete_cloud_attachment(self.store, int(rec["id"]))
+        except Exception as exc:
+            QMessageBox.warning(self, "删除失败", str(exc))
+            return
+        if result.get("error"):
+            QMessageBox.information(self, "本地记录已清掉",
+                                    f"服务器那边没删成：{result['error']}\n（需要的话去网盘里手动删）")
+        self.reload()
+
+
+# ------------------------------------------------------------------ 链接安全检查
+class LinkCheckDialog(QDialog):
+    """工具 → 链接安全检查：这封邮件里的链接逐条给结论。"""
+
+    def __init__(self, rows, parent=None):
+        super().__init__(parent)
+        self.rows = list(rows or [])
+        self.setWindowTitle("链接安全检查 · " + APP_NAME)
+        self.resize(940, 540)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(10)
+
+        head = QLabel(urlsafe.summarize(self.rows))
+        head.setObjectName("section")
+        root.addWidget(head)
+
+        note = QLabel("本地规则不联网：看 punycode 仿冒、IP 直连、「@」混淆、短链、可疑后缀、"
+                      "登录关键词这些。填了 BOCE 的 key 才会额外查「QQ / 微信拦截」。")
+        note.setObjectName("sub")
+        note.setWordWrap(True)
+        root.addWidget(note)
+
+        self.table = QTableWidget(len(self.rows), 3)
+        self.table.setHorizontalHeaderLabels(["结论", "域名 / 链接", "为什么"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        vhead = self.table.horizontalHeader()
+        vhead.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        vhead.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        vhead.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.setColumnWidth(0, 110)
+        for i, row in enumerate(self.rows):
+            level = row.get("level") or urlsafe.UNKNOWN
+            mark = {urlsafe.RISK: "⚠ 有风险", urlsafe.WARN: "可疑"}.get(level, "正常")
+            self.table.setItem(i, 0, QTableWidgetItem(mark))
+            self.table.setItem(i, 1, QTableWidgetItem(row.get("host") or row.get("url") or ""))
+            reasons = "；".join(row.get("reasons") or []) or "—"
+            self.table.setItem(i, 2, QTableWidgetItem(reasons))
+        self.table.doubleClicked.connect(lambda *_: self.on_open())
+        root.addWidget(self.table, 1)
+
+        btns = QHBoxLayout()
+        b_open = QPushButton("在浏览器里打开")
+        b_open.clicked.connect(self.on_open)
+        b_copy = QPushButton("复制完整链接")
+        b_copy.clicked.connect(self.on_copy)
+        btns.addWidget(b_open)
+        btns.addWidget(b_copy)
+        btns.addStretch(1)
+        close = QPushButton("关闭")
+        close.setObjectName("primary")
+        close.clicked.connect(self.accept)
+        btns.addWidget(close)
+        root.addLayout(btns)
+
+    def _current(self) -> dict:
+        idx = self.table.currentRow()
+        if idx < 0 or idx >= len(self.rows):
+            return {}
+        return self.rows[idx]
+
+    def on_open(self):
+        row = self._current()
+        if not row:
+            return
+        from PyQt6.QtGui import QDesktopServices
+
+        if row.get("level") == urlsafe.RISK:
+            if QMessageBox.question(self, "这个链接有风险",
+                                    "检测结果说这个链接有风险，还要在浏览器里打开吗？") \
+                    != QMessageBox.StandardButton.Yes:
+                return
+        QDesktopServices.openUrl(QUrl(row.get("url") or ""))
+
+    def on_copy(self):
+        row = self._current()
+        if not row:
+            return
+        from PyQt6.QtWidgets import QApplication
+
+        QApplication.clipboard().setText(row.get("url") or "")
+

@@ -121,6 +121,16 @@ CREATE TABLE IF NOT EXISTS pending_ops (
     value TEXT DEFAULT '',
     ts INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS cloud_files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER DEFAULT 0,
+    account_id INTEGER DEFAULT 0,
+    name TEXT DEFAULT '',
+    size INTEGER DEFAULT 0,
+    remote TEXT DEFAULT '',
+    url TEXT DEFAULT '',
+    created_at INTEGER DEFAULT 0
+);
 """
 
 _HEADER_PREFIX = re.compile(
@@ -959,6 +969,49 @@ class Store:
         ).fetchone()
         text = str(row["files"] or "") if row else ""
         return [x for x in text.split("|") if x.strip()]
+
+    # ------------------------------------------------------------ 云附件（自己的 WebDAV）
+    def add_cloud_file(self, message_id: int, name: str, size: int, remote: str,
+                       url: str, account_id: int = 0) -> dict:
+        """记一条"这个附件已经传到我的 WebDAV 了"。"""
+        c = self.conn()
+        cur = c.execute(
+            "INSERT INTO cloud_files (message_id, account_id, name, size, remote, url, created_at)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (int(message_id), int(account_id), str(name or ""), int(size or 0),
+             str(remote or ""), str(url or ""), int(time.time())),
+        )
+        c.commit()
+        return dict(self.conn().execute(
+            "SELECT * FROM cloud_files WHERE id=?", (int(cur.lastrowid),)).fetchone())
+
+    def cloud_files(self, message_id: int | None = None, limit: int = 300) -> list[dict]:
+        sql = ("SELECT c.*, COALESCE(m.subject,'') AS subject, COALESCE(m.from_addr,'') AS from_addr,"
+               " COALESCE(m.date_ts,0) AS date_ts"
+               " FROM cloud_files c LEFT JOIN messages m ON m.id=c.message_id")
+        params: tuple = ()
+        if message_id:
+            sql += " WHERE c.message_id=?"
+            params = (int(message_id),)
+        sql += " ORDER BY c.created_at DESC LIMIT ?"
+        params = params + (int(limit),)
+        return [dict(r) for r in self.conn().execute(sql, params).fetchall()]
+
+    def cloud_file(self, cid: int) -> dict:
+        row = self.conn().execute("SELECT * FROM cloud_files WHERE id=?", (int(cid),)).fetchone()
+        return dict(row) if row else {}
+
+    def delete_cloud_file(self, cid: int) -> bool:
+        c = self.conn()
+        cur = c.execute("DELETE FROM cloud_files WHERE id=?", (int(cid),))
+        c.commit()
+        return cur.rowcount > 0
+
+    def cloud_usage(self) -> tuple[int, int]:
+        """云端已记的附件：个数、总字节。"""
+        row = self.conn().execute(
+            "SELECT COUNT(1) AS n, COALESCE(SUM(size),0) AS b FROM cloud_files").fetchone()
+        return (int(row["n"] or 0), int(row["b"] or 0)) if row else (0, 0)
 
     def touch_viewed(self, msg_id: int):
         """记一下这封是什么时候看的，给「最近查看的邮件」用。"""

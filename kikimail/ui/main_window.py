@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (
     QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .. import autostart, threadview, translate, tts, workers
+from .. import autostart, threadview, translate, tts, urlsafe, workers
 from ..config import (
     DEFAULT_GROUP_MODE, GROUP_MODE_KEYS, GROUP_MODE_LABELS, ROLE_ORDER, VIEWS, app_home,
 )
@@ -25,8 +25,9 @@ from ..mailparse import fmt_full_date, fmt_size
 from ..version import APP_BUILD, APP_NAME, APP_NAME_CN, APP_VERSION
 from . import export, theme
 from .dialogs import (
-    AboutDialog, AccountDialog, AccountsDialog, AttachmentsDialog, ComposeDialog, OAuthClientsDialog,
-    PreferencesDialog, RecentDialog, RuleEditDialog, RulePacksDialog, RulesDialog, ShortcutsDialog,
+    AboutDialog, AccountDialog, AccountsDialog, AttachmentsDialog, CloudFilesDialog, ComposeDialog,
+    LinkCheckDialog, OAuthClientsDialog, PreferencesDialog, RecentDialog, RuleEditDialog,
+    RulePacksDialog, RulesDialog, ShortcutsDialog,
 )
 from .widgets import (
     BADGE_ROLE, AccountTree, BigBranchStyle, MailReader, MessageListView, app_icon, badge_icon,
@@ -433,6 +434,8 @@ class MainWindow(QMainWindow):
         m_tool.addAction(self._action("系统设置…", self.show_preferences, "Ctrl+,"))
         m_tool.addAction(self._action("附件中心…", self.show_attachments, "Ctrl+Shift+A"))
         m_tool.addAction(self._action("最近查看的邮件…", self.show_recent))
+        m_tool.addAction(self._action("云附件空间…", self.show_cloud))
+        m_tool.addAction(self._action("链接安全检查…", self.check_links_current))
         m_tool.addSeparator()
         act_pause = self._action("暂停自动收信", self.toggle_sync_paused)
         act_pause.setCheckable(True)
@@ -1675,6 +1678,10 @@ class MainWindow(QMainWindow):
         export_menu.addAction(self._action("导出 PDF…", self.export_current_pdf))
         export_menu.addAction(self._action("打印…", self.print_current))
         export_menu.addAction(self._action("导出邮件（.eml）…", self.export_current_eml))
+        cloud_menu = menu.addMenu("云附件（WebDAV）")
+        cloud_menu.addAction(self._action("把全部附件传上去…", self.upload_all_cloud))
+        cloud_menu.addAction(self._action("云附件空间…", self.show_cloud))
+        menu.addAction(self._action("链接安全检查…", self.check_links_current))
         menu.addAction(self._action("把当前邮件转成过滤规则…", self.rule_from_current))
         low = "不重要" in [x.strip() for x in (row.get("labels") or "").split(",")]
         menu.addAction(self._action("取消「不重要」" if low else "标为不重要",
@@ -2144,6 +2151,60 @@ class MainWindow(QMainWindow):
         from PyQt6.QtGui import QDesktopServices
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
+    # ------------------------------------------------------------ 云附件 / 链接安全检查
+    def upload_attachment_cloud(self, index: int):
+        """把单个附件传到自己 WebDAV，传完把链接放进剪贴板。"""
+        row = self.current_row
+        if not row:
+            return
+        task = workers.submit(workers.upload_attachment_to_cloud, self.store, int(row["id"]), index)
+        self._track(task)
+        task.signals.progress.connect(self.set_status)
+        task.signals.done.connect(self._on_cloud_uploaded)
+        task.signals.failed.connect(self._on_cloud_failed)
+
+    def upload_all_cloud(self):
+        row = self.current_row
+        if not row:
+            return
+        task = workers.submit(workers.upload_all_attachments_to_cloud, self.store, int(row["id"]))
+        self._track(task)
+        task.signals.progress.connect(self.set_status)
+        task.signals.done.connect(self._on_cloud_uploaded)
+        task.signals.failed.connect(self._on_cloud_failed)
+
+    def _on_cloud_uploaded(self, result: dict):
+        from PyQt6.QtWidgets import QApplication
+
+        files = result.get("files") or ([result] if result.get("url") else [])
+        links = [f.get("url") or "" for f in files if f.get("url")]
+        if links:
+            QApplication.clipboard().setText("\n".join(links))
+            self.set_status(f"已上传 {len(links)} 个附件到你的 WebDAV，链接已复制到剪贴板")
+        else:
+            self.set_status("已上传到你的 WebDAV")
+
+    def _on_cloud_failed(self, message: str):
+        self.set_status(f"云附件失败：{message}")
+        QMessageBox.warning(self, "云附件", message)
+
+    def show_cloud(self):
+        CloudFilesDialog(self.store, self).exec()
+
+    def check_links_current(self):
+        """检查当前这封邮件里的链接：先本地规则，配了 BOCE 再查 QQ / 微信拦截。"""
+        row = self.current_row
+        if not row:
+            self.set_status("先选中一封邮件，再查里面的链接")
+            return
+        text = f"{row.get('body_html') or ''}\n{row.get('body_text') or ''}"
+        rows = urlsafe.check_text(text, self.store)
+        if not rows:
+            self.set_status("这封邮件里没有可点的链接")
+            return
+        LinkCheckDialog(rows, self).exec()
+        self.set_status(urlsafe.summarize(rows))
+
     # ------------------------------------------------------------ 最近查看
     def show_recent(self):
         dlg = RecentDialog(self.store, self)
@@ -2493,6 +2554,8 @@ class MainWindow(QMainWindow):
         name = names[index] if index < len(names) else "附件"
         menu = QMenu(self)
         menu.addAction(self._action("另存为…", lambda *_: self.save_attachment(index)))
+        menu.addAction(self._action("上传到云附件（WebDAV）…",
+                                    lambda *_: self.upload_attachment_cloud(index)))
         menu.addAction(self._action("解压到…", lambda *_: self.extract_attachment(index)))
         files = self.store.todo_files_of(int(row["id"]))
         if files:
