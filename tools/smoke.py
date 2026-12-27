@@ -23,10 +23,12 @@ from kikimail import workers  # noqa: E402
 from kikimail.db import Store  # noqa: E402
 from kikimail.demo import seed  # noqa: E402
 from kikimail.ui.dialogs import (  # noqa: E402
-    AccountsDialog, AttachmentsDialog, ComposeDialog, PreferencesDialog, RulesDialog, ShortcutsDialog,
+    AccountsDialog, AttachmentsDialog, ComposeDialog, PreferencesDialog, RuleEditDialog, RulesDialog,
+    ShortcutsDialog,
 )
 from kikimail.ui import theme  # noqa: E402
 from kikimail.ui.main_window import MainWindow  # noqa: E402
+from kikimail.config import VIEWS  # noqa: E402
 from kikimail.ui.widgets import badge_icon  # noqa: E402
 
 OUT = ROOT / "docs" / "screenshots"
@@ -319,6 +321,37 @@ def main() -> int:
 
     check("回复全部有实现（reply 支持 all_recipients）",
           "all_recipients" in inspect.signature(win.reply).parameters)
+
+    print("▶ P2：待办（置顶 / 定时提醒）/ 自动打标签 / 一键转规则")
+    win.current_row = row
+    win.set_todo_current(0)
+    pump(2)
+    info = store.todo_of(int(row["id"]))
+    check("标为待办写进库", int(info.get("todo") or 0) == 1, str(info))
+    check("侧栏有「待办」这一格", any(k == "todo" for k, _l, _g in VIEWS))
+    check("待办进了「待办」视图", store.count_messages("todo") >= 1, str(store.count_messages("todo")))
+    first = store.query_messages(view="inbox_all")[0]
+    check("待办邮件在收件箱列表最前面（置顶）", int(first["id"]) == int(row["id"]), str(first["id"]))
+    win.clear_todo_current(True)
+    pump(2)
+    check("标为已完成后离开待办", store.todo_of(int(row["id"])).get("todo_done") == 1,
+          str(store.todo_of(int(row["id"]))))
+    win.clear_todo_current(False)
+    win.current_row = row
+
+    # 自动标签：建一条 → 出现在规则表里 → 再点一次能取消
+    addr = (row.get("from_addr") or "").strip()
+    if addr:
+        win.toggle_auto_label_rule("发件人", addr, "冒烟自动")
+        names = [r["name"] for r in store.rules()]
+        check("自动标签规则落库", any(addr in n and "冒烟自动" in n for n in names), str(names[:3]))
+        check("右键菜单认得出已设过", win._auto_label_exists("发件人", addr, "冒烟自动"))
+        win.toggle_auto_label_rule("发件人", addr, "冒烟自动")
+        names = [r["name"] for r in store.rules()]
+        check("再点一次取消自动标签", not any("冒烟自动" in n for n in names), str(names[:3]))
+    check("右键菜单有一键转规则", hasattr(win, "rule_from_current"))
+    check("转发规则窗口能拿到预填（RuleEditDialog 可复用）",
+          inspect.signature(RuleEditDialog).parameters.get("rule") is not None)
 
     print("▶ 账号设置 5 个 tab / 签名可视化 / 快捷键可改 / 删文件夹")
     dlg = AccountsDialog(store, None, win)

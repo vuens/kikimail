@@ -11,8 +11,8 @@ from html import escape
 from PyQt6.QtCore import QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QActionGroup, QColor, QFont, QKeySequence
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
-    QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter, QStatusBar,
+    QAbstractItemView, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+    QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter, QStatusBar,
     QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -24,7 +24,7 @@ from ..version import APP_BUILD, APP_NAME, APP_NAME_CN, APP_VERSION
 from . import theme
 from .dialogs import (
     AboutDialog, AccountDialog, AccountsDialog, AttachmentsDialog, ComposeDialog, OAuthClientsDialog,
-    PreferencesDialog, RulePacksDialog, RulesDialog, ShortcutsDialog,
+    PreferencesDialog, RuleEditDialog, RulePacksDialog, RulesDialog, ShortcutsDialog,
 )
 from .widgets import (
     BADGE_ROLE, AccountTree, BigBranchStyle, MailReader, MessageListView, app_icon, badge_icon,
@@ -97,6 +97,12 @@ class MainWindow(QMainWindow):
         self._snooze_timer.setInterval(60_000)
         self._snooze_timer.timeout.connect(self._check_snooze)
         self._snooze_timer.start()
+
+        # 定时待办：同样是每分钟看一次，到点弹应用内提醒
+        self._todo_timer = QTimer(self)
+        self._todo_timer.setInterval(60_000)
+        self._todo_timer.timeout.connect(self._check_todo)
+        self._todo_timer.start()
 
         if not self.store.accounts():
             # 没账户只在状态栏提示，不自动弹「添加账户」——以前自动收信的定时器
@@ -630,8 +636,12 @@ class MainWindow(QMainWindow):
 
         pinned_ids = set(self.store.pinned_account_ids())
         for key, label, glyph in VIEWS:
-            # 聚合视图只显示未读数：没有未读就不显示数字（跟网易邮箱大师一致）
-            count = self.store.count_unread(key)
+            # 聚合视图只显示未读数：没有未读就不显示数字（跟网易邮箱大师一致）。
+            # 「待办」例外——待办里的邮件可能早就读过了，所以显示条数，不显示未读。
+            if key == "todo":
+                count = self.store.count_messages("todo")
+            else:
+                count = self.store.count_unread(key)
             item = QTreeWidgetItem([f"{glyph}  {label}", str(count) if count else ""])
             item.setData(0, Qt.ItemDataRole.UserRole, ("view", key))
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
@@ -643,6 +653,9 @@ class MainWindow(QMainWindow):
                 else:
                     item.setToolTip(0, "还没有把邮箱设为常用，这里先显示所有邮箱的收件箱；"
                                        "右键账户 → 设为常用，之后只显示常用的那几个")
+            if key == "todo":
+                item.setToolTip(0, f"待办一共 {count} 条（含已读；数字是条数不是未读数）\n"
+                                   "邮件右键 → 待办 → 标为待办 / 标为定时待办；待办邮件在列表里置顶")
             self._style_count(item, count)
             item.setSizeHint(0, QSize(0, 34))
             self.tree.addTopLevelItem(item)
@@ -1352,6 +1365,119 @@ class MainWindow(QMainWindow):
         if self.tray is not None:
             self.notify("稍后处理到点", f"{len(due)} 封邮件已回到收件箱", 3000)
 
+    # ------------------------------------------------------------ 待办
+    def _todo_before_seconds(self) -> int:
+        """默认提前多少分钟提醒（跟着「系统设置 → 待办」里的值走）。"""
+        try:
+            return max(0, int(self.store.get_setting("todo_remind_before", "10") or 10)) * 60
+        except ValueError:
+            return 600
+
+    def _time_presets(self) -> list[tuple[str, float]]:
+        """定时待办 / 稍后处理共用的时间点；点击时按「提前 N 分钟」换算成待办时间。"""
+        now = time.time()
+        evening = time.mktime(time.localtime(now)[:3] + (18, 0, 0, 0, 0, -1))
+        if evening <= now:
+            evening = time.mktime(time.localtime(now + 86400)[:3] + (18, 0, 0, 0, 0, -1))
+        return [
+            ("1 小时后", now + 3600),
+            ("3 小时后", now + 3 * 3600),
+            ("今天 18:00", evening),
+            ("明天上午 9:00", self._next_morning(1)),
+            ("下周一 9:00", self._next_morning(7)),
+        ]
+
+    def set_todo_current(self, due_ts: float = 0):
+        """标为待办：不进「稍后处理」隐藏，而是置顶 + 进「待办」；due_ts>0 就是定时待办。"""
+        row = self.current_row
+        if not row:
+            return
+        ids = row.get("ids") or [row["id"]]
+        for mid in ids:
+            self.store.set_todo(int(mid), int(due_ts or 0))
+        if due_ts:
+            remind_at = max(time.time() + 30, float(due_ts) - self._todo_before_seconds())
+            self.set_status("已标为定时待办，到点在右下角提醒："
+                            + time.strftime("%m-%d %H:%M", time.localtime(remind_at)))
+        else:
+            self.set_status("已标为待办（置顶显示，在「待办」里能看到）")
+        self.reload_messages_quiet()
+        self.reload_sidebar_counts_only()
+
+    def clear_todo_current(self, done: bool = False):
+        row = self.current_row
+        if not row:
+            return
+        ids = row.get("ids") or [row["id"]]
+        if done:
+            self.store.finish_todo(ids)
+            self.set_status("待办已完成")
+        else:
+            self.store.clear_todo(ids)
+            self.set_status("已取消待办")
+        self.reload_messages_quiet()
+        self.reload_sidebar_counts_only()
+
+    def _check_todo(self):
+        """到点的定时待办：弹应用内提醒（每封一条，最多 3 条），提醒过就不再弹。"""
+        due = self.store.due_todos()
+        if not due:
+            return
+        self.store.clear_todo_due([r["id"] for r in due])
+        for item in due[:3]:
+            who = (item.get("from_name") or item.get("from_addr") or "").strip()
+            title = "待办到点：" + (item.get("subject") or "（无主题）")
+            self.notify(title, who, 5000)
+        if len(due) > 3:
+            self.set_status(f"还有 {len(due) - 3} 条定时待办也到点了，去「待办」里看")
+        self.reload_messages_quiet()
+        self.reload_sidebar_counts_only()
+
+    def _show_todo_menu(self, anchor):
+        menu = QMenu(self)
+        menu.addAction(self._action("标为待办（置顶）", lambda *_: self.set_todo_current(0)))
+        later = menu.addMenu("标为定时待办")
+        for label, ts in self._time_presets():
+            later.addAction(self._action(label, lambda *_, t=ts: self.set_todo_current(t)))
+        menu.addSeparator()
+        menu.addAction(self._action("自定义时间…", self._custom_todo_time))
+        row = self.current_row or {}
+        info = self.store.todo_of(int(row.get("id") or 0)) if row.get("id") else {}
+        if int(info.get("todo") or 0) and not int(info.get("todo_done") or 0):
+            menu.addSeparator()
+            menu.addAction(self._action("标为已完成", lambda *_: self.clear_todo_current(True)))
+            menu.addAction(self._action("取消待办", lambda *_: self.clear_todo_current(False)))
+        pos = anchor.mapToGlobal(anchor.rect().bottomLeft()) if anchor is not None else None
+        if pos is not None:
+            menu.exec(pos)
+        else:
+            menu.exec()
+
+    def _custom_todo_time(self):
+        """自定义定时待办：填「2026-12-31 09:30」这种格式。"""
+        default = time.strftime("%Y-%m-%d 09:00", time.localtime(time.time() + 86400))
+        text, ok = QInputDialog.getText(self, "自定义待办时间",
+                                        "什么时候提醒？（格式 2026-12-31 09:30）", text=default)
+        text = (text or "").strip()
+        if not ok or not text:
+            return
+        year = time.localtime().tm_year
+        for fmt, need_year in (("%Y-%m-%d %H:%M", True), ("%Y/%m/%d %H:%M", True),
+                               ("%m-%d %H:%M", False)):
+            try:
+                st = time.strptime(text if need_year else f"{year}-{text}", fmt)
+            except ValueError:
+                continue
+            stamp = time.mktime((st.tm_year, st.tm_mon, st.tm_mday, st.tm_hour, st.tm_min,
+                                 0, 0, 0, -1))
+            if not need_year and stamp < time.time():
+                stamp = time.mktime((st.tm_year + 1, st.tm_mon, st.tm_mday, st.tm_hour,
+                                     st.tm_min, 0, 0, 0, -1))
+            # 输入的这一刻就是「提醒时刻」，到期时间要往后加回提前量
+            self.set_todo_current(stamp + self._todo_before_seconds())
+            return
+        QMessageBox.warning(self, "时间看不懂", "按 2026-12-31 09:30 这样填。")
+
     # ------------------------------------------------------------ 快速回复
     def quick_reply(self):
         row = self.current_row
@@ -1415,6 +1541,21 @@ class MainWindow(QMainWindow):
             snooze.addAction(self._action(label, lambda *_, t=ts: self.snooze_current(t)))
         if int(row.get("snooze_until") or 0) > now:
             snooze.addAction(self._action("取消稍后处理", lambda *_: self.snooze_current(0)))
+        # 待办：标了就置顶（跟网易邮箱大师的「标为待办（自动置顶）」同一套），能再给定个提醒时间
+        todo_menu = menu.addMenu("待办")
+        todo_info = self.store.todo_of(int(row["id"]))
+        is_todo = int(todo_info.get("todo") or 0) and not int(todo_info.get("todo_done") or 0)
+        todo_menu.addAction(self._action("✓ 已在待办里（置顶）" if is_todo else "标为待办（置顶）",
+                                         lambda *_: self.set_todo_current(0)))
+        timed = todo_menu.addMenu("标为定时待办")
+        for label, ts in self._time_presets():
+            timed.addAction(self._action(label, lambda *_, t=ts: self.set_todo_current(t)))
+        timed.addSeparator()
+        timed.addAction(self._action("自定义时间…", self._custom_todo_time))
+        if is_todo:
+            todo_menu.addSeparator()
+            todo_menu.addAction(self._action("标为已完成", lambda *_: self.clear_todo_current(True)))
+            todo_menu.addAction(self._action("取消待办", lambda *_: self.clear_todo_current(False)))
         menu.addAction(self._action("归档", lambda *_: self.archive_current()))
         menu.addAction(self._action("删除", lambda *_: self.delete_current()))
         menu.addSeparator()
@@ -1432,6 +1573,32 @@ class MainWindow(QMainWindow):
         if mine:
             label_menu.addSeparator()
             label_menu.addAction(self._action("清空这封的标签", self._clear_labels_current))
+        # 自动打标签：网易邮箱大师的「自动为该发件人打标签 / 自动为特定主题关键词打标签」，
+        # 落到本地就是一条「自动标签」规则，收信时自动套用（跟普通过滤规则共用一套引擎）
+        addr_now = (row.get("from_addr") or "").strip() or (row.get("from_name") or "").strip()
+        auto_by_sender = menu.addMenu("自动为该发件人打标签")
+        for label in known_labels:
+            done = self._auto_label_exists("发件人", addr_now, label)
+            auto_by_sender.addAction(self._action(
+                ("✓ " if done else "") + label,
+                lambda *_, l=label: self.toggle_auto_label_rule("发件人", addr_now, l)))
+        if known_labels:
+            auto_by_sender.addSeparator()
+        auto_by_sender.addAction(self._action("新建标签并设规则…",
+                                              lambda *_: self._auto_label_new_label("发件人", addr_now)))
+        if not addr_now:
+            auto_by_sender.setEnabled(False)
+            auto_by_sender.setToolTip("这封邮件没有发件人地址")
+
+        auto_by_subject = menu.addMenu("自动为特定主题关键词打标签")
+        for label in known_labels:
+            done = self._auto_label_exists("关键词", row.get("subject") or "", label)
+            auto_by_subject.addAction(self._action(("✓ " if done else "") + label,
+                                                   lambda *_, l=label: self._auto_label_by_keyword(l)))
+        if known_labels:
+            auto_by_subject.addSeparator()
+        auto_by_subject.addAction(self._action("按关键词新建规则…",
+                                               lambda *_: self._auto_label_by_keyword("")))
         # 移动：同一个邮箱里的其它文件夹
         move_menu = menu.addMenu("移动到")
         for folder in self.store.folders(int(row["account_id"])):
@@ -1443,6 +1610,7 @@ class MainWindow(QMainWindow):
             move_menu.setEnabled(False)
         menu.addAction(self._action("打印…", self.print_current))
         menu.addAction(self._action("导出邮件（.eml）…", self.export_current_eml))
+        menu.addAction(self._action("把当前邮件转成过滤规则…", self.rule_from_current))
         low = "不重要" in [x.strip() for x in (row.get("labels") or "").split(",")]
         menu.addAction(self._action("取消「不重要」" if low else "标为不重要",
                                     lambda *_: self.toggle_label_current("不重要")))
@@ -1501,6 +1669,105 @@ class MainWindow(QMainWindow):
         if name not in mine:
             mine.append(name)
         self._apply_labels(row, mine)
+
+    # ------------------------------------------------------------ 自动打标签 / 一键转规则
+    @staticmethod
+    def _auto_label_name(kind: str, key: str, label: str) -> str:
+        """自动标签规则统一叫这个名，右键菜单靠它认出「已经设过了」。"""
+        return f"自动标签：{kind} {key} → {label}"
+
+    def _auto_label_rules(self) -> list[dict]:
+        return [r for r in self.store.rules()
+                if str(r.get("name") or "").startswith("自动标签：")]
+
+    def _auto_label_exists(self, kind: str, key: str, label: str) -> bool:
+        if not (key or "").strip():
+            return False
+        name = self._auto_label_name(kind, (key or "").strip(), label)
+        return any(str(r.get("name") or "") == name for r in self.store.rules())
+
+    def toggle_auto_label_rule(self, kind: str, key: str, label: str):
+        """建/删一条自动标签规则：点已勾选的再点一次就取消。"""
+        key = (key or "").strip()
+        if not key:
+            return
+        name = self._auto_label_name(kind, key, label)
+        for rule in self.store.rules():
+            if str(rule.get("name") or "") == name:
+                self.store.delete_rule(int(rule["id"]))
+                self.set_status(f"已取消自动标签：{kind}含「{key}」不再打「{label}」")
+                return
+        self.store.save_rule({
+            "name": name,
+            "enabled": 1,
+            "priority": 100,
+            "match_all": 1,
+            "account_id": None,
+            "conditions": [{"field": "from" if kind == "发件人" else "subject",
+                            "op": "contains", "value": key}],
+            "actions": [{"type": "label", "value": label}],
+        })
+        self.set_status(f"已设自动标签：{kind}含「{key}」→ 打「{label}」"
+                        "（新邮件自动生效；要对老邮件补打就用「工具 → 过滤规则…」里的立即执行）")
+
+    def _auto_label_new_label(self, kind: str, key: str):
+        key = (key or "").strip()
+        if not key:
+            return
+        name, ok = QInputDialog.getText(self, "新建标签", f"{kind}含「{key}」时要打的标签名：")
+        name = (name or "").strip()
+        if not ok or not name:
+            return
+        self.toggle_auto_label_rule(kind, key, name)
+
+    def _auto_label_by_keyword(self, label: str = ""):
+        """按主题关键词自动打标签：关键词 + 标签两下填完。"""
+        key, ok = QInputDialog.getText(self, "自动打标签（主题关键词）",
+                                       "主题里包含这个关键词，就自动打标签：")
+        key = (key or "").strip()
+        if not ok or not key:
+            return
+        if not label:
+            labels = self.store.label_list()
+            picked, ok = QInputDialog.getItem(
+                self, "选标签", f"主题含「{key}」时打哪个标签：",
+                list(labels) + ["＋ 新建标签…"], 0, False)
+            if not ok:
+                return
+            if picked == "＋ 新建标签…":
+                label, ok = QInputDialog.getText(self, "新建标签", "标签名：")
+                label = (label or "").strip()
+                if not ok or not label:
+                    return
+            else:
+                label = picked
+        self.toggle_auto_label_rule("关键词", key, label)
+
+    def rule_from_current(self):
+        """一键转规则：拿当前这封的发件人 + 标签开一个预填好的规则窗口。"""
+        row = self.current_row
+        if not row:
+            return
+        addr = (row.get("from_addr") or "").strip()
+        if not addr:
+            QMessageBox.information(self, "转不了", "这封邮件没有发件人地址，没法按发件人建规则。")
+            return
+        labels = self._labels_of(row)
+        subject = (row.get("subject") or "").strip()
+        draft = {
+            "name": f"来自 {addr} 的邮件",
+            "enabled": 1,
+            "priority": 100,
+            "match_all": 1,
+            "account_id": int(row["account_id"]),
+            "conditions": [{"field": "from", "op": "contains", "value": addr}],
+            "actions": [{"type": "label", "value": labels[0] if labels else "重要"}],
+        }
+        dlg = RuleEditDialog(self.store, draft, self)
+        dlg.setWindowTitle(f"把「{subject[:24] or '这封邮件'}」转成规则")
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.reload_sidebar_counts_only()
+            self.set_status("规则已保存：之后来的邮件按规则自动处理（要对老邮件补跑见「工具 → 过滤规则」）")
 
     def move_current_to(self, folder_id: int):
         row = self.current_row

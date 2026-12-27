@@ -70,6 +70,9 @@ CREATE TABLE IF NOT EXISTS messages (
     labels TEXT DEFAULT '',
     to_me INTEGER DEFAULT 1,
     snooze_until INTEGER DEFAULT 0,
+    todo INTEGER DEFAULT 0,
+    todo_due INTEGER DEFAULT 0,
+    todo_done INTEGER DEFAULT 0,
     UNIQUE(account_id, folder_id, uid)
 );
 CREATE INDEX IF NOT EXISTS idx_msg_folder_date ON messages(folder_id, date_ts DESC);
@@ -209,6 +212,9 @@ class Store:
             ("attach_names", "ALTER TABLE messages ADD COLUMN attach_names TEXT DEFAULT ''"),
             ("to_me", "ALTER TABLE messages ADD COLUMN to_me INTEGER DEFAULT 1"),
             ("snooze_until", "ALTER TABLE messages ADD COLUMN snooze_until INTEGER DEFAULT 0"),
+            ("todo", "ALTER TABLE messages ADD COLUMN todo INTEGER DEFAULT 0"),
+            ("todo_due", "ALTER TABLE messages ADD COLUMN todo_due INTEGER DEFAULT 0"),
+            ("todo_done", "ALTER TABLE messages ADD COLUMN todo_done INTEGER DEFAULT 0"),
         ):
             if name not in cols:
                 c.execute(ddl)
@@ -714,6 +720,7 @@ class Store:
         "flagged": "m.flagged=1 AND f.role<>'trash'",
         "attach": "f.role='inbox' AND m.has_attachment=1 AND COALESCE(m.snooze_until,0)<=" + _NOW,
         "snoozed": "COALESCE(m.snooze_until,0)>" + _NOW + " AND f.role<>'trash'",
+        "todo": "COALESCE(m.todo,0)=1 AND COALESCE(m.todo_done,0)=0 AND f.role<>'trash'",
         "all": "f.role<>'trash'",
         "junk": "f.role='junk'",
         "trash": "f.role='trash'",
@@ -744,7 +751,8 @@ class Store:
         )
         if where:
             sql += "WHERE " + " AND ".join(where) + " "
-        sql += "ORDER BY m.date_ts DESC LIMIT ?"
+        sql += ("ORDER BY CASE WHEN COALESCE(m.todo,0)=1 AND COALESCE(m.todo_done,0)=0"
+                " THEN 0 ELSE 1 END, m.date_ts DESC LIMIT ?")
         args.append(limit)
         return [dict(r) for r in self.conn().execute(sql, args).fetchall()]
 
@@ -859,6 +867,62 @@ class Store:
         c.execute(f"UPDATE messages SET snooze_until=0 WHERE id IN ({marks})", ids)
         c.commit()
         return len(ids)
+
+    # ------------------------------------------------------------ 待办
+    def set_todo(self, msg_id: int, due_ts: int = 0, done: int = 0):
+        """标为待办：todo=1 就自动置顶；due_ts>0 是定时待办，到点提醒。"""
+        c = self.conn()
+        c.execute("UPDATE messages SET todo=1, todo_due=?, todo_done=? WHERE id=?",
+                  (int(due_ts or 0), int(done or 0), int(msg_id)))
+        c.commit()
+
+    def clear_todo(self, ids) -> int:
+        ids = [int(i) for i in (ids or [])]
+        if not ids:
+            return 0
+        marks = ",".join("?" * len(ids))
+        c = self.conn()
+        c.execute(f"UPDATE messages SET todo=0, todo_due=0, todo_done=0 WHERE id IN ({marks})", ids)
+        c.commit()
+        return len(ids)
+
+    def finish_todo(self, ids) -> int:
+        """把待办标成已完成：从「待办」里退出去，邮件本身不动。"""
+        ids = [int(i) for i in (ids or [])]
+        if not ids:
+            return 0
+        marks = ",".join("?" * len(ids))
+        c = self.conn()
+        c.execute(f"UPDATE messages SET todo_done=1, todo_due=0 WHERE id IN ({marks})", ids)
+        c.commit()
+        return len(ids)
+
+    def due_todos(self, now_ts: int | None = None) -> list[dict]:
+        """到提醒时间的定时待办（提醒过后 todo_due 清零，不会反复弹）。"""
+        now = int(now_ts if now_ts is not None else time.time())
+        rows = self.conn().execute(
+            "SELECT id, subject, from_addr, from_name FROM messages "
+            "WHERE todo=1 AND COALESCE(todo_done,0)=0 AND todo_due>0 AND todo_due<=?"
+            " ORDER BY todo_due", (now,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def clear_todo_due(self, ids) -> int:
+        ids = [int(i) for i in (ids or [])]
+        if not ids:
+            return 0
+        marks = ",".join("?" * len(ids))
+        c = self.conn()
+        c.execute(f"UPDATE messages SET todo_due=0 WHERE id IN ({marks})", ids)
+        c.commit()
+        return len(ids)
+
+    def todo_of(self, msg_id: int) -> dict:
+        row = self.conn().execute(
+            "SELECT COALESCE(todo,0) AS todo, COALESCE(todo_due,0) AS todo_due,"
+            " COALESCE(todo_done,0) AS todo_done FROM messages WHERE id=?", (int(msg_id),)
+        ).fetchone()
+        return dict(row) if row else {}
 
     def attachment_messages(self, limit: int = 300) -> list[dict]:
         rows = self.conn().execute(

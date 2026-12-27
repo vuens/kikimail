@@ -451,6 +451,9 @@ class MessageDelegate(QStyledItemDelegate):
 
         subject = row.get("subject") or "（无主题）"
         prefix = "★ " if int(row.get("flagged") or 0) else ""
+        # 待办邮件在卡片上带个 ☑，一眼能看出哪些是标了待办、置顶的那几封
+        if int(row.get("todo") or 0) and not int(row.get("todo_done") or 0):
+            prefix = "☑ " + prefix
         labels = [x for x in (row.get("labels") or "").split(",") if x]
         label_text = " ".join(f"#{x}" for x in labels[:2])
         sub_rect = QRect(left, r.top() + 33, width, 21)

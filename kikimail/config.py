@@ -250,6 +250,7 @@ def domain_of(email: str) -> str:
 VIEWS = [
     ("inbox_all", "常用收件箱", "✉"),
     ("unread", "未读邮件", "●"),
+    ("todo", "待办", "☑"),
     ("flagged", "星标邮件", "★"),
     ("attach", "附件邮件", "📎"),
     ("snoozed", "稍后处理", "⏰"),

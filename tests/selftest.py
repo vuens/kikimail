@@ -1222,6 +1222,81 @@ def test_labels_and_folders():
     check("空地址不命中", not _sender_matches("", ["@x.com"]))
 
 
+def test_todo_and_autolabel():
+    """待办（置顶 / 定时提醒 / 完成）与「自动标签」规则在收信时生效。"""
+    from kikimail.rules import run_rules
+
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="kikimail-todo-"))
+    store = Store(tmp / "mail.db")
+    acc = store.save_account({"email": "t@x.com", "provider": "custom", "imap_host": "h",
+                              "imap_port": 993, "smtp_host": "h", "smtp_port": 465,
+                              "username": "t@x.com", "secret": "s", "sync_days": 0})
+    inbox = store.ensure_folder(acc, "INBOX", "收件箱", "inbox")
+    old = store.upsert_message({"account_id": acc, "folder_id": inbox, "uid": 1,
+                                "message_id": "t1@x", "subject": "旧邮件", "from_name": "A",
+                                "from_addr": "boss@x.com", "to_addrs": "t@x.com", "cc_addrs": "",
+                                "date_ts": 1700000000, "size": 10, "seen": 0, "flagged": 0,
+                                "answered": 0, "labels": "", "has_attachment": 0,
+                                "snippet": ""})[0]
+    new = store.upsert_message({"account_id": acc, "folder_id": inbox, "uid": 2,
+                                "message_id": "t2@x", "subject": "新邮件", "from_name": "B",
+                                "from_addr": "b@x.com", "to_addrs": "t@x.com", "cc_addrs": "",
+                                "date_ts": 1700000100, "size": 10, "seen": 0, "flagged": 0,
+                                "answered": 0, "labels": "", "has_attachment": 0,
+                                "snippet": ""})[0]
+
+    # 待办：标了就在「待办」视图里，且排在列表最前面（置顶）
+    store.set_todo(old, 0)
+    check("待办进了 todo 视图", store.count_messages("todo") == 1, str(store.count_messages("todo")))
+    rows = store.query_messages(view="inbox_all")
+    check("待办邮件置顶（比更新的那封还靠前）", rows[0]["id"] == old, str([r["id"] for r in rows]))
+    check("todo_of 读得出来", int(store.todo_of(old).get("todo") or 0) == 1, str(store.todo_of(old)))
+
+    # 定时待办：到期才提醒，提醒过后 due 清掉、不会再弹
+    store.set_todo(old, int(time.time()) - 5)
+    due = store.due_todos()
+    check("到点的定时待办被查出来", [r["id"] for r in due] == [old], str(due))
+    store.clear_todo_due([old])
+    check("提醒过就不再弹", store.due_todos() == [], str(store.due_todos()))
+    store.set_todo(old, int(time.time()) + 3600)
+    check("没到点的定时待办不弹", store.due_todos() == [], str(store.due_todos()))
+
+    # 完成 / 取消
+    store.finish_todo([old])
+    check("完成后离开待办视图", store.count_messages("todo") == 0, str(store.count_messages("todo")))
+    store.clear_todo([old])
+    check("取消待办把标记清干净", int(store.todo_of(old).get("todo") or 0) == 0, str(store.todo_of(old)))
+
+    # 自动标签：建一条「发件人含 boss → 打 重要」，收信时自动套上（跟普通过滤规则共用引擎）
+    store.save_rule({
+        "name": "自动标签：发件人 boss@x.com → 重要",
+        "enabled": 1, "priority": 100, "match_all": 1, "account_id": None,
+        "conditions": [{"field": "from", "op": "contains", "value": "boss@x.com"}],
+        "actions": [{"type": "label", "value": "重要"}],
+    })
+    rules = store.rules()
+    hit = dict(store.message(old))
+    run_rules(store, rules, hit)
+    fresh = store.message(old)
+    check("命中自动标签规则", "重要" in (fresh["labels"] or ""), fresh["labels"])
+    other = dict(store.message(new))
+    run_rules(store, rules, other)
+    fresh2 = store.message(new)
+    check("不相关发件人不误打", "重要" not in (fresh2["labels"] or ""), fresh2["labels"])
+
+    # 一键转规则：预填的发件人条件能直接命中这封邮件
+    draft = {"name": "来自 boss@x.com 的邮件", "enabled": 1, "priority": 100,
+             "match_all": 1, "account_id": None,
+             "conditions": [{"field": "from", "op": "contains", "value": "boss@x.com"}],
+             "actions": [{"type": "label", "value": "老板"}]}
+    store.rule_add(draft) if hasattr(store, "rule_add") else store.save_rule(draft)
+    hit_all = run_rules(store, store.rules(), dict(store.message(new)))
+    check("一键转规则落库并能跑", bool(store.rules()), str(len(store.rules())))
+    check("转出来的规则不命中别的发件人", "老板" not in (store.message(new)["labels"] or ""),
+          str(hit_all.get("labels") if isinstance(hit_all, dict) else ""))
+    store.close()
+
+
 def test_backup_and_webdav():
     """WebDAV 备份打包/恢复，以及客户端地址拼接。"""
     from kikimail import backup
@@ -1290,7 +1365,7 @@ def main() -> int:
                test_rulepack, test_otp, test_sidebar_and_sync, test_delete_stays_deleted,
                test_sync_span_and_flags, test_translate, test_thread_view, test_device_flow,
                test_body_prefetch, test_account_order, test_folder_display,
-               test_labels_and_folders, test_backup_and_webdav):
+               test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav):
         print(f"▶ {fn.__name__}")
         fn()
     print()

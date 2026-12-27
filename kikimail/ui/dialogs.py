@@ -599,6 +599,19 @@ class AccountDialog(QDialog):
         self.notify = QCheckBox("这个账户收到新邮件时提醒（弹窗 + 托盘未读）")
         self.notify.setChecked(self.store.get_setting("notify_tray", "1") == "1")
         other_lay.addWidget(self.notify)
+
+        todo_row = QHBoxLayout()
+        todo_row.setSpacing(10)
+        todo_label = QLabel("定时待办提前多久提醒")
+        self.todo_before = QComboBox()
+        for minutes in (0, 5, 10, 30):
+            self.todo_before.addItem("到点才提醒" if minutes == 0 else f"提前 {minutes} 分钟", minutes)
+        cur = int(self.store.get_setting("todo_remind_before", "10") or 10)
+        idx = self.todo_before.findData(cur)
+        self.todo_before.setCurrentIndex(idx if idx >= 0 else 2)
+        todo_row.addWidget(todo_label)
+        todo_row.addWidget(self.todo_before, 1)
+        other_lay.addLayout(todo_row)
         shortcuts_row = QHBoxLayout()
         shortcuts_row.setSpacing(10)
         btn_short = QPushButton("快捷键设置…")
@@ -1006,6 +1019,7 @@ class AccountDialog(QDialog):
         self.store.set_setting("auto_load_images", "1" if self.auto_images.isChecked() else "0")
         self.store.set_setting("auto_load_attachments", "1" if self.auto_attach.isChecked() else "0")
         self.store.set_setting("notify_tray", "1" if self.notify.isChecked() else "0")
+        self.store.set_setting("todo_remind_before", str(int(self.todo_before.currentData() or 0)))
         if self.embedded:
             self.status.setText(f"✅ 已保存：{data['email']}")
             self.saved.emit(int(acc_id))
@@ -1353,15 +1367,25 @@ class RuleEditDialog(QDialog):
         row = ConditionRow(cond)
         row.changed.connect(self._refresh_preview)
         row.removed.connect(lambda w: self._remove_row(w, self.cond_box))
-        self.cond_box.addWidget(row)
+        self._append_row(self.cond_box, row)
         self._refresh_preview()
 
     def add_action(self, action: dict | None = None):
         row = ActionRow(action)
         row.changed.connect(self._refresh_preview)
         row.removed.connect(lambda w: self._remove_row(w, self.act_box))
-        self.act_box.addWidget(row)
+        self._append_row(self.act_box, row)
         self._refresh_preview()
+
+    @staticmethod
+    def _append_row(layout, widget):
+        """行贴着顶部排，末尾留 stretch——不然一行条件会在高度很高的框里垂直居中，看着像错位。"""
+        count = layout.count()
+        if count and layout.itemAt(count - 1).spacerItem() is not None:
+            layout.insertWidget(count - 1, widget)
+        else:
+            layout.addWidget(widget)
+            layout.addStretch(1)
 
     def _remove_row(self, widget, layout):
         layout.removeWidget(widget)
