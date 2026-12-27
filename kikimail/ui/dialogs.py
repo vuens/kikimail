@@ -28,7 +28,7 @@ from .widgets import dot_icon
 
 # 收信范围：0 表示服务器上有多少收多少（SEARCH ALL），其余按天算
 SYNC_SPANS = [
-    ("全部邮件（服务器上有多少收多少）", 0),
+    ("全部邮件", 0),
     ("最近 30 天", 30),
     ("最近 1 年", 365),
     ("最近 2 年", 730),
@@ -36,6 +36,8 @@ SYNC_SPANS = [
     ("最近 5 年", 1825),
     ("最近 10 年", 3650),
 ]
+
+
 class OAuthClientsDialog(QDialog):
     """填 Google / Microsoft 的 OAuth 客户端 ID。只填一次，全机账户共用。"""
 
@@ -113,9 +115,26 @@ class OAuthClientsDialog(QDialog):
     def on_save(self):
         data = oauth.load_clients()
         for name, (cid, csec) in self.fields.items():
+            cid_text = cid.text().strip()
+            sec_text = csec.text().strip()
+            if cid_text:
+                problem = oauth.check_client_id(name, cid_text)
+                if problem:
+                    QMessageBox.warning(self, "客户端 ID 不对", problem)
+                    cid.setFocus()
+                    cid.selectAll()
+                    return
+            if name == "microsoft" and oauth._GUID_RE.match(sec_text):
+                QMessageBox.warning(
+                    self, "两个框填反了",
+                    "「客户端密钥」里填的是 GUID，那其实是客户端 ID。\n"
+                    "客户端 ID 填上面那一格，密钥这一版直接留空（公共客户端不需要密钥）。")
+                csec.setFocus()
+                csec.selectAll()
+                return
             data[name] = {
-                "client_id": cid.text().strip(),
-                "client_secret": csec.text().strip(),
+                "client_id": cid_text,
+                "client_secret": sec_text,
             }
         oauth.save_clients(data)
         self.accept()
@@ -139,7 +158,8 @@ class AccountDialog(QDialog):
             self.setWindowFlags(Qt.WindowType.Widget)   # 当普通控件用
         else:
             self.setWindowTitle(("编辑账户" if account else "添加邮箱账户") + f" · {APP_NAME}")
-            self.setMinimumWidth(560)
+            self.setMinimumWidth(600)
+            self.resize(660, 730)
         self._build()
         if account:
             self._load(account)
@@ -181,11 +201,12 @@ class AccountDialog(QDialog):
         self.provider_hint = QLabel("")
         self.provider_hint.setObjectName("sub")
         self.provider_hint.setWordWrap(True)
+        self.provider_hint.setVisible(False)
 
         self.oauth_btn = QPushButton("授权登录")
         self.oauth_btn.setToolTip("Gmail / Outlook 可免密码，直接在浏览器里授权")
         self.oauth_btn.clicked.connect(self.on_oauth_login)
-        self.oauth_state = QLabel("Gmail / Outlook 建议用「授权登录」，不必再折腾应用专用密码")
+        self.oauth_state = QLabel("建议点左边按钮，弹窗授权、不用密码")
         self.oauth_state.setObjectName("sub")
         self.oauth_state.setWordWrap(True)
 
@@ -217,8 +238,9 @@ class AccountDialog(QDialog):
         mode_row.addWidget(self.smtp_mode)
         sync_row = QHBoxLayout()
         sync_row.addWidget(self.sync_span)
-        sync_hint = QLabel("选「全部邮件」才收服务器上的老信")
+        sync_hint = QLabel("「全部邮件」才收服务器的老信")
         sync_hint.setObjectName("sub")
+        sync_hint.setWordWrap(True)
         sync_row.addWidget(sync_hint, 1)
 
         form.addRow("邮箱地址", self.email)
@@ -258,12 +280,27 @@ class AccountDialog(QDialog):
         color_row.addStretch(1)
         form.addRow("账户颜色", self._wrap(color_row))
         self._set_color(self.color_value)
-        root.addLayout(form)
 
         self.status = QLabel("")
         self.status.setObjectName("sub")
         self.status.setWordWrap(True)
-        root.addWidget(self.status)
+
+        # 表单放进滚动区：屏幕矮的时候不会把按钮挤出去，也不会把两列压得字被裁
+        inner = QWidget()
+        inner_lay = QVBoxLayout(inner)
+        inner_lay.setContentsMargins(0, 0, 8, 0)
+        inner_lay.setSpacing(10)
+        inner_lay.addLayout(form)
+        inner_lay.addWidget(self.status)
+        inner_lay.addStretch(1)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setStyleSheet("QScrollArea{background:transparent;border:none;}"
+                                  "QScrollArea > QWidget > QWidget{background:transparent;}")
+        self.scroll.setWidget(inner)
+        root.addWidget(self.scroll, 1)
 
         buttons = QHBoxLayout()
         self.btn_test = QPushButton("测试连接")
@@ -314,6 +351,7 @@ class AccountDialog(QDialog):
         self.smtp_mode.setCurrentIndex(1 if starttls else 0)
         hint = preset.get("hint") or ""
         self.provider_hint.setText(hint)
+        self.provider_hint.setVisible(bool(hint))   # 空着就藏起来，别在表单里留一大块空洞
         if not self.display.text().strip():
             self.display.setText(email.split("@")[0])
 
@@ -379,8 +417,13 @@ class AccountDialog(QDialog):
                 return
             client_id, client_secret = oauth.client_of(prov)
             if not client_id:
-                self.oauth_state.setText("⚠ 没有客户端 ID，无法授权；可改用应用专用密码登录")
+                self.oauth_state.setText("⚠ 没有客户端 ID，没法授权登录")
                 return
+        problem = oauth.check_client_id(prov, client_id)
+        if problem:
+            self.oauth_state.setText("⚠ " + problem)
+            OAuthClientsDialog(self, focus=prov).exec()
+            return
         try:
             self._flow = oauth.LoginFlow(prov, client_id, client_secret)
             url = self._flow.start()

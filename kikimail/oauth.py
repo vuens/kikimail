@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import secrets
 import threading
 import time
@@ -58,19 +59,14 @@ PROVIDERS: dict[str, dict] = {
                     "outlook.cn", "passport.com"),
         "need_secret": False,
         "help": (
-            "个人 Microsoft 账户（live.com / outlook.com / hotmail.com / msn.com）已经不能"
-            "自己新建应用了：点「新注册」会弹出「在目录外部创建应用程序的功能已被弃用」。\n"
-            "两条路，任选其一：\n"
-            "① 用你账户里已有的应用（最省事）：打开控制台 →「应用注册」→ 点开任意一个已有应用"
-            "（如 wp mail gov）→「身份验证」→ 添加平台「移动和桌面应用程序」→ 勾选 "
-            "http://127.0.0.1 → 打开「允许公共客户端流」→ 回到「概述」复制"
-            "「应用程序(客户端) ID」填到上面；账户类型要能选「任何组织目录中的账户和个人 "
-            "Microsoft 账户」。\n"
-            "② 新要一个目录：加入 Microsoft 365 开发人员计划（免费沙盒，90 天可续）或注册 Azure "
-            "订阅，在拿到的新目录里按老办法「新注册」一个应用，同样的客户端 ID 填法。\n"
-            "两种都只要客户端 ID、密钥留空；有了 ID 之后添加邮箱就是弹微软登录页 → 点「接受」，"
-            "和网易邮箱大师那种一样，不用再碰控制台。\n"
-            "说明：个人账户必须走 OAuth，微软已停用基本认证（应用专用密码也不行）。"
+            "个人 Microsoft 账户（live.com / outlook.com / hotmail.com）已不能自己新建应用，"
+            "点「新注册」只会提示「在目录外部创建应用程序的功能已被弃用」。两条路：\n"
+            "① 用已有应用：控制台 →「应用注册」→ 点开任意已有应用 →「身份验证」添加平台"
+            "「移动和桌面应用程序」、勾 http://127.0.0.1、打开「允许公共客户端流」；"
+            "再到「API 权限」加 Office 365 Exchange Online 的委托权限 IMAP.AccessAsUser.All 与 SMTP.Send。\n"
+            "② 新要目录：加入 M365 开发人员计划或注册 Azure，在新目录里「新注册」，"
+            "账户类型选「任何组织目录中的账户和个人 Microsoft 账户」，其余同上。\n"
+            "填的必须是 GUID（8-4-4-4-12）的「应用程序(客户端) ID」，不是密钥的值；密钥留空。"
         ),
         "console": "https://portal.azure.com/#blade/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/RegisteredApps",
     },
@@ -79,6 +75,31 @@ PROVIDERS: dict[str, dict] = {
 
 class OAuthError(RuntimeError):
     pass
+
+
+_GUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def check_client_id(provider: str, client_id: str) -> str:
+    """检查填的客户端 ID 像不像样：返回空串表示没问题，否则返回给人看的一句话。
+
+    微软的客户端 ID 一定是 GUID；最常见的错是把「客户端密钥」的值（里面带 ~）填进来，
+    浏览器就会报 unauthorized_client: The client does not exist。
+    """
+    cid = (client_id or "").strip()
+    if not cid:
+        return "还没填客户端 ID"
+    if provider != "microsoft":
+        return ""
+    if _GUID_RE.match(cid):
+        return ""
+    if "~" in cid:
+        return ("这一串是「客户端密钥」的值，不是客户端 ID。客户端 ID 是一串像 "
+                "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx 的 GUID，在应用「概述」页最上面"
+                "「应用程序(客户端) ID」那一行；密钥这一版直接留空。")
+    return ("客户端 ID 应该是一串 8-4-4-4-12 的 GUID（像 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx），"
+            "在应用「概述」页最上面「应用程序(客户端) ID」复制。")
 
 
 # ------------------------------------------------------------------ 客户端配置
@@ -165,7 +186,8 @@ def token_payload(provider: str, client_id: str, client_secret: str, code: str,
         "redirect_uri": redirect_uri,
         "code_verifier": code_verifier,
     }
-    if client_secret:
+    # 微软这类公共客户端不能带密钥，带了反而报 AADSTS700025，所以一律不发
+    if client_secret and PROVIDERS.get(provider, {}).get("need_secret", True):
         data["client_secret"] = client_secret
     return data
 
@@ -176,7 +198,7 @@ def refresh_payload(provider: str, client_id: str, client_secret: str, refresh_t
         "client_id": client_id,
         "refresh_token": refresh_token,
     }
-    if client_secret:
+    if client_secret and PROVIDERS.get(provider, {}).get("need_secret", True):
         data["client_secret"] = client_secret
     if provider == "microsoft":
         data["scope"] = PROVIDERS["microsoft"]["scope"]

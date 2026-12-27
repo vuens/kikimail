@@ -384,6 +384,17 @@ def test_oauth():
     check("换票带 secret", tp.get("client_secret") == "sec")
     tp2 = oauth.token_payload("microsoft", "cid", "", "code1", "http://127.0.0.1:1/callback", "ver")
     check("公共客户端不带 secret", "client_secret" not in tp2, str(tp2))
+    tp3 = oauth.token_payload("microsoft", "cid", "sec", "code1", "http://127.0.0.1:1/callback", "ver")
+    check("微软就算填了密钥也不发（会报 AADSTS700025）", "client_secret" not in tp3, str(tp3))
+
+    guid = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d"
+    check("GUID 形式的客户端 ID 通过", oauth.check_client_id("microsoft", guid) == "")
+    secret_like = "KDc8Q~xvbWeENfzQ51XirqEvAhLDsVOoynCbcl"
+    why = oauth.check_client_id("microsoft", secret_like)
+    check("把密钥填进客户端 ID 会被点出来", "客户端密钥" in why, why)
+    check("非 GUID 也提示格式", "GUID" in oauth.check_client_id("microsoft", "abc123"))
+    check("空值提示还没填", "还没填" in oauth.check_client_id("microsoft", ""))
+    check("Google 不按 GUID 校验", oauth.check_client_id("google", "123-abc.apps.googleusercontent.com") == "")
 
     rp = oauth.refresh_payload("microsoft", "cid", "", "rt")
     check("刷新带 refresh_token", rp["refresh_token"] == "rt" and rp["grant_type"] == "refresh_token")
