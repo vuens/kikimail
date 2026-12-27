@@ -18,7 +18,7 @@ os.environ["KIKIMAIL_HOME"] = tempfile.mkdtemp(prefix="kikimail-smoke-")
 
 from PyQt6.QtCore import QCoreApplication, QPoint, Qt  # noqa: E402
 from PyQt6.QtGui import QFont  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QPushButton, QScrollArea  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea  # noqa: E402
 
 from kikimail import lock, tts, urlsafe, workers  # noqa: E402
 from kikimail.db import Store  # noqa: E402
@@ -566,6 +566,56 @@ def main() -> int:
     cloud2.close()
 
     check("工具菜单有立即锁定", hasattr(win, "lock_now"))
+
+    print("▶ P4d：状态栏大师空间用量 / 隐藏文件夹 / 设置窗配色 / 云附件取回")
+    check("状态栏有大师空间用量位", hasattr(win, "dav_label"))
+    win.dav_label.setText("大师空间 1.0 GB / 10.0 GB")
+    check("用量文字能写进去", "GB" in win.dav_label.text())
+
+    # 隐藏文件夹：把某个文件夹藏起来 -> 侧栏里就不出现，再恢复
+    folder_any = store.folders(win.store.accounts()[0]["id"])[1]
+    fid = int(folder_any["id"])
+    win.store.set_setting("hidden_folders", "")
+    win._hide_folder(fid, True)
+    check("隐藏文件夹记录了 id", fid in win._hidden_folders(), str(win._hidden_folders()))
+    win.reload_sidebar()
+    pump()
+    shown = []
+    for i in range(win.tree.topLevelItemCount()):
+        top = win.tree.topLevelItem(i)
+        for j in range(top.childCount()):
+            data = top.child(j).data(0, Qt.ItemDataRole.UserRole)
+            if data and data[0] == "folder":
+                shown.append(int(data[1]))
+    check("隐藏后侧栏不再显示这个文件夹", fid not in shown, str(shown))
+    win._hide_folder(fid, False)
+    win.reload_sidebar()
+    pump()
+    shown2 = []
+    for i in range(win.tree.topLevelItemCount()):
+        top = win.tree.topLevelItem(i)
+        for j in range(top.childCount()):
+            data = top.child(j).data(0, Qt.ItemDataRole.UserRole)
+            if data and data[0] == "folder":
+                shown2.append(int(data[1]))
+    check("恢复后侧栏又能看到", fid in shown2, str(shown2))
+    check("工具菜单有恢复隐藏的文件夹", hasattr(win, "unhide_folders"))
+
+    # 设置窗口：滚动区里的标签要吃主题色（暗色下不能是黑字）
+    prefs5 = PreferencesDialog(store, win)
+    prefs5.setStyleSheet(win.styleSheet())
+    prefs5.show()
+    pump()
+    holder_label = prefs5.findChild(QLabel)
+    dark_p = theme.resolve("dark", win.variant)
+    qss = theme.stylesheet(dark_p)
+    check("样式表给滚动区里的 QLabel 上了色", "QScrollArea" in qss and "QLabel, QCheckBox" in qss)
+    check("设置窗至少有一个标签控件", holder_label is not None)
+    prefs5.close()
+
+    # 云附件取回入口
+    check("主窗口能从云附件取回", hasattr(win, "fetch_cloud_attachment"))
+    check("workers 有 fetch_cloud_file", hasattr(workers, "fetch_cloud_file"))
 
     win.close()
     print()

@@ -1665,6 +1665,73 @@ def test_p3_and_dark():
     check("浅色模式不动原样式", "!important" not in light)
 
 
+def test_1243():
+    print("▶ test_1243")
+    import http.server
+    import threading
+
+    from kikimail import workers
+    from kikimail.ui import theme
+    from kikimail.ui.widgets import flatten_body_colors
+
+    store = Store(pathlib.Path(tempfile.mkdtemp()) / "p1243.db")
+    acc = store.save_account({"email": "d@e.com", "imap_host": "i", "smtp_host": "s"})
+    folder = store.ensure_folder(acc, "收件箱", "收件箱", "inbox")
+    msg_id, _ = store.upsert_message({
+        "account_id": acc, "folder_id": folder, "uid": 9, "message_id": "<p1243@d>",
+        "subject": "1243", "from_addr": "q@w.com", "date_ts": 1700000000, "size": 1,
+    })
+
+    # --- 暗黑正文：只靠 CSS 压不住 <font color> 与内联样式，必须改 HTML
+    dark = theme.resolve("dark")
+    html = ('<p style="color:#000;font-size:14px">A</p>'
+            '<font color="#333333">B</font>'
+            '<table bgcolor="#ffffff"><tr><td>C</td></tr></table>'
+            '<style>.x{color:#111;background:#fff}</style>')
+    out = flatten_body_colors(html, dark)
+    flat = out.replace(" ", "")
+    check("暗黑：内联 color 被删掉", "color:#000" not in flat, out)
+    check("暗黑：font 的 color 属性被删掉", 'color="#333333"' not in out, out)
+    check("暗黑：bgcolor 属性被删掉", "bgcolor" not in out, out)
+    check("暗黑：style 块里的颜色也被清掉", "color:#111" not in flat and "background:#fff" not in flat, out)
+    check("暗黑：别的排版属性留着", "font-size:14px" in out, out)
+
+    light = theme.resolve("light")
+    out2 = flatten_body_colors('<p style="color:#ffffff">白字</p><p style="color:#333">深字</p>', light)
+    check("浅色：白字换成正文色", "#ffffff" not in out2 and light["text"] in out2, out2)
+    check("浅色：深字保持原样", "color:#333" in out2, out2)
+
+    # --- 云附件取回（附件在服务器上过期了，也从自己的 WebDAV 拿回来）
+    store.set_setting("webdav_url", "http://127.0.0.1:1/")
+    rec = store.add_cloud_file(msg_id, "a.pdf", 3, "cloud/1_a.pdf", "http://x/a.pdf")
+    check("云附件记录建得起来", bool(rec.get("id")), str(rec))
+    try:
+        workers.fetch_cloud_file(store, 999999, "x")
+        check("记录没了要给一句人话", False)
+    except Exception as exc:
+        check("记录没了要给一句人话", "不在了" in str(exc), str(exc))
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"PDF"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    store.set_setting("webdav_url", f"http://127.0.0.1:{server.server_port}/")
+    target = pathlib.Path(tempfile.mkdtemp()) / "got.pdf"
+    res = workers.fetch_cloud_file(store, rec["id"], str(target))
+    check("能从云端取回原件", target.read_bytes() == b"PDF", str(target))
+    check("取回结果带大小", res.get("size") == 3, str(res))
+    server.shutdown()
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
@@ -1673,7 +1740,7 @@ def main() -> int:
                test_sync_span_and_flags, test_translate, test_thread_view, test_device_flow,
                test_body_prefetch, test_account_order, test_folder_display,
                test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
-               test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark):
+               test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark, test_1243):
         print(f"▶ {fn.__name__}")
         fn()
     print()

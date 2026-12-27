@@ -2068,6 +2068,8 @@ class PreferencesDialog(QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea{background:transparent;border:none;}"
+                             "QScrollArea > QWidget > QWidget{background:transparent;}")
         self._holder = QWidget()
         holder_layout = QVBoxLayout(self._holder)
         holder_layout.setContentsMargins(0, 0, 8, 0)

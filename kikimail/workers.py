@@ -546,6 +546,28 @@ def delete_cloud_attachment(store, cid: int, progress=None) -> dict:
     return {"deleted": True, "remote": remote, "error": error}
 
 
+def fetch_cloud_file(store, cid: int, target_path: str, progress=None) -> dict:
+    """从 WebDAV 取回云附件原件：服务器上的附件过期、被清理也能拿回来。"""
+    from .webdav import WebDavError
+
+    rec = store.cloud_file(int(cid))
+    if not rec:
+        raise MailError("这条云端记录已经不在了")
+    remote = rec.get("remote") or ""
+    if not remote:
+        raise MailError("这条记录没有云端路径，可能上传时没记下来")
+    if progress:
+        progress("正在从云端取回…")
+    client = dav_client(store)
+    try:
+        data = client.get(remote)
+    except WebDavError as exc:
+        raise MailError(str(exc)) from exc
+    with open(target_path, "wb") as fh:
+        fh.write(data)
+    return {"path": target_path, "size": len(data), "name": rec.get("name") or ""}
+
+
 def _inside(target_dir: str, name: str) -> str | None:
     """解压路径必须落在目标目录里，挡住 ../ 这类越界条目。"""
     root = os.path.abspath(target_dir)

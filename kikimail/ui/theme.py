@@ -179,6 +179,11 @@ def stylesheet(p: dict) -> str:
         color: {p['text']};
     }}
     QMainWindow, QDialog {{ background: {p['bg']}; }}
+    /* 表单装进 QScrollArea 后，滚动区里的标签/复选框会退回系统默认色（深底黑字、看不清），
+       这里显式给它们上主题色，并让滚动区自身透明。 */
+    QScrollArea {{ background: transparent; border: none; }}
+    QScrollArea > QWidget > QWidget {{ background: transparent; }}
+    QLabel, QCheckBox, QRadioButton {{ color: {p['text']}; background: transparent; }}
     QToolTip {{
         background: {p['panel']}; color: {p['text']};
         border: 1px solid {p['border_strong']}; padding: 4px 6px;

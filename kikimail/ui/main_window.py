@@ -115,6 +115,12 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(300, self._no_account_hint)
         # 规则包：到点就在后台静默更新一次（默认每 3 天）
         QTimer.singleShot(4000, self.auto_rulepacks)
+        # 大师空间（WebDAV）用量：启动后悄悄查一次，之后每 30 分钟刷一次
+        self._dav_timer = QTimer(self)
+        self._dav_timer.setInterval(30 * 60_000)
+        self._dav_timer.timeout.connect(self.refresh_dav_usage)
+        QTimer.singleShot(15_000, self.refresh_dav_usage)
+        self._dav_timer.start()
         # 应用内提示卡片（自绘，跟随配色）
         self._toast = None
 
@@ -140,8 +146,12 @@ class MainWindow(QMainWindow):
         bar = QStatusBar()
         self.status_label = QLabel("就绪")
         self.count_label = QLabel("")
+        self.dav_label = QLabel("")
+        self.dav_label.setVisible(False)
+        self.dav_label.setToolTip("自己的 WebDAV（大师空间）用量，每 30 分钟自动刷新一次")
         self.version_label = QLabel(f"{APP_NAME} {APP_VERSION} ({APP_BUILD})")
         bar.addWidget(self.status_label, 1)
+        bar.addPermanentWidget(self.dav_label)
         bar.addPermanentWidget(self.count_label)
         bar.addPermanentWidget(self.version_label)
         self.setStatusBar(bar)
@@ -437,6 +447,7 @@ class MainWindow(QMainWindow):
         m_tool.addAction(self._action("最近查看的邮件…", self.show_recent))
         m_tool.addAction(self._action("云附件空间…", self.show_cloud))
         m_tool.addAction(self._action("链接安全检查…", self.check_links_current))
+        m_tool.addAction(self._action("恢复隐藏的文件夹…", self.unhide_folders))
         m_tool.addSeparator()
         act_pause = self._action("暂停自动收信", self.toggle_sync_paused)
         act_pause.setCheckable(True)
@@ -569,6 +580,7 @@ class MainWindow(QMainWindow):
             self.tree.viewport().update()
         self.status_label.setStyleSheet(f"color:{palette['text_sub']}")
         self.count_label.setStyleSheet(f"color:{palette['text_sub']}")
+        self.dav_label.setStyleSheet(f"color:{palette['text_sub']}")
         self.version_label.setStyleSheet(f"color:{palette['text_sub']}")
         # 正文里的颜色是内联写死的（灰色详情卡、折叠行、译文面板），
         # 只换样式表不重渲染的话，切到暗黑会变成黑字黑底——这里补一次重渲染。
@@ -745,6 +757,9 @@ class MainWindow(QMainWindow):
             top.setFont(0, tf)
             self.tree.addTopLevelItem(top)
             rows = self.store.folders(acc["id"])
+            hidden = self._hidden_folders()
+            if hidden:
+                rows = [r for r in rows if int(r["id"]) not in hidden]
             rows = sorted(rows, key=lambda r: ROLE_ORDER.index(r["role"]) if r["role"] in ROLE_ORDER else 99)
             inside = False
             for folder in rows:
@@ -940,11 +955,18 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction(self._action("设置自动分类规则…", lambda *_: RulesDialog(self.store, self).exec()))
         menu.addAction(self._action("执行自动分类规则", lambda *_: self._run_rules(folder_id=folder_id)))
-        # 只给自定义文件夹删的机会，系统文件夹（INBOX / 已删除 / 已发送…）删了会坏收信
+        # 只给「非主系统文件夹」删的机会：收件箱 / 已删除 / 已发送 / 草稿 / 垃圾邮件删了会坏收信。
+        # 服务器上的子文件夹（比如 Deleted/Mailspring、已删除/Mailspring/Snoozed）名字里带 /，
+        # 它们角色虽然也是 trash，但只是别人的客户端留下的空壳，允许删。
         role = (folder["role"] or "").strip()
-        if not role or role == "custom":
+        name = (folder["name"] or "")
+        sub = "/" in name
+        if not role or role == "custom" or sub:
             menu.addSeparator()
             menu.addAction(self._action("删除这个文件夹…", lambda *_: self._delete_folder(folder_id)))
+        if sub or not role or role == "custom":
+            menu.addAction(self._action("只在本机隐藏（不动服务器）",
+                                        lambda *_: self._hide_folder(folder_id)))
 
     def _view_menu(self, menu: QMenu, view: str):
         label = next((lab for key, lab, _g in VIEWS if key == view), view)
@@ -1068,19 +1090,62 @@ class MainWindow(QMainWindow):
         task.signals.done.connect(lambda _r: (self.reload_sidebar(), self.set_status(f"已新建「{name}」")))
         task.signals.failed.connect(lambda m: self.set_status("新建文件夹失败：" + m))
 
+    def _hidden_folders(self) -> set:
+        raw = self.store.get_setting("hidden_folders", "") or ""
+        return {int(x) for x in raw.split(",") if x.strip().lstrip("-").isdigit()}
+
+    def _hide_folder(self, folder_id: int, hide: bool = True):
+        folder = self.store.folder(folder_id)
+        ids = self._hidden_folders()
+        if hide:
+            ids.add(int(folder_id))
+        else:
+            ids.discard(int(folder_id))
+        self.store.set_setting("hidden_folders", ",".join(str(i) for i in sorted(ids)))
+        self.reload_sidebar()
+        if hide and folder is not None:
+            self.set_status(f"「{folder['display'] or folder['name']}」已从侧栏隐藏（邮件还在，工具菜单可恢复）")
+        else:
+            self.set_status("已恢复到侧栏")
+
+    def unhide_folders(self):
+        ids = self._hidden_folders()
+        if not ids:
+            QMessageBox.information(self, "恢复隐藏的文件夹", "现在没有被隐藏的文件夹。")
+            return
+        labels = []
+        for fid in sorted(ids):
+            folder = self.store.folder(fid)
+            if folder is None:
+                continue
+            labels.append(f"{folder['display'] or folder['name']}（{folder['account_id']} 号账户）")
+        text = "当前隐藏了：\n\n" + "\n".join("· " + x for x in labels) + "\n\n要全部恢复显示吗？"
+        if QMessageBox.question(self, "恢复隐藏的文件夹", text,
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.Yes) != QMessageBox.StandardButton.Yes:
+            return
+        self.store.set_setting("hidden_folders", "")
+        self.reload_sidebar()
+        self.set_status("已恢复全部隐藏的文件夹")
+
     def _delete_folder(self, folder_id: int):
         folder = self.store.folder(folder_id)
         if folder is None:
             return
         label = folder["display"] or folder["name"]
+        is_sub = "/" in (folder["name"] or "")
         count = int(dict(self.store.conn().execute(
             "SELECT COUNT(*) AS n FROM messages WHERE folder_id=?", (int(folder_id),)).fetchone())["n"])
+        extra = ("· 这是服务器上的子文件夹（多半是别的邮件客户端留下的空壳，比如 Mailspring）\n"
+                 if is_sub else "")
         answer = QMessageBox.question(
             self, "删除文件夹",
             f"删除文件夹「{label}」？\n\n"
+            f"{extra}"
             f"· 服务器上这个文件夹会一起删掉（IMAP DELETE），里面的邮件也跟着没\n"
             f"· 本地这 {count} 封记录会从列表里清掉\n\n"
-            f"系统文件夹（收件箱、已删除、已发送、草稿、垃圾邮件、存档）不会出现在这个菜单里。",
+            f"要是只想眼不见心不烦、又不想动服务器，改用「只在本机隐藏」。\n"
+            f"系统主文件夹（收件箱、已删除、已发送、草稿、垃圾邮件）不会出现在这个菜单里。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -1682,6 +1747,7 @@ class MainWindow(QMainWindow):
         export_menu.addAction(self._action("导出邮件（.eml）…", self.export_current_eml))
         cloud_menu = menu.addMenu("云附件（WebDAV）")
         cloud_menu.addAction(self._action("把全部附件传上去…", self.upload_all_cloud))
+        cloud_menu.addAction(self._action("从云附件取回…", lambda *_: self.fetch_cloud_attachment()))
         cloud_menu.addAction(self._action("云附件空间…", self.show_cloud))
         menu.addAction(self._action("链接安全检查…", self.check_links_current))
         menu.addAction(self._action("把当前邮件转成过滤规则…", self.rule_from_current))
@@ -2190,6 +2256,71 @@ class MainWindow(QMainWindow):
         self.set_status(f"云附件失败：{message}")
         QMessageBox.warning(self, "云附件", message)
 
+    # ------------------------------------------------------------ 大师空间用量（状态栏）
+    def refresh_dav_usage(self, silent: bool = True):
+        """静默查一次 WebDAV 空间，把「已用 / 总量」摆到状态栏；没配 WebDAV 就直接不显示。"""
+        if not (self.store.get_setting("webdav_url", "") or "").strip():
+            self.dav_label.setVisible(False)
+            return
+        self.dav_label.setVisible(True)
+        if not silent:
+            self.set_status("正在查大师空间用量…")
+        task = workers.submit(workers.dav_quota, self.store)
+        self._track(task)
+        task.signals.done.connect(self._on_dav_usage)
+        task.signals.failed.connect(lambda m: self._on_dav_usage_failed(m, silent))
+
+    def _on_dav_usage(self, info: dict):
+        used = fmt_size(int(info.get("used") or 0))
+        total = fmt_size(int(info.get("total") or 0))
+        self.dav_label.setText(f"大师空间 {used} / {total}")
+        self.dav_label.setToolTip(f"WebDAV 已用 {used}，总量 {total}（点「工具 → 云附件空间」看明细）")
+
+    def _on_dav_usage_failed(self, message: str, silent: bool):
+        self.dav_label.setText("")
+        self.dav_label.setVisible(False)
+        if not silent:
+            QMessageBox.warning(self, "查不到空间用量", message)
+
+    def fetch_cloud_attachment(self, name_hint: str = ""):
+        """从自己的 WebDAV 取回附件原件：服务器上的附件过期、被删都不影响。"""
+        row = self.current_row
+        if not row:
+            self.set_status("先选中一封邮件")
+            return
+        if not (self.store.get_setting("webdav_url", "") or "").strip():
+            QMessageBox.information(self, "从云附件取回",
+                                    "还没配 WebDAV。先到「系统设置 → WebDAV 同步」填服务器和账号。")
+            return
+        recs = [r for r in self.store.cloud_files(int(row["id"])) if r.get("remote")]
+        if not recs:
+            QMessageBox.information(self, "从云附件取回",
+                                    "这封邮件的附件还没传到云端。\n"
+                                    "先右键附件 →「上传到云附件（WebDAV）」存一份，"
+                                    "以后服务器上附件过期了也能取回来。")
+            return
+        rec = recs[0]
+        if len(recs) > 1:
+            labels = [f"{r.get('name') or ''}（{fmt_size(int(r.get('size') or 0))}）" for r in recs]
+            start = 0
+            if name_hint:
+                start = next((i for i, r in enumerate(recs) if r.get("name") == name_hint), 0)
+            pick, ok = QInputDialog.getItem(self, "从云附件取回", "取回哪个文件：", labels, start, False)
+            if not ok:
+                return
+            rec = recs[labels.index(pick)]
+        from PyQt6.QtWidgets import QFileDialog
+
+        target, _ = QFileDialog.getSaveFileName(self, "从云附件取回",
+                                                rec.get("name") or "attachment.bin")
+        if not target:
+            return
+        task = workers.submit(workers.fetch_cloud_file, self.store, int(rec["id"]), target)
+        self._track(task)
+        self.set_status("正在从云端取回…")
+        task.signals.done.connect(lambda r: self.set_status(f"已从云端取回：{r.get('path', '')}"))
+        task.signals.failed.connect(lambda m: QMessageBox.warning(self, "取回失败", m))
+
     def show_cloud(self):
         CloudFilesDialog(self.store, self).exec()
 
@@ -2248,6 +2379,8 @@ class MainWindow(QMainWindow):
 
     def show_preferences(self):
         dlg = PreferencesDialog(self.store, self)
+        # 直接把主窗口的整套样式表贴上去：靠父子继承时，滚动区里的标签会退回系统默认色（深底黑字）
+        dlg.setStyleSheet(self.styleSheet())
         dlg.applied.connect(self._apply_preferences)
         dlg.exec()
 
@@ -2558,6 +2691,8 @@ class MainWindow(QMainWindow):
         menu.addAction(self._action("另存为…", lambda *_: self.save_attachment(index)))
         menu.addAction(self._action("上传到云附件（WebDAV）…",
                                     lambda *_: self.upload_attachment_cloud(index)))
+        menu.addAction(self._action("从云附件取回（服务器附件过期也能拿）…",
+                                    lambda *_: self.fetch_cloud_attachment(name)))
         menu.addAction(self._action("解压到…", lambda *_: self.extract_attachment(index)))
         files = self.store.todo_files_of(int(row["id"]))
         if files:

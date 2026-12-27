@@ -552,6 +552,55 @@ class MessageListView(QListView):
             self.mail_activated.emit(row)
 
 
+_COLOR_DECL_RE = re.compile(r"(?i)(?<![-\w])color\s*:\s*[^;\"'}]+;?")
+_BG_DECL_RE = re.compile(r"(?i)background(?:-color|-image)?\s*:\s*[^;\"'}]+;?")
+_STYLE_DQ_RE = re.compile(r"\sstyle\s*=\s*\"([^\"]*)\"", re.I)
+_STYLE_SQ_RE = re.compile(r"\sstyle\s*=\s*'([^']*)'", re.I)
+_FONT_COLOR_RE = re.compile(r"(?i)(<font\b[^>]*?)\s+color\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)")
+_BGCOLOR_RE = re.compile(r"(?i)\s+bgcolor\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)")
+_STYLE_BLOCK_RE = re.compile(r"(?is)(<style\b[^>]*>)(.*?)(</style>)")
+_WHITE_COLOR_RE = re.compile(
+    r"(?i)(?<![-\w])color\s*:\s*(#fff{1,2}|white|rgb\(\s*255\s*,\s*255\s*,\s*255\s*\))"
+)
+
+
+def flatten_body_colors(html: str, palette: dict) -> str:
+    """把邮件里写死的字色、底色清掉，让它跟着当前主题走。
+
+    Qt 的富文本引擎压不住 `<font color>` 属性写法和内联 style，只靠 CSS 覆盖一定漏字，
+    所以这里直接改 HTML：暗色主题删掉所有 color / background 声明与 bgcolor 属性，
+    亮色主题只把「白色字」换成正文色（白字在白底上同样看不见）。
+    """
+    dark = palette.get("name") == "dark"
+    text = palette["text"]
+
+    def fix_css(css: str) -> str:
+        if dark:
+            css = _COLOR_DECL_RE.sub("", css)
+            css = _BG_DECL_RE.sub("", css)
+        else:
+            css = _WHITE_COLOR_RE.sub("color:" + text, css)
+        css = re.sub(r"\s*;(\s*;)+", ";", css)
+        css = re.sub(r"\{\s*;+\s*\}", "{}", css)
+        return css.strip(" ;")
+
+    def fix_dq(m):
+        body = fix_css(m.group(1))
+        return f' style="{body}"' if body else ""
+
+    def fix_sq(m):
+        body = fix_css(m.group(1))
+        return f" style='{body}'" if body else ""
+
+    html = _STYLE_DQ_RE.sub(fix_dq, html)
+    html = _STYLE_SQ_RE.sub(fix_sq, html)
+    html = _STYLE_BLOCK_RE.sub(lambda m: m.group(1) + fix_css(m.group(2)) + m.group(3), html)
+    if dark:
+        html = _FONT_COLOR_RE.sub(r"\1", html)
+        html = _BGCOLOR_RE.sub("", html)
+    return html
+
+
 def wrap_body(html: str, palette: dict) -> str:
     """给正文套一层统一排版（阅读区和「导出长截图 / PDF」共用同一套样式）。
 
@@ -579,7 +628,7 @@ def wrap_body(html: str, palette: dict) -> str:
       * {{ background-color: transparent !important; background-image: none !important; }}
     </style>
     """
-    return base + html
+    return base + flatten_body_colors(html, palette)
 
 
 class MailReader(QTextBrowser):
