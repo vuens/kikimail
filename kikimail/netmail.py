@@ -92,7 +92,9 @@ def imap_utf7_encode(value: str) -> str:
 
 
 def _q(name: str) -> str:
-    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    # IMAP 里的邮箱名必须先转 modified UTF-7 再加引号：中文文件夹名直接发会按 ascii 编码报错
+    wire = imap_utf7_encode(name or "")
+    return '"' + wire.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _friendly(exc: Exception) -> str:

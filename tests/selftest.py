@@ -1844,6 +1844,12 @@ def test_1245():
     check("空名字要被挡住", _raises(workers.MailError, lambda: workers.create_folder(store, acc, "   ")),
           "空名字")
 
+    # IMAP 邮箱名要先转 modified UTF-7（中文文件夹名直接发会 ascii 编码失败，打不开/建不了）
+    from kikimail.netmail import _q
+    q = _q("存档/Paypal")
+    check("中文文件夹名先转 UTF-7 再发", q.isascii() and q.startswith('"') and "&" in q, q)
+    check("纯 ASCII 名字保持原样", _q("INBOX") == '"INBOX"', _q("INBOX"))
+
     # 侧栏：二级目录要排在它的父目录后面
     rows = [{"name": "同步问题/冲突", "display": "同步问题 / 冲突"},
             {"name": "INBOX", "display": "收件箱"},
