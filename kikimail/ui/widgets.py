@@ -681,6 +681,55 @@ def flatten_body_colors(html: str, palette: dict) -> str:
     return html
 
 
+_EMPTY_CELL_RE = re.compile(
+    r"<(td|th)\b[^>]*>(?:\s|&nbsp;|&#160;|<br\s*/?>)*</\1\s*>", re.I)
+_RAW_HEIGHT_RE = re.compile(r"(?<![-a-z])height\s*:\s*[\d.]+\s*(?:px|pt|%)?\s*;?", re.I)
+_RAW_WIDTH_RE = re.compile(r"(?<![-a-z])width\s*:\s*[\d.]+\s*(?:px|pt|%)?\s*;?", re.I)
+_ATTR_SIZE_RE = re.compile(r"(?<![-\w])(?:width|height)\s*=\s*[\"']?[\d.]+(?:px|%)?[\"']?", re.I)
+
+
+_CELL_TAG_RE = re.compile(r"<(td|th)\b([^>]*)>", re.I)
+_FULL_WIDTH_RE = re.compile(r"(?<![-a-z])width\s*:\s*100%\s*;?", re.I)
+_CELL_WIDTH_ATTR_RE = re.compile(r"(?<![-\w])width\s*=\s*[\"']?100%[\"']?", re.I)
+_TABLE_TAG_RE = re.compile(r"<table\b([^>]*)>", re.I)
+
+
+def qt_layout_safe(html: str) -> str:
+    """把邮件里的「响应式布局表」改造成 Qt 富文本框能看懂的样子。
+
+    Qt 的 HTML 引擎不认 max-width / 媒体查询，而且表格没写宽度时会缩成很窄的一条。营销邮件
+    （Foundation 网格那种）一行里塞十几个空 <td> 当间距，正文就被挤成每行两三个字，看起来
+    「格式全乱」。这里做四件事：
+      1. 删掉只有 &nbsp; 或空白的占位单元格，让每一行只剩真正有内容的格子；
+      2. 每个 <table> 强制 width="100%"，否则 Qt 会把表缩成窄条；
+      3. 去掉表格自己的固定宽度（600px 那种）；
+      4. 去掉单元格上的 width:100%（这是把一行平均切成十几份、正文被压扁的元凶）与 height，
+         但保留单元格自带的像素宽（图标列 60px 那种），图文并排的版式才不会散架。
+    表格本身保留，所以真表格（账单、对比表）不会被拆散。
+    """
+    if not html:
+        return html
+    prev = None
+    out = html
+    # 占位格可能嵌套（先删内层，外层才会变成空格子），所以反复跑到稳定
+    for _ in range(6):
+        prev, out = out, _EMPTY_CELL_RE.sub("", out)
+        if out == prev:
+            break
+
+    def clean_cell(m):
+        attrs = _RAW_HEIGHT_RE.sub("", _FULL_WIDTH_RE.sub("", _CELL_WIDTH_ATTR_RE.sub("", m.group(2))))
+        return "<%s%s>" % (m.group(1), attrs)
+
+    out = _CELL_TAG_RE.sub(clean_cell, out)
+
+    def force_width(m):
+        attrs = _RAW_WIDTH_RE.sub("", _ATTR_SIZE_RE.sub("", m.group(1)))
+        return f'<table{attrs} width="100%">'
+
+    return _TABLE_TAG_RE.sub(force_width, out)
+
+
 def wrap_body(html: str, palette: dict) -> str:
     """给正文套一层统一排版（阅读区和「导出长截图 / PDF」共用同一套样式）。
 
@@ -708,7 +757,7 @@ def wrap_body(html: str, palette: dict) -> str:
       * {{ background-color: transparent !important; background-image: none !important; }}
     </style>
     """
-    return base + flatten_body_colors(html, palette)
+    return base + flatten_body_colors(qt_layout_safe(html), palette)
 
 
 class MailReader(QTextBrowser):

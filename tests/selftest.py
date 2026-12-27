@@ -1665,6 +1665,37 @@ def test_p3_and_dark():
     check("浅色模式不动原样式", "!important" not in light)
 
 
+def test_1244():
+    print("▶ test_1244")
+    from kikimail.ui import theme
+    from kikimail.ui.widgets import qt_layout_safe, wrap_body
+
+    # --- 营销邮件的响应式网格：空占位格 + width:100% 单元格会把正文压成每行两三个字
+    src = ('<table class="row" width="600" style="width:600px"><tr>'
+           '<td width="100%" style="width:100%;height:36px"></td>'
+           '<th style="width:100%;padding:0 24px"><h1>1 internal secret incident detected</h1></th>'
+           '<td style="width:100%">&nbsp;</td>'
+           '<td></td>'
+           '</tr></table>')
+    out = qt_layout_safe(src)
+    check("占位单元格被删掉", out.count("<td") + out.count("<th") == 1, out)
+    check("表格强制铺满宽度", 'width="100%"' in out and "width:600px" not in out, out)
+    check("单元格不再带 width:100%（压扁元凶）", "width:100%" not in out, out)
+    check("单元格的固定高度被去掉", "height:36px" not in out, out)
+    check("正文文字原样保留", "1 internal secret incident detected" in out)
+
+    # --- 图文并排靠像素列宽，这个不能一起删，否则图标和文字会上下堆成一坨
+    keep = qt_layout_safe('<table><tr><td width="60" style="width:60px"><img src="x"></td>'
+                          '<td>名字</td></tr></table>')
+    check("图标列的像素宽保留", 'width="60"' in keep or "width:60px" in keep, keep)
+    check("像素宽的表也不会缩成窄条", 'width="100%"' in keep, keep)
+
+    # --- 整条链路：wrap_body 里也要走到
+    dark = wrap_body(src, theme.resolve("dark"))
+    check("wrap_body 走同一套改造", "width:600px" not in dark and 'width="100%"' in dark)
+    check("空正文不炸", qt_layout_safe("") == "" and qt_layout_safe(None) is None)
+
+
 def test_1243():
     print("▶ test_1243")
     import http.server
@@ -2154,7 +2185,7 @@ def main() -> int:
                test_sync_span_and_flags, test_translate, test_thread_view, test_device_flow,
                test_body_prefetch, test_account_order, test_folder_display,
                test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
-               test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark, test_1243,
+               test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark, test_1243, test_1244,
                test_1245, test_1246, test_1247, test_1248, test_1249, test_1250,
                test_1251, test_1252, test_1253, test_1254):
         print(f"▶ {fn.__name__}")
