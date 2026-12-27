@@ -12,6 +12,7 @@ import threading
 import time
 
 from .config import db_path
+from .netmail import folder_display
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -237,6 +238,15 @@ class Store:
                 for i, row in enumerate(c.execute("SELECT id FROM accounts ORDER BY id").fetchall()):
                     c.execute("UPDATE accounts SET sort_index=? WHERE id=?", (i, int(row[0])))
             c.execute("PRAGMA user_version=2")
+
+        # 一次性：文件夹显示名重算。Outlook 的 Deleted / Deleted/Mailspring / … 原来
+        # 都显示成「已删除」，侧栏三条同名；新规则给子文件夹带上父级名字。
+        if c.execute("PRAGMA user_version").fetchone()[0] < 3:
+            for row in c.execute("SELECT id, name FROM folders").fetchall():
+                disp = folder_display(row["name"])
+                if disp:
+                    c.execute("UPDATE folders SET display=? WHERE id=?", (disp, int(row["id"])))
+            c.execute("PRAGMA user_version=3")
 
     # ------------------------------------------------------------ 连接
     def conn(self) -> sqlite3.Connection:

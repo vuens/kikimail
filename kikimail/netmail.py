@@ -130,6 +130,29 @@ ROLE_LABEL = {
 }
 
 
+def folder_display(name: str) -> str:
+    """给服务器文件夹起一个看得懂的名字。
+
+    子文件夹必须带上父级：Outlook 的 Deleted、Deleted/Mailspring、
+    Deleted/Mailspring/Snoozed 角色都是 trash，只按角色命名会让侧栏出现
+    三条一模一样的「已删除」，根本分不清是哪一级。
+    """
+    name = (name or "").strip()
+    if not name:
+        return ""
+    if "/" not in name:
+        role = detect_role(name)
+        label = ROLE_LABEL.get(role) or ""
+        return label or name.split(".")[-1]
+    top, rest = name.split("/", 1)
+    trole = detect_role(top)
+    tlabel = ROLE_LABEL.get(trole) or ""
+    if not tlabel:
+        tlabel = top.split("/")[-1].split(".")[-1]
+    return f"{tlabel} / {rest}"
+
+
+
 # ------------------------------------------------------------------ IMAP
 class ImapSession:
     def __init__(self, account: dict):
@@ -224,9 +247,7 @@ class ImapSession:
             if name.upper() == "INBOX" or name.lower() == "inbox":
                 name = "INBOX"
             role = detect_role(name)
-            display = name.split("/")[-1].split(".")[-1]
-            if role in ROLE_LABEL and ROLE_LABEL[role]:
-                display = ROLE_LABEL[role]
+            display = folder_display(name)
             out.append({"name": name, "display": display, "role": role})
         return out
 

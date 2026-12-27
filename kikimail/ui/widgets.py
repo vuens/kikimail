@@ -357,6 +357,8 @@ class MessageDelegate(QStyledItemDelegate):
     def __init__(self, palette: dict, parent=None):
         super().__init__(parent)
         self.p = palette
+        # 跨账户视图（常用收件箱、全部邮件…）里要标出这封是哪个邮箱收的
+        self.show_account = False
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
         return QSize(option.rect.width(), self.ROW_H)
@@ -426,11 +428,26 @@ class MessageDelegate(QStyledItemDelegate):
                              int(Qt.AlignmentFlag.AlignCenter), badge_text)
 
         fm_sender = QFontMetrics(f_sender)
-        sender_rect = QRect(left, r.top() + 9, width - date_w - badge_w - 16, 22)
+        # 发件人右边留一小段画所属邮箱（只在跨账户视图里画）
+        email = (row.get("account_email") or "") if self.show_account else ""
+        email_w = 0
+        f_mail = QFont(base)
+        f_mail.setPointSizeF(max(7.0, base.pointSizeF() * 0.76))
+        if email:
+            fm_mail = QFontMetrics(f_mail)
+            email_w = min(fm_mail.horizontalAdvance(email) + 2, int(width * 0.4))
+        sender_rect = QRect(left, r.top() + 9, width - date_w - badge_w - email_w - 16, 22)
         painter.setFont(f_sender)
         painter.setPen(QColor(p["text"] if unseen else p["text_mid"]))
         painter.drawText(sender_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                          fm_sender.elidedText(sender, Qt.TextElideMode.ElideRight, sender_rect.width()))
+        if email:
+            mail_rect = QRect(sender_rect.right() + 6, r.top() + 9, email_w - 6, 22)
+            painter.setFont(f_mail)
+            painter.setPen(QColor(p["text_sub"]))
+            fm_mail = QFontMetrics(f_mail)
+            painter.drawText(mail_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                             fm_mail.elidedText(email, Qt.TextElideMode.ElideRight, mail_rect.width()))
 
         subject = row.get("subject") or "（无主题）"
         prefix = "★ " if int(row.get("flagged") or 0) else ""
@@ -493,9 +510,19 @@ class MessageListView(QListView):
 
     def apply_palette(self, palette: dict):
         self.p = palette
-        self.setItemDelegate(MessageDelegate(palette, self))
+        show = bool(getattr(self.itemDelegate(), "show_account", False))
+        delegate = MessageDelegate(palette, self)
+        delegate.show_account = show
+        self.setItemDelegate(delegate)
         self.setStyleSheet(f"QListView {{ background: {palette['panel']}; border: none; }}")
         self.update()
+
+    def set_show_account(self, flag: bool):
+        """跨账户视图里在每行发件人右边标出这封属于哪个邮箱。"""
+        delegate = self.itemDelegate()
+        if delegate is not None:
+            delegate.show_account = bool(flag)
+            self.viewport().update()
 
     def set_rows(self, rows: list[dict], keep_id: int | None = None):
         self.model_.set_rows(rows)

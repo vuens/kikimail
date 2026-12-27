@@ -1104,19 +1104,50 @@ class MainWindow(QMainWindow):
                 return label
         return "邮件"
 
-    def reload_messages(self):
+    # 列表一次最多显示这么多行
+    LIST_LIMIT = 800
+    # 聚合模式下先从库里取这么多封再折叠，折叠完才按 LIST_LIMIT 截断
+    GROUP_FETCH_LIMIT = 6000
+
+    def _load_rows(self) -> tuple[list[dict], int]:
+        """取当前视图的行 + 范围内的封数。
+
+        聚合必须先取全、再折叠、最后截断。反过来（先按 800 截断再折叠）会让
+        高频发件人占满整批：「常用收件箱」最新 800 封里有 777 封来自同一个
+        发件人，折叠后只剩 15 组，用户看到的就是「15 条」。
+        """
+        limit = self.LIST_LIMIT if self.group_mode == "none" else self.GROUP_FETCH_LIMIT
         rows = self.store.query_messages(
-            view=self.current_view,
-            folder_id=self.current_folder_id,
-            account_id=self.current_account_id,
-            search=self._search_text(),
-            limit=800,
+            view=self.current_view, folder_id=self.current_folder_id,
+            account_id=self.current_account_id, search=self._search_text(), limit=limit,
         )
-        if self.group_mode != "none":
-            rows = self._apply_group(rows)
+        total = len(rows)
+        if self.group_mode == "none":
+            return rows, total
+        rows = self._apply_group(rows)
+        return rows[: self.LIST_LIMIT], total
+
+    def _set_list_sub(self, rows: list[dict], total: int):
+        if not rows:
+            self.list_sub.setText("")
+            return
+        if self.group_mode == "none":
+            text = f"{len(rows)} 封"
+            if total > len(rows):
+                text += f" · 共 {total} 封"
+        else:
+            # 聚合行数不等于邮件数，两个都写出来，省的以为丢信
+            text = f"{len(rows)} 组 · {total} 封"
+            if total >= self.GROUP_FETCH_LIMIT:
+                text += " · 仅统计最新部分"
+        self.list_sub.setText(text)
+
+    def reload_messages(self):
+        rows, total = self._load_rows()
+        self.list.set_show_account(self.current_folder_id is None and self.current_account_id is None)
         self.list.set_rows(rows, keep_id=self.current_message_id)
         self.list_title.setText(self._scope_title())
-        self.list_sub.setText(f"{len(rows)} 条" if rows else "")
+        self._set_list_sub(rows, total)
         if not rows:
             self.reader.show_mail(None)
             self.subject_label.setText("这里没有邮件")
@@ -1128,7 +1159,11 @@ class MainWindow(QMainWindow):
     def _update_counts(self):
         unread = self.store.unread_total()
         total = self.store.count_messages("all")
-        self.count_label.setText(f"共 {total} 封 · 未读 {unread}")
+        self.count_label.setText(f"全部邮箱 {total} 封（不含已删除）· 未读 {unread}")
+        self.count_label.setToolTip(
+            "所有账户所有文件夹的邮件总数，只扣掉「已删除」里的（垃圾邮件算在内）。\n"
+            "中间列表右上角的「N 组 · M 封」是当前视图的数字："
+            "聚合时 N 是折叠后的行数，M 是这批信件本身有多少封。")
         self._unread = unread
         self._update_tray_badge()
 
@@ -1715,14 +1750,10 @@ class MainWindow(QMainWindow):
 
     def reload_messages_quiet(self):
         """只刷新列表里的状态（已读/星标），不打断阅读区。"""
-        rows = self.store.query_messages(
-            view=self.current_view, folder_id=self.current_folder_id,
-            account_id=self.current_account_id, search=self._search_text(), limit=800,
-        )
-        if self.group_mode != "none":
-            rows = self._apply_group(rows)
+        rows, total = self._load_rows()
+        self.list.set_show_account(self.current_folder_id is None and self.current_account_id is None)
         self.list.set_rows(rows, keep_id=self.current_message_id)
-        self.list_sub.setText(f"{len(rows)} 条" if rows else "")
+        self._set_list_sub(rows, total)
         self._update_counts()
         self.reload_sidebar_counts_only()
 

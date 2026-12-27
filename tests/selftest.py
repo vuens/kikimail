@@ -13,7 +13,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from kikimail import mailparse, rules, secret  # noqa: E402
 from kikimail.config import guess_provider  # noqa: E402
 from kikimail.db import Store, group_conversations, group_senders, thread_key_of  # noqa: E402
-from kikimail.netmail import build_message, detect_role, imap_utf7_decode, imap_utf7_encode  # noqa: E402
+from kikimail.netmail import (  # noqa: E402
+    build_message, detect_role, folder_display, imap_utf7_decode, imap_utf7_encode,
+)
 
 PASS = 0
 FAIL = 0
@@ -1139,13 +1141,49 @@ def test_account_order():
     store.close()
 
 
+def test_folder_display():
+    """文件夹显示名：Outlook 那三个 trash 不能再都叫「已删除」。"""
+    cases = {
+        "INBOX": "收件箱",
+        "Deleted": "已删除",
+        "Deleted/Mailspring": "已删除 / Mailspring",
+        "Deleted/Mailspring/Snoozed": "已删除 / Mailspring/Snoozed",
+        "存档/Paypal": "存档 / Paypal",
+        "同步问题/冲突": "同步问题 / 冲突",
+        "Newsletters": "Newsletters",
+    }
+    for name, want in cases.items():
+        got = folder_display(name)
+        check(f"文件夹名 {name}", got == want, f"{got!r} != {want!r}")
+    names = [folder_display(n) for n in ("Deleted", "Deleted/Mailspring", "Deleted/Mailspring/Snoozed")]
+    check("三个 trash 显示名互不重复", len(set(names)) == 3, str(names))
+
+    # 老库迁移：已有文件夹的 display 要按新规则重算
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="kikimail-folders-"))
+    path = tmp / "mail.db"
+    store = Store(path)
+    acc = store.save_account({"email": "f@x.com", "provider": "custom", "imap_host": "h",
+                              "imap_port": 993, "smtp_host": "h", "smtp_port": 465,
+                              "username": "f@x.com", "secret": "s", "sync_days": 0})
+    for n in ("Deleted", "Deleted/Mailspring"):
+        store.ensure_folder(acc, n, "已删除", "trash")
+    store.conn().execute("PRAGMA user_version=2")
+    store.conn().commit()
+    store.close()
+    store = Store(path)
+    got = {r["name"]: r["display"] for r in store.folders(acc)}
+    check("老库迁移后子文件夹带父级名", got.get("Deleted/Mailspring") == "已删除 / Mailspring", str(got))
+    check("老库迁移后顶层名字不变", got.get("Deleted") == "已删除", str(got))
+    store.close()
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
                test_autostart, test_query_syntax, test_snooze_and_attach, test_oauth,
                test_rulepack, test_otp, test_sidebar_and_sync, test_delete_stays_deleted,
                test_sync_span_and_flags, test_translate, test_thread_view, test_device_flow,
-               test_body_prefetch, test_account_order):
+               test_body_prefetch, test_account_order, test_folder_display):
         print(f"▶ {fn.__name__}")
         fn()
     print()
