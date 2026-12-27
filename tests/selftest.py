@@ -2069,6 +2069,27 @@ def test_1252():
         oauth.load_clients = orig
 
 
+def test_1253():
+    print("▶ test_1253")
+    import socket
+    from kikimail import proxyconn
+
+    check("http 代理解析", proxyconn.parse("http://127.0.0.1:7897") == ("http", "127.0.0.1", 7897))
+    check("不带协议按 http 算", proxyconn.parse("127.0.0.1:1080") == ("http", "127.0.0.1", 1080))
+    check("socks5 认出来", proxyconn.parse("socks5://127.0.0.1:7898")[0] == "socks5")
+    check("没填端口用默认", proxyconn.parse("socks5://127.0.0.1")[2] == 1080)
+    check("空代理不解析出东西", proxyconn.parse("") == ("", "", 0))
+
+    before = socket.create_connection
+    with proxyconn.tunnel(""):
+        check("没代理时不偷换建连函数", socket.create_connection is before)
+    with proxyconn.tunnel("http://127.0.0.1:7897"):
+        check("有代理时替换建连函数", socket.create_connection is not before)
+    check("退出上下文后还原", socket.create_connection is before)
+    check("本机地址不穿代理（避免自己套自己）",
+          "127.0.0.1" in proxyconn.DIRECT_HOSTS)
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
@@ -2079,7 +2100,7 @@ def main() -> int:
                test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
                test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark, test_1243,
                test_1245, test_1246, test_1247, test_1248, test_1249, test_1250,
-               test_1251, test_1252):
+               test_1251, test_1252, test_1253):
         print(f"▶ {fn.__name__}")
         fn()
     print()
@@ -2094,3 +2115,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

@@ -15,7 +15,7 @@ import time
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parsedate_to_datetime
 
-from . import oauth
+from . import oauth, proxyconn
 from .version import APP_VERSION
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -171,7 +171,9 @@ class ImapSession:
             raise MailError("没有配置 IMAP 服务器地址")
         ctx = ssl.create_default_context()
         try:
-            self.conn = imaplib.IMAP4_SSL(host, port, ssl_context=ctx, timeout=45)
+            # IMAP 是裸 socket，不认 urllib 代理；用 CONNECT/SOCKS5 隧道穿过去（Gmail、Outlook 靠它才连得上）
+            with proxyconn.tunnel(proxyconn.active_proxy()):
+                self.conn = imaplib.IMAP4_SSL(host, port, ssl_context=ctx, timeout=45)
         except (socket.gaierror, OSError, ssl.SSLError) as exc:
             raise MailError(f"连不上 {host}:{port}（{exc}）") from exc
         user = (self.acc.get("username") or self.acc.get("email") or "").strip()
@@ -475,13 +477,14 @@ class SmtpSession:
         ctx = ssl.create_default_context()
         conn = None
         try:
-            if int(self.acc.get("smtp_ssl", 1) or 0) == 1 and not int(self.acc.get("starttls") or 0):
-                conn = smtplib.SMTP_SSL(host, port, context=ctx, timeout=45)
-            else:
-                conn = smtplib.SMTP(host, port, timeout=45)
-                conn.ehlo()
-                conn.starttls(context=ctx)
-                conn.ehlo()
+            with proxyconn.tunnel(proxyconn.active_proxy()):
+                if int(self.acc.get("smtp_ssl", 1) or 0) == 1 and not int(self.acc.get("starttls") or 0):
+                    conn = smtplib.SMTP_SSL(host, port, context=ctx, timeout=45)
+                else:
+                    conn = smtplib.SMTP(host, port, timeout=45)
+                    conn.ehlo()
+                    conn.starttls(context=ctx)
+                    conn.ehlo()
             if provider:
                 try:
                     token = oauth.access_token(self.acc)

@@ -80,9 +80,15 @@ def proxy_port_of(url: str) -> int:
         return 0
 
 
+# 当前生效的代理地址，供 IMAP / SMTP 的隧道用（proxyconn 读它）
+ACTIVE = ""
+
+
 def install(store) -> str:
     """按当前设置重装全局 opener；返回生效的代理地址（空串表示直连）。"""
+    global ACTIVE
     url = effective(store)
+    ACTIVE = url
     if url:
         handler = urllib.request.ProxyHandler({"http": url, "https": url})
     else:
