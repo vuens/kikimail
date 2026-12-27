@@ -627,10 +627,8 @@ class AccountDialog(QDialog):
         self.show_oauth_btn.setToolTip("项目还在「测试」状态时只有白名单账号能授权；不在名单里就用应用专用密码")
         self.show_oauth_btn.clicked.connect(self._toggle_oauth_row)
         self.show_oauth_btn.setVisible(False)
-        # 客户端 ID 的入口放在这里，别让人去菜单里翻
-        self.client_btn = QPushButton("客户端 ID…")
-        self.client_btn.setToolTip("填 / 改 Google、Microsoft 的 OAuth 客户端 ID，以及查看各自的控制台地址")
-        self.client_btn.clicked.connect(self.on_edit_client_id)
+        # 客户端 ID 点不再摆在账号页：默认用内置的，要换的自己到「授权登录」页去填
+        self.client_btn = None
         # 代理：Google 直连不通，单独给个入口，点开就是填地址+端口、测通亮绿标
         self.proxy_btn = QPushButton("代理…")
         self.proxy_btn.setToolTip("填代理地址和端口，填完自动测试；测出绿标再点「用 Google 登录」")
@@ -691,12 +689,13 @@ class AccountDialog(QDialog):
         self.app_pw_hint.setVisible(False)
         oauth_row = QHBoxLayout()
         oauth_row.addWidget(self.oauth_btn)
-        oauth_row.addWidget(self.oauth_state, 1)
         oauth_row.addWidget(self.proxy_btn)
-        oauth_row.addWidget(self.client_btn)
+        oauth_row.addStretch(1)
         self.oauth_row_widget = self._wrap(oauth_row)
         form.addRow("授权登录", self.oauth_row_widget)
         self.oauth_row_label = form.labelForField(self.oauth_row_widget)
+        # 授权状态说明单独占一整行：塞在按钮右边会被挤成窄条、字都折行
+        form.addRow("", self.oauth_state)
         form.addRow("设备码", self.device_box)
         form.addRow("", self.provider_hint)
         self._device_row_label = form.labelForField(self.device_box)
@@ -1019,6 +1018,7 @@ class AccountDialog(QDialog):
 
     def _set_oauth_row_visible(self, visible: bool):
         self.oauth_row_widget.setVisible(visible)
+        self.oauth_state.setVisible(visible)   # 行都收起来了，别再单独留一行说明
         if self.oauth_row_label is not None:
             self.oauth_row_label.setVisible(visible)
 
