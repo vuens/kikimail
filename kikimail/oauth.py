@@ -404,7 +404,7 @@ class DeviceFlow:
     应用只要打开「允许公共客户端流」就能用；用户在浏览器里填一串短码即完成授权。
     """
 
-    def __init__(self, provider: str, client_id: str, timeout: int = TIMEOUT):
+    def __init__(self, provider: str, client_id: str, timeout: int = 0):
         meta = PROVIDERS.get(provider) or {}
         if not meta.get("device_url"):
             raise OAuthError(f"{provider} 不支持设备码登录")
@@ -412,6 +412,7 @@ class DeviceFlow:
             raise OAuthError("还没有配置 OAuth 客户端 ID")
         self.provider = provider
         self.client_id = client_id
+        # 0 = 跟随设备码本身的有效期（微软给 15 分钟），不自己提前放弃
         self.timeout = timeout
         self.device_code = ""
         self.user_code = ""
@@ -444,9 +445,8 @@ class DeviceFlow:
 
     def wait(self) -> dict:
         meta = PROVIDERS[self.provider]
-        deadline = time.time() + self.timeout
-        if self.expires_at:
-            deadline = min(deadline, self.expires_at)
+        expires = self.expires_at or (time.time() + 900)
+        deadline = expires if not self.timeout else min(time.time() + self.timeout, expires)
         while time.time() < deadline and not self._stopped:
             time.sleep(self.interval)
             if self._stopped:
@@ -470,7 +470,7 @@ class DeviceFlow:
             raise OAuthError(payload.get("error_description") or err)
         if self._stopped:
             raise OAuthError("已取消")
-        raise OAuthError("等待授权超时，请重新开始")
+        raise OAuthError("设备码 15 分钟有效期过了还没完成授权，点一次「用 Microsoft 登录」重新生成即可")
 
     def stop(self):
         self._stopped = True

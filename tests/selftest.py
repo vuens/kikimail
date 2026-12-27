@@ -1024,6 +1024,7 @@ def test_device_flow():
     oauth.urllib.request.urlopen = fake_open
     try:
         flow = oauth.DeviceFlow("microsoft", "cid-123")
+        check("设备码不自己提前超时", flow.timeout == 0, str(flow.timeout))
         queue.append({"device_code": "dc1", "user_code": "ABCD-EFGH",
                       "verification_uri": "https://microsoft.com/devicelogin",
                       "interval": 5, "expires_in": 900})

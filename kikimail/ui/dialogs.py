@@ -222,6 +222,14 @@ class AccountDialog(QDialog):
         self.client_btn = QPushButton("客户端 ID…")
         self.client_btn.setToolTip("填 / 改 Google、Microsoft 的 OAuth 客户端 ID，以及查看各自的控制台地址")
         self.client_btn.clicked.connect(self.on_edit_client_id)
+        # 设备码单独给一格大字，免得埋在说明文字里看不见
+        self.device_box = QLineEdit()
+        self.device_box.setReadOnly(True)
+        self.device_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.device_box.setStyleSheet("font-size:22px; font-weight:600; letter-spacing:4px;")
+        self.device_box.setToolTip("微软给的设备码，复制它去浏览器里粘贴（不是手机验证器上的 6 位数字）")
+        self.device_box.setVisible(False)
+        self._device_row_label = None
 
         self.imap_host = QLineEdit()
         self.imap_port = QSpinBox()
@@ -264,7 +272,10 @@ class AccountDialog(QDialog):
         oauth_row.addWidget(self.oauth_state, 1)
         oauth_row.addWidget(self.client_btn)
         form.addRow("授权登录", self._wrap(oauth_row))
+        form.addRow("设备码", self.device_box)
         form.addRow("", self.provider_hint)
+        self._device_row_label = form.labelForField(self.device_box)
+        self._show_device("", False)
         form.addRow("IMAP 服务器", self._wrap(imap_row))
         form.addRow("SMTP 服务器", self._wrap(smtp_row))
         form.addRow("发信加密", self._wrap(mode_row))
@@ -477,6 +488,13 @@ class AccountDialog(QDialog):
         self._task.signals.done.connect(self._on_oauth_ok)
         self._task.signals.failed.connect(self._on_oauth_fail)
 
+    def _show_device(self, code: str, on: bool):
+        """设备码那一行：有码时用大字显示，授权完就收起来。"""
+        self.device_box.setText(code)
+        self.device_box.setVisible(bool(on))
+        if self._device_row_label is not None:
+            self._device_row_label.setVisible(bool(on))
+
     def _oauth_device(self, prov: str, client_id: str):
         """设备码登录：给一串短码，用户在浏览器里粘贴、登录、点允许。"""
         label = oauth.PROVIDERS[prov]["label"]
@@ -487,18 +505,19 @@ class AccountDialog(QDialog):
             self.oauth_state.setText("⚠ " + str(exc))
             return
         self._flow = flow
+        self._show_device(info["user_code"], True)
+        self.device_box.setFocus()
+        self.device_box.selectAll()
         try:
             QApplication.clipboard().setText(info["user_code"])
         except Exception:
             pass
         QDesktopServices.openUrl(QUrl(info["verify_url"]))
         self.oauth_btn.setEnabled(False)
-        self.oauth_state.setText(
-            f"已打开 {info['verify_url']}：把代码 {info['user_code']} 粘进去（已复制）→ 登录 → 点「允许」，"
-            f"这里会自动继续…（浏览器没弹出来就自己打开那个网址）")
+        self.oauth_state.setText("浏览器已打开授权页，把上面那格设备码填进去 → 登录 → 点「允许」，这里会自动继续…")
         self.provider_hint.setText(
-            f"{label} 走设备码登录，不需要配回调地址、也不用在应用里加平台——"
-            f"只要应用的「Authentication → 设置 → 允许公共客户端流」是「是」即可。")
+            f"{label} 走设备码登录：不需要配回调地址，也不用在应用里加平台。"
+            f"设备码是上面那 9 位大写字母数字（已复制到剪贴板），不是手机验证器里的 6 位数字。")
         self.provider_hint.setVisible(True)
         self._task = workers.submit(workers.oauth_wait, flow)
         self._task.signals.done.connect(self._on_oauth_ok)
@@ -507,6 +526,7 @@ class AccountDialog(QDialog):
     def _on_oauth_ok(self, info: dict):
         prov = self._flow.provider if self._flow else ""
         label = oauth.PROVIDERS.get(prov, {}).get("label", prov)
+        self._show_device("", False)
         token_blob = oauth.store_token(prov, info)
         self._oauth = {"provider": prov, "secret": token_blob}
         who = (info.get("email") or "").strip()
@@ -524,6 +544,7 @@ class AccountDialog(QDialog):
 
     def _on_oauth_fail(self, message: str):
         self.oauth_btn.setEnabled(True)
+        self._show_device("", False)
         self.oauth_state.setText("❌ " + message)
 
     def values(self) -> dict:
