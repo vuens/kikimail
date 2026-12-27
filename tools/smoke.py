@@ -157,7 +157,7 @@ def main() -> int:
 
     print("▶ 侧栏拖动把手 / 聚合页")
     check("侧栏用了 AccountTree", win.tree.__class__.__name__ == "AccountTree")
-    check("侧栏三列（名字/未读/把手）", win.tree.columnCount() == 3, str(win.tree.columnCount()))
+    check("侧栏四列（名字/★/未读/把手）", win.tree.columnCount() == 4, str(win.tree.columnCount()))
     acc_item = None
     for i in range(win.tree.topLevelItemCount()):
         it = win.tree.topLevelItem(i)
@@ -165,7 +165,17 @@ def main() -> int:
         if data and data[0] == "account":
             acc_item = it
             break
-    check("账户行有把手图标", acc_item is not None and not acc_item.icon(2).isNull())
+    check("账户行有把手图标", acc_item is not None and not acc_item.icon(3).isNull())
+    check("账户名文本里不再带星号", acc_item is not None and "★" not in acc_item.text(0),
+          acc_item.text(0) if acc_item is not None else "")
+    pinned_item = None
+    for i in range(win.tree.topLevelItemCount()):
+        it = win.tree.topLevelItem(i)
+        d = it.data(0, Qt.ItemDataRole.UserRole)
+        if d and d[0] == "account" and it.text(2) == "★":
+            pinned_item = it
+            break
+    check("常用账户的 ★ 在行尾固定列（把手左边）", pinned_item is not None)
     check("账户行不能拖进别的账户", acc_item is not None
           and not (acc_item.flags() & Qt.ItemFlag.ItemIsDropEnabled))
     handle_ok = False

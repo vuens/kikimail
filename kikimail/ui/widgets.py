@@ -153,6 +153,7 @@ class AccountTree(QTreeWidget):
         super().__init__(parent)
         self._press_pos = None
         self._press_branch = False
+        self._press_account = None   # (账户 id, 按下这一刻是否展开)
         self._drag_ok = False
         self._hold = QTimer(self)
         self._hold.setSingleShot(True)
@@ -161,7 +162,7 @@ class AccountTree(QTreeWidget):
 
     def _handle_rect(self, item) -> QRect:
         rect = self.visualItemRect(item)
-        width = max(18, self.columnWidth(2))
+        width = max(18, self.columnWidth(3))
         return QRect(self.viewport().width() - width - 2, rect.top(), width + 2, rect.height())
 
     def _on_handle(self, pos) -> bool:
@@ -191,6 +192,15 @@ class AccountTree(QTreeWidget):
         self._press_pos = pos
         self._press_branch = self._on_branch(pos)
         self._drag_ok = self._on_handle(pos)
+        self._press_account = None
+        if not self._press_branch and not self._drag_ok:
+            # 展开状态必须在 super() 之前读：选中回调会重建整棵树，
+            # 新账户行随即被展开，松手时再读就永远是「已展开」了
+            item = self.itemAt(pos)
+            if item is not None and item.parent() is None:
+                data = item.data(0, Qt.ItemDataRole.UserRole)
+                if data and data[0] == "account":
+                    self._press_account = (int(data[1]), item.isExpanded())
         if self._press_branch:
             # 三角区域先别展开：等松手且没拖动，才真的展开 / 收起
             event.accept()
@@ -213,10 +223,12 @@ class AccountTree(QTreeWidget):
         pos = event.position().toPoint()
         branch = self._press_branch
         press_pos = self._press_pos
+        hit = self._press_account
         moved = press_pos is not None and (pos - press_pos).manhattanLength() > 3
         self._hold.stop()
         self._press_pos = None
         self._press_branch = False
+        self._press_account = None
         self._drag_ok = False
         self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
         if branch:
@@ -226,18 +238,8 @@ class AccountTree(QTreeWidget):
                     item.setExpanded(not item.isExpanded())
             event.accept()
             return
-        # 账户名：先把「点的是谁、点之前展开没有」记下来，super() 可能触
-        # 发选中回调把整棵树重建，item 指针随即失效。
-        hit: tuple[int, bool] | None = None
-        if (press_pos is not None and not moved
-                and event.button() == Qt.MouseButton.LeftButton):
-            item = self.itemAt(press_pos)
-            if item is not None and item.parent() is None:
-                data = item.data(0, Qt.ItemDataRole.UserRole)
-                if data and data[0] == "account":
-                    hit = (int(data[1]), item.isExpanded())
         super().mouseReleaseEvent(event)
-        if hit is not None:
+        if hit is not None and not moved and event.button() == Qt.MouseButton.LeftButton:
             self.account_clicked.emit(hit[0], hit[1])
 
     def startDrag(self, actions):  # noqa: N802
