@@ -177,6 +177,33 @@ def main() -> int:
         handle_ok = win.tree._on_handle(QPoint(win.tree.viewport().width() - 8, rect.center().y()))
     check("行尾把手能识别为拖动区", handle_ok)
 
+    # 账户名单击两态：点开着的就合住，点合着的再展开
+    check("AccountTree 有 account_clicked 信号", hasattr(win.tree, "account_clicked"))
+    if acc_item is not None:
+        acc_id = int(acc_item.data(0, Qt.ItemDataRole.UserRole)[1])
+        win.tree.setCurrentItem(acc_item)
+        pump(3)
+        win._on_account_clicked(acc_id, True)
+        pump(3)
+        closed = all(not win.tree.topLevelItem(i).isExpanded()
+                     for i in range(win.tree.topLevelItemCount()))
+        check("点已展开的账户名会合住", closed and win._expanded_account == 0,
+              f"closed={closed} exp={win._expanded_account}")
+        win.reload_sidebar()
+        pump(3)
+        still = all(not win.tree.topLevelItem(i).isExpanded()
+                    for i in range(win.tree.topLevelItemCount()))
+        check("合住之后刷新不会又替它展开", still)
+        win._on_account_clicked(acc_id, False)
+        pump(3)
+        opened = []
+        for i in range(win.tree.topLevelItemCount()):
+            it = win.tree.topLevelItem(i)
+            d = it.data(0, Qt.ItemDataRole.UserRole)
+            if d and d[0] == "account" and it.isExpanded():
+                opened.append(d[1])
+        check("再点一次又展开这个账户", opened == [acc_id], str(opened))
+
     # 聚合页：按发件人聚合，第一封展开、其余折叠
     win.set_group_mode("sender")
     pump(10)

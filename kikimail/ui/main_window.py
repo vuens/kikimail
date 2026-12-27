@@ -181,6 +181,9 @@ class MainWindow(QMainWindow):
         self.tree.currentItemChanged.connect(self._on_tree_select)
         # 手风琴：展开一个账户就把别的收起来
         self.tree.itemExpanded.connect(self._on_tree_expanded)
+        self.tree.itemCollapsed.connect(self._on_tree_collapsed)
+        # 再点一次已展开的账户名＝合住
+        self.tree.account_clicked.connect(self._on_account_clicked)
         # 右键菜单 + 账户拖动排序（长按或按住 ⋮⋮ 才拖，见 AccountTree）
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._sidebar_menu)
@@ -626,8 +629,8 @@ class MainWindow(QMainWindow):
         for acc in accounts:
             color = acc["color"] or self.p["accent"]
             acc_unread = self.store.account_unread(acc["id"])
-            star = "★ " if int(acc["pinned"] or 0) else ""
-            top = QTreeWidgetItem([f"{star}{acc['email']}", str(acc_unread) if acc_unread else ""])
+            star = " ★" if int(acc["pinned"] or 0) else ""
+            top = QTreeWidgetItem([f"{acc['email']}{star}", str(acc_unread) if acc_unread else ""])
             top.setIcon(0, dot_icon(color))
             tip = f"{acc['email']}　收件箱未读 {acc_unread} 封" if acc_unread else acc["email"]
             if star:
@@ -658,8 +661,10 @@ class MainWindow(QMainWindow):
                 if self.current_folder_id == folder["id"]:
                     self.tree.setCurrentItem(item)
                     inside = True
-            # 手风琴式：同时只展开一个账户（当前选中的那个）
-            top.setExpanded(inside or self._expanded_account == acc["id"])
+            # 手风琴式：同时只展开一个账户（当前选中的那个）。
+            # _expanded_account 为 0 表示「用户手动全收起」，此时不再按选中项强行展开。
+            top.setExpanded(self._expanded_account == acc["id"]
+                            or (inside and self._expanded_account is None))
 
         # 第一次打开时默认只展开第一个账户，别让列表拉成一长条
         if accounts and self._expanded_account is None and self.current_folder_id is None:
@@ -740,6 +745,21 @@ class MainWindow(QMainWindow):
         if data and data[0] == "account":
             self._expanded_account = data[1]
             self.collapse_other_accounts(data[1], keep_open=True)
+
+    def _on_tree_collapsed(self, item: QTreeWidgetItem):
+        """手动把当前账户合上后，别让下次刷新又替它展开。"""
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if data and data[0] == "account" and self._expanded_account == data[1]:
+            self._expanded_account = 0
+
+    def _on_account_clicked(self, account_id: int, was_expanded: bool):
+        """账户名单击是两态开关：点开着的就合住，点合着的就展开（其余照旧收起）。"""
+        if was_expanded:
+            self.collapse_other_accounts(None, keep_open=False)
+            self._expanded_account = 0      # 0＝明确全收起，reload 时不自动展开
+        else:
+            self._expanded_account = account_id
+            self.collapse_other_accounts(account_id, keep_open=True)
 
     # ------------------------------------------------------------ 侧栏右键菜单
     def _sidebar_menu(self, pos):
