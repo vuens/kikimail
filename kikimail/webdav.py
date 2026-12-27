@@ -1,0 +1,148 @@
+"""极简 WebDAV 客户端：够同步一个备份文件用（PROPFIND / MKCOL / PUT / GET / DELETE）。
+
+只用标准库，不引第三方依赖。坚果云、Nextcloud、群晖、宝塔这些 WebDAV 都能用。
+"""
+
+from __future__ import annotations
+
+import base64
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+
+class WebDavError(Exception):
+    """WebDAV 操作失败，消息直接给用户看。"""
+
+
+_PROPFIND_BODY = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/>'
+    b'<d:getlastmodified/></d:prop></d:propfind>'
+)
+
+
+class WebDavClient:
+    def __init__(self, base_url: str, username: str = "", password: str = "", timeout: int = 30):
+        base = (base_url or "").strip()
+        if not base:
+            raise WebDavError("没填服务器地址")
+        if not base.lower().startswith(("http://", "https://")):
+            base = "https://" + base
+        self.base = base.rstrip("/")
+        self.username = (username or "").strip()
+        self.password = password or ""
+        self.timeout = timeout
+
+    # --- 内部
+    def _auth(self) -> str:
+        if not self.username:
+            return ""
+        raw = f"{self.username}:{self.password}".encode("utf-8")
+        return "Basic " + base64.b64encode(raw).decode("ascii")
+
+    def url(self, path: str = "") -> str:
+        path = (path or "").strip().strip("/")
+        if not path:
+            return self.base + "/"
+        quoted = "/".join(urllib.parse.quote(seg) for seg in path.split("/"))
+        return f"{self.base}/{quoted}"
+
+    def _request(self, method: str, path: str = "", data: bytes | None = None,
+                 headers: dict | None = None):
+        url = self.url(path)
+        req = urllib.request.Request(url, data=data, method=method)
+        auth = self._auth()
+        if auth:
+            req.add_header("Authorization", auth)
+        req.add_header("User-Agent", "KikiMail-WebDAV/1.0")
+        for key, value in (headers or {}).items():
+            req.add_header(key, value)
+        try:
+            return urllib.request.urlopen(req, timeout=self.timeout)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 401:
+                raise WebDavError("账号或密码不对（401），坚果云要用「应用密码」不是登录密码") from exc
+            if exc.code == 404:
+                raise WebDavError("路径不存在（404），先确认服务器地址和目录") from exc
+            if exc.code == 403:
+                raise WebDavError("没有权限（403）") from exc
+            raise WebDavError(f"服务器返回 {exc.code}：{exc.reason}") from exc
+        except urllib.error.URLError as exc:
+            raise WebDavError(f"连不上服务器：{exc.reason}") from exc
+        except OSError as exc:
+            raise WebDavError(f"网络错误：{exc}") from exc
+
+    # --- 对外
+    def test(self) -> str:
+        """连得上就返回一句人话，连不上抛 WebDavError。"""
+        with self._request("PROPFIND", "", data=_PROPFIND_BODY,
+                           headers={"Depth": "0", "Content-Type": "application/xml"}) as resp:
+            if resp.status not in (200, 207):
+                raise WebDavError(f"服务器返回 {resp.status}")
+        return "连接正常"
+
+    def mkcol(self, path: str):
+        """新建目录；已存在也当成功（多级会逐级建）。"""
+        path = (path or "").strip().strip("/")
+        if not path:
+            return
+        parts = path.split("/")
+        for i in range(len(parts)):
+            sub = "/".join(parts[:i + 1])
+            try:
+                with self._request("MKCOL", sub) as resp:
+                    if resp.status not in (200, 201, 204, 405):
+                        raise WebDavError(f"新建目录失败：{resp.status}")
+            except WebDavError as exc:
+                # 405 = 已经存在，正常
+                if "405" in str(exc):
+                    continue
+                raise
+
+    def put(self, path: str, data: bytes):
+        headers = {"Content-Type": "application/gzip"}
+        with self._request("PUT", path, data=data, headers=headers) as resp:
+            if resp.status not in (200, 201, 204):
+                raise WebDavError(f"上传失败：{resp.status}")
+
+    def get(self, path: str) -> bytes:
+        with self._request("GET", path) as resp:
+            if resp.status != 200:
+                raise WebDavError(f"下载失败：{resp.status}")
+            return resp.read()
+
+    def exists(self, path: str) -> bool:
+        try:
+            with self._request("PROPFIND", path, data=_PROPFIND_BODY,
+                               headers={"Depth": "0", "Content-Type": "application/xml"}) as resp:
+                return resp.status in (200, 207)
+        except WebDavError:
+            return False
+
+    def delete(self, path: str):
+        with self._request("DELETE", path) as resp:
+            if resp.status not in (200, 204, 404):
+                raise WebDavError(f"删除失败：{resp.status}")
+
+    def list_dir(self, path: str = "") -> list[str]:
+        """返回目录下（Depth:1）的文件名列表，目录本身不算。"""
+        out: list[str] = []
+        with self._request("PROPFIND", path, data=_PROPFIND_BODY,
+                           headers={"Depth": "1", "Content-Type": "application/xml"}) as resp:
+            raw = resp.read()
+        try:
+            root = ET.fromstring(raw)
+        except ET.ParseError:
+            return out
+        base_path = urllib.parse.urlparse(self.url(path)).path.rstrip("/")
+        for node in root.iter("{DAV:}response"):
+            href = node.findtext("{DAV:}href") or ""
+            target = urllib.parse.urlparse(href).path.rstrip("/")
+            if not target or target == base_path:
+                continue
+            name = urllib.parse.unquote(target.split("/")[-1])
+            if name:
+                out.append(name)
+        return sorted(set(out))

@@ -326,11 +326,23 @@ def main() -> int:
     if panel is not None:
         titles = [panel.tabs.tabText(i) for i in range(panel.tabs.count())]
         check("账号设置分 4 个 tab", titles == ["账号", "写信", "收信", "其他"], str(titles))
+        pump(6)
+        tab_h = panel.tabs.tabBar().height()
+        check("tab 按钮够高好点（≥34px）", tab_h >= 34, str(tab_h))
         check("收信 tab 有「自动加载正文图片」开关", hasattr(panel, "auto_images"))
         check("收信 tab 有「自动加载附件」开关", hasattr(panel, "auto_attach"))
         check("写信 tab 有签名框", hasattr(panel, "signature"))
         check("账号 tab 还在（邮箱地址输入框）", hasattr(panel, "email"))
     dlg.close()
+
+    prefs = PreferencesDialog(store, win)
+    from PyQt6.QtWidgets import QPushButton as _Btn
+
+    labels = [b.text() for b in prefs.findChildren(_Btn)]
+    check("标题已经改成系统设置", "系统设置" in prefs.windowTitle(), prefs.windowTitle())
+    check("「授权应用设置…」那行没了", not any("授权应用设置" in t for t in labels), str(labels))
+    check("有 WebDAV 同步入口", any("WebDAV" in t for t in labels), str(labels))
+    prefs.close()
     store.set_setting("keymap.写邮件", "Ctrl+Alt+N")
     win.apply_shortcuts()
     target = [a for a, _d in win._key_actions if a.text() == "写邮件"]

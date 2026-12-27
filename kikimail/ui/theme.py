@@ -231,6 +231,35 @@ def stylesheet(p: dict) -> str:
     QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
     QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
     QCheckBox {{ spacing: 6px; }}
+    /* 邮箱设置那种分段 tab：做大一点、给圆角，别缩成一小块点不中 */
+    QTabWidget::pane {{
+        border: 1px solid {p['border']};
+        border-radius: 10px;
+        background: {p['panel']};
+        top: -1px;
+    }}
+    QTabWidget::tab-bar {{ left: 2px; }}
+    QTabBar {{ qproperty-drawBase: 0; }}
+    QTabBar::tab {{
+        background: {p['panel_alt']};
+        color: {p['text_mid']};
+        border: 1px solid {p['border']};
+        border-bottom: none;
+        border-top-left-radius: 9px;
+        border-top-right-radius: 9px;
+        padding: 12px 28px;
+        margin-right: 6px;
+        min-width: 84px;
+        min-height: 22px;
+        font-size: 14px;
+    }}
+    QTabBar::tab:hover {{ background: {p['hover']}; color: {p['text']}; }}
+    QTabBar::tab:selected {{
+        background: {p['panel']};
+        color: {p['accent']};
+        font-weight: 600;
+        border-color: {p['accent']};
+    }}
     QTableWidget, QListWidget {{
         background: {p['panel']};
         border: 1px solid {p['border']};

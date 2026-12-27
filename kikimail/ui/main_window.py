@@ -410,7 +410,7 @@ class MainWindow(QMainWindow):
         m_rule.addAction(self._action("立即收取并应用", self.sync_all))
 
         m_tool = bar.addMenu("工具")
-        m_tool.addAction(self._action("偏好设置…", self.show_preferences, "Ctrl+,"))
+        m_tool.addAction(self._action("系统设置…", self.show_preferences, "Ctrl+,"))
         m_tool.addAction(self._action("附件中心…", self.show_attachments, "Ctrl+Shift+A"))
         m_tool.addSeparator()
         act_pause = self._action("暂停自动收信", self.toggle_sync_paused)
@@ -485,7 +485,7 @@ class MainWindow(QMainWindow):
         if getattr(self, "act_autostart", None) is not None:
             menu.addAction(self.act_autostart)
         menu.addSeparator()
-        menu.addAction(self._action("偏好设置…", self.show_preferences))
+        menu.addAction(self._action("系统设置…", self.show_preferences))
         menu.addAction(self._action("快捷键说明…", self.show_shortcuts))
         menu.addSeparator()
         menu.addAction(self._action("退出", self._quit))
@@ -1603,7 +1603,7 @@ class MainWindow(QMainWindow):
         if getattr(self, "act_pause", None) is not None:
             self.act_pause.setChecked(self.sync_paused)
         self._update_tray_badge()
-        self.set_status("偏好设置已保存")
+        self.set_status("系统设置已保存")
 
     def show_attachments(self):
         dlg = AttachmentsDialog(self.store, self)

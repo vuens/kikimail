@@ -1222,6 +1222,67 @@ def test_labels_and_folders():
     check("空地址不命中", not _sender_matches("", ["@x.com"]))
 
 
+def test_backup_and_webdav():
+    """WebDAV 备份打包/恢复，以及客户端地址拼接。"""
+    from kikimail import backup
+    from kikimail.webdav import WebDavClient, WebDavError
+
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="kikimail-backup-"))
+    store = Store(tmp / "a.db")
+    acc = store.save_account({"email": "b@x.com", "provider": "custom", "imap_host": "h",
+                              "imap_port": 993, "smtp_host": "h", "smtp_port": 465,
+                              "username": "b@x.com", "secret": "ENCRYPTED-BLOB",
+                              "sync_days": 0, "display_name": "备份测试"})
+    inbox = store.ensure_folder(acc, "INBOX", "收件箱", "inbox")
+    store.upsert_message({"account_id": acc, "folder_id": inbox, "uid": 7,
+                          "message_id": "bk@x", "subject": "备份邮件", "from_name": "B",
+                          "from_addr": "b@x.com", "to_addrs": "b@x.com", "cc_addrs": "",
+                          "date_ts": 1700000000, "size": 100, "seen": 1, "flagged": 0,
+                          "answered": 0, "labels": "备份", "has_attachment": 0, "snippet": "s"})
+    store.set_setting("theme", "dark")
+
+    data = backup.build_payload(store, ["accounts", "mail", "settings"])
+    check("备份体积不为 0", len(data) > 50, str(len(data)))
+    payload = backup.parse_payload(data)
+    check("备份里有三张表", set(payload["tables"]) >= {"accounts", "folders", "messages", "settings"},
+          str(sorted(payload["tables"])))
+    check("备份里不带密码密文",
+          all("secret" not in row for row in payload["tables"]["accounts"]))
+    check("备份记住了勾选项", payload["parts"] == ["accounts", "mail", "settings"], str(payload["parts"]))
+
+    # 恢复到另一个库
+    store2 = Store(tmp / "b.db")
+    stat = backup.restore(store2, payload, ["accounts", "mail", "settings"])
+    check("恢复出账户", stat.get("accounts") == 1, str(stat))
+    check("恢复出的账户能查到", any(a["email"] == "b@x.com" for a in store2.accounts()))
+    check("恢复出的邮件数", stat.get("messages") == 1, str(stat))
+    check("恢复出的设置生效", store2.get_setting("theme") == "dark")
+    got = store2.query_messages("inbox_all")
+    check("恢复出的邮件在收件箱里", len(got) == 1 and got[0]["subject"] == "备份邮件", str(len(got)))
+    # 再恢复一次：同 Message-ID 不重复
+    stat2 = backup.restore(store2, payload, ["accounts", "mail"])
+    check("二次恢复不重复入库", stat2.get("messages") == 0, str(stat2))
+    store.close()
+    store2.close()
+
+    client = WebDavClient("https://dav.example.com/dav/")
+    check("地址尾部斜杠被吃掉", client.base == "https://dav.example.com/dav", client.base)
+    check("路径拼接正确", client.url("KikiMail") == "https://dav.example.com/dav/KikiMail", client.url("KikiMail"))
+    check("带空格路径会转义", "%20" in client.url("My Mail"))
+    check("没填地址要报错", _raises(WebDavError, lambda: WebDavClient("")))
+    check("补 https 前缀", WebDavClient("dav.example.com/dav").base.startswith("https://"))
+
+
+def _raises(exc_type, fn) -> bool:
+    try:
+        fn()
+    except exc_type:
+        return True
+    except Exception:
+        return False
+    return False
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
@@ -1229,7 +1290,7 @@ def main() -> int:
                test_rulepack, test_otp, test_sidebar_and_sync, test_delete_stays_deleted,
                test_sync_span_and_flags, test_translate, test_thread_view, test_device_flow,
                test_body_prefetch, test_account_order, test_folder_display,
-               test_labels_and_folders):
+               test_labels_and_folders, test_backup_and_webdav):
         print(f"▶ {fn.__name__}")
         fn()
     print()

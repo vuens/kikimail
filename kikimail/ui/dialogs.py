@@ -15,12 +15,13 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from .. import oauth, rulepack, secret, workers
+from .. import backup, oauth, rulepack, secret, workers
 from ..config import DEFAULT_COLORS, PROVIDERS, guess_provider, pick_account_color
 from ..mailparse import fmt_full_date
 from ..netmail import ROLE_LABEL
 from ..rules import ACTIONS, FIELDS, OPS, describe_rule
 from ..version import APP_NAME, APP_NAME_CN, APP_BUILD, APP_VERSION
+from ..webdav import WebDavClient, WebDavError
 from . import theme
 from .widgets import dot_icon
 
@@ -324,13 +325,20 @@ class AccountDialog(QDialog):
 
         # 像邮箱大师那样分四个 tab：账号 / 写信 / 收信 / 其他
         self.tabs = QTabWidget()
-        self.tabs.setDocumentMode(True)
+        self.tabs.setDocumentMode(False)   # documentMode 会把 tab 压扁，不好点
+        self.tabs.setUsesScrollButtons(False)
+        self.tabs.tabBar().setExpanding(False)
+        self.tabs.tabBar().setMinimumHeight(44)
+        self.tabs.setMinimumHeight(430)
 
         # --- 账号
         account_page = QWidget()
         acc_lay = QVBoxLayout(account_page)
-        acc_lay.setContentsMargins(2, 8, 2, 2)
-        acc_lay.setSpacing(8)
+        acc_lay.setContentsMargins(18, 18, 18, 16)
+        acc_lay.setSpacing(14)
+        head_acc = QLabel("这个邮箱怎么连、怎么显示")
+        head_acc.setObjectName("section")
+        acc_lay.addWidget(head_acc)
         acc_lay.addLayout(form)
         acc_lay.addStretch(1)
         self.tabs.addTab(account_page, "账号")
@@ -338,11 +346,15 @@ class AccountDialog(QDialog):
         # --- 写信
         write_page = QWidget()
         write_lay = QVBoxLayout(write_page)
-        write_lay.setContentsMargins(2, 8, 2, 2)
-        write_lay.setSpacing(8)
-        write_form = QFormLayout()
-        write_form.setVerticalSpacing(9)
+        write_lay.setContentsMargins(18, 18, 18, 16)
+        write_lay.setSpacing(12)
+        head_write = QLabel("写信时的默认行为")
+        head_write.setObjectName("section")
+        write_lay.addWidget(head_write)
         self.signature.setPlaceholderText("签名（可选），写信时自动带在正文末尾")
+        self.signature.setFixedHeight(96)
+        write_form = QFormLayout()
+        write_form.setVerticalSpacing(12)
         write_form.addRow("签名", self.signature)
         write_lay.addLayout(write_form)
         self.reply_quote = QCheckBox("回复时引上原文（关掉就只留空正文）")
@@ -357,8 +369,11 @@ class AccountDialog(QDialog):
         # --- 收信
         recv_page = QWidget()
         recv_lay = QVBoxLayout(recv_page)
-        recv_lay.setContentsMargins(2, 8, 2, 2)
-        recv_lay.setSpacing(6)
+        recv_lay.setContentsMargins(18, 18, 18, 16)
+        recv_lay.setSpacing(12)
+        head_recv = QLabel("收信怎么处理")
+        head_recv.setObjectName("section")
+        recv_lay.addWidget(head_recv)
 
         self.auto_images = QCheckBox("自动加载邮件正文图片（远程图片会暴露「已读」行为）")
         self.auto_images.setChecked(self.store.get_setting("auto_load_images", "0") == "1")
@@ -366,11 +381,20 @@ class AccountDialog(QDialog):
         self.auto_attach = QCheckBox("自动加载邮件附件（打开邮件就拉到本地缓存）")
         self.auto_attach.setChecked(self.store.get_setting("auto_load_attachments", "0") == "1")
         recv_lay.addWidget(self.auto_attach)
-        recv_lay.addSpacing(4)
+
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.HLine)
+        line.setStyleSheet("color: rgba(255,255,255,0.10);")
+        recv_lay.addWidget(line)
+
+        head_rules = QLabel("分类与自动化")
+        head_rules.setObjectName("section")
+        recv_lay.addWidget(head_rules)
 
         grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(10)
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(16)
+        grid.setContentsMargins(0, 4, 0, 0)
         rows = [
             ("来信分类", "规则 / 规则包：按发件人、主题、关键词自动搬文件夹", "设置", self.on_rules),
             ("标签", "改名或删掉不要的标签", "设置", self.on_labels),
@@ -383,14 +407,17 @@ class AccountDialog(QDialog):
             f = QFont(label.font())
             f.setBold(True)
             label.setFont(f)
-            grid.addWidget(label, i, 0)
+            label.setMinimumWidth(78)
+            grid.addWidget(label, i, 0, Qt.AlignmentFlag.AlignTop)
             hint = QLabel(desc)
             hint.setObjectName("sub")
             hint.setWordWrap(True)
             grid.addWidget(hint, i, 1)
             btn = QPushButton(btn_text)
+            btn.setMinimumWidth(96)
+            btn.setMinimumHeight(32)
             btn.clicked.connect(slot)
-            grid.addWidget(btn, i, 2)
+            grid.addWidget(btn, i, 2, Qt.AlignmentFlag.AlignTop)
         grid.setColumnStretch(1, 1)
         recv_lay.addLayout(grid)
         recv_lay.addStretch(1)
@@ -399,13 +426,18 @@ class AccountDialog(QDialog):
         # --- 其他
         other_page = QWidget()
         other_lay = QVBoxLayout(other_page)
-        other_lay.setContentsMargins(2, 8, 2, 2)
-        other_lay.setSpacing(8)
+        other_lay.setContentsMargins(18, 18, 18, 16)
+        other_lay.setSpacing(12)
+        head_other = QLabel("提醒与外观之外的东西")
+        head_other.setObjectName("section")
+        other_lay.addWidget(head_other)
         self.notify = QCheckBox("这个账户收到新邮件时提醒（弹窗 + 托盘未读）")
         self.notify.setChecked(self.store.get_setting("notify_tray", "1") == "1")
         other_lay.addWidget(self.notify)
         shortcuts_row = QHBoxLayout()
+        shortcuts_row.setSpacing(10)
         btn_short = QPushButton("快捷键设置…")
+        btn_short.setMinimumHeight(32)
         btn_short.setToolTip("改快捷键，冲突会当场标红")
         btn_short.clicked.connect(self.on_shortcuts)
         shortcuts_row.addWidget(btn_short)
@@ -1778,13 +1810,15 @@ class ComposeDialog(QDialog):
 
 # ------------------------------------------------------------------ 偏好设置
 class PreferencesDialog(QDialog):
+    """系统设置：收信节奏、通知、撤销发送，以及 WebDAV 同步。"""
+
     applied = pyqtSignal()
 
     def __init__(self, store, parent=None):
         super().__init__(parent)
         self.store = store
-        self.setWindowTitle("偏好设置 · " + APP_NAME)
-        self.setMinimumWidth(460)
+        self.setWindowTitle("系统设置 · " + APP_NAME)
+        self.setMinimumWidth(520)
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 16)
         root.setSpacing(10)
@@ -1823,12 +1857,14 @@ class PreferencesDialog(QDialog):
         root.addWidget(tip)
 
         oauth_row = QHBoxLayout()
-        oauth_btn = QPushButton("授权应用设置…")
-        oauth_btn.setToolTip("填 Google / Microsoft 的 OAuth 客户端 ID，供「授权登录」使用")
-        oauth_btn.clicked.connect(self.on_oauth_clients)
-        oauth_tip = QLabel("Gmail / Outlook 的浏览器授权需要一个自己的客户端 ID")
+        webdav_btn = QPushButton("WebDAV 同步…")
+        webdav_btn.setMinimumHeight(32)
+        webdav_btn.setToolTip("把账号、邮件、设置备份到你自己的 WebDAV 服务器，或从上面恢复")
+        webdav_btn.clicked.connect(self.on_webdav)
+        oauth_row.addWidget(webdav_btn)
+        oauth_tip = QLabel("同步到你自己的网盘 / NAS（WebDAV），不上任何第三方服务器")
         oauth_tip.setObjectName("sub")
-        oauth_row.addWidget(oauth_btn)
+        oauth_tip.setWordWrap(True)
         oauth_row.addWidget(oauth_tip, 1)
         root.addLayout(oauth_row)
 
@@ -1862,6 +1898,11 @@ class PreferencesDialog(QDialog):
 
     def on_oauth_clients(self):
         OAuthClientsDialog(self).exec()
+
+    def on_webdav(self):
+        dlg = WebDavDialog(self.store, self)
+        dlg.restored.connect(self.applied)
+        dlg.exec()
 
     def on_save(self):
         self.store.set_setting("auto_sync_min", str(self.minutes.currentData()))
@@ -2158,6 +2199,212 @@ class AutoForwardDialog(QDialog):
         self.store.set_setting(self._key("auto_forward_on"), "1" if self.on.isChecked() else "0")
         self.store.set_setting(self._key("auto_forward_to"), self.to.text().strip())
         self.accept()
+
+
+# ------------------------------------------------------------------ WebDAV 同步
+class WebDavDialog(QDialog):
+    """系统设置 → WebDAV 同步：填自己的服务器、选远端目录、选要同步哪些数据。"""
+
+    restored = pyqtSignal()
+
+    def __init__(self, store, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.setWindowTitle("WebDAV 同步 · " + APP_NAME)
+        self.resize(600, 640)
+        self._task = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(10)
+
+        tip = QLabel("同步到你自己能控制的服务器（坚果云、Nextcloud、群晖、宝塔都行），"
+                     "不经过任何第三方。账号密码只存本机，上传的是这一个备份文件。")
+        tip.setObjectName("sub")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+
+        form = QFormLayout()
+        form.setVerticalSpacing(9)
+        self.url = QLineEdit(self.store.get_setting("webdav_url", ""))
+        self.url.setPlaceholderText("https://dav.jianguoyun.com/dav/  或  http://192.168.1.10:5005/")
+        self.user = QLineEdit(self.store.get_setting("webdav_user", ""))
+        self.user.setPlaceholderText("用户名 / 邮箱")
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password.setPlaceholderText("应用密码 / 密码（已保存过就留空不改）")
+        saved_pass = self.store.get_setting("webdav_pass", "")
+        if saved_pass:
+            self.password.setPlaceholderText("已保存，留空表示不改")
+        self.folder = QLineEdit(self.store.get_setting("webdav_folder", "KikiMail"))
+        self.folder.setPlaceholderText("远端目录，例如 KikiMail")
+        folder_row = QHBoxLayout()
+        folder_row.setSpacing(8)
+        folder_row.addWidget(self.folder, 1)
+        self.btn_mkdir = QPushButton("新建这个文件夹")
+        self.btn_mkdir.setMinimumHeight(32)
+        self.btn_mkdir.clicked.connect(self.on_mkdir)
+        folder_row.addWidget(self.btn_mkdir)
+
+        form.addRow("服务器地址", self.url)
+        form.addRow("用户名", self.user)
+        form.addRow("密码", self.password)
+        form.addRow("远端文件夹", self._wrap(folder_row))
+        root.addLayout(form)
+
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.HLine)
+        root.addWidget(line)
+
+        head = QLabel("同步哪些数据")
+        head.setObjectName("section")
+        root.addWidget(head)
+
+        self.parts: dict[str, QCheckBox] = {}
+        for key, label in PART_LABELS.items():
+            box = QCheckBox(label)
+            box.setChecked(self.store.get_setting(f"webdav_part_{key}", "1" if key != "mail" else "0") == "1")
+            self.parts[key] = box
+            root.addWidget(box)
+
+        self.status = QLabel("")
+        self.status.setObjectName("sub")
+        self.status.setWordWrap(True)
+        root.addWidget(self.status)
+        root.addStretch(1)
+
+        btns = QHBoxLayout()
+        self.btn_test = QPushButton("测试连接")
+        self.btn_test.clicked.connect(self.on_test)
+        self.btn_up = QPushButton("上传备份")
+        self.btn_up.setObjectName("primary")
+        self.btn_up.clicked.connect(self.on_upload)
+        self.btn_down = QPushButton("从云端恢复…")
+        self.btn_down.clicked.connect(self.on_restore)
+        btns.addWidget(self.btn_test)
+        btns.addStretch(1)
+        btns.addWidget(self.btn_down)
+        btns.addWidget(self.btn_up)
+        close = QPushButton("关闭")
+        close.clicked.connect(self.accept)
+        btns.addWidget(close)
+        root.addLayout(btns)
+
+    def _wrap(self, layout) -> QWidget:
+        box = QWidget()
+        box.setLayout(layout)
+        layout.setContentsMargins(0, 0, 0, 0)
+        return box
+
+    # --- 读取界面上的设置
+    def _password(self) -> str:
+        typed = self.password.text()
+        if typed:
+            return typed
+        return self.store.get_setting("webdav_pass", "")
+
+    def _client(self):
+        return WebDavClient(self.url.text().strip(), self.user.text().strip(), self._password())
+
+    def _folder_path(self) -> str:
+        return (self.folder.text() or "").strip().strip("/")
+
+    def _selected_parts(self) -> list[str]:
+        return [key for key, box in self.parts.items() if box.isChecked()]
+
+    def _save_settings(self):
+        self.store.set_setting("webdav_url", self.url.text().strip())
+        self.store.set_setting("webdav_user", self.user.text().strip())
+        if self.password.text():
+            self.store.set_setting("webdav_pass", self.password.text())
+        self.store.set_setting("webdav_folder", self._folder_path())
+        for key, box in self.parts.items():
+            self.store.set_setting(f"webdav_part_{key}", "1" if box.isChecked() else "0")
+
+    # --- 三个动作
+    def on_test(self):
+        self._save_settings()
+        try:
+            msg = self._client().test()
+        except WebDavError as exc:
+            self.status.setText(f"⚠ {exc}")
+            return
+        names = []
+        try:
+            names = self._client().list_dir(self._folder_path())
+        except WebDavError:
+            names = []
+        extra = f"；远端目录里有 {len(names)} 个文件" if self._folder_path() else ""
+        self.status.setText(f"✅ {msg}{extra}")
+
+    def on_mkdir(self):
+        self._save_settings()
+        folder = self._folder_path()
+        if not folder:
+            self.status.setText("⚠ 先填远端文件夹名，比如 KikiMail")
+            return
+        try:
+            self._client().mkcol(folder)
+        except WebDavError as exc:
+            self.status.setText(f"⚠ 新建失败：{exc}")
+            return
+        self.status.setText(f"✅ 远端文件夹「{folder}」已就绪")
+
+    def on_upload(self):
+        self._save_settings()
+        parts = self._selected_parts()
+        if not parts:
+            self.status.setText("⚠ 至少勾一项要同步的数据")
+            return
+        folder = self._folder_path()
+        try:
+            client = self._client()
+            client.test()
+            if folder:
+                client.mkcol(folder)
+            data = backup.build_payload(self.store, parts)
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            target = f"{folder}/kikimail-{stamp}.json.gz" if folder else f"kikimail-{stamp}.json.gz"
+            latest = f"{folder}/kikimail-latest.json.gz" if folder else "kikimail-latest.json.gz"
+            client.put(target, data)
+            client.put(latest, data)
+        except (WebDavError, OSError, ValueError) as exc:
+            self.status.setText(f"⚠ 上传失败：{exc}")
+            return
+        self.store.set_setting("webdav_last_upload", str(int(time.time())))
+        self.status.setText(f"✅ 已上传 {len(data) // 1024} KB（{target}，同时更新 kikimail-latest.json.gz）")
+
+    def on_restore(self):
+        self._save_settings()
+        folder = self._folder_path()
+        latest = f"{folder}/kikimail-latest.json.gz" if folder else "kikimail-latest.json.gz"
+        try:
+            data = self._client().get(latest)
+            payload = backup.parse_payload(data)
+        except (WebDavError, ValueError, OSError) as exc:
+            self.status.setText(f"⚠ 读取云端备份失败：{exc}")
+            return
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(int(payload.get("exported_at") or 0)))
+        parts = self._selected_parts() or (payload.get("parts") or [])
+        names = "、".join(PART_LABELS.get(p, p) for p in parts)
+        answer = QMessageBox.question(
+            self, "从云端恢复",
+            f"云端备份时间：{when}\n要恢复：{names}\n\n"
+            "恢复规则：账户按邮箱地址认（已存在就只补空字段，不动本机密码）；"
+            "邮件按 Message-ID 认，已有的跳过，不会重复。\n\n继续？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            stat = backup.restore(self.store, payload, parts)
+        except Exception as exc:      # 恢复失败要说清哪一步，不吞
+            self.status.setText(f"⚠ 恢复失败：{exc}")
+            return
+        detail = "，".join(f"{k} {v}" for k, v in stat.items() if v)
+        self.status.setText(f"✅ 恢复完成：{detail or '没有可恢复的内容'}；账户密码需要重新授权一次")
+        self.restored.emit()
 
 
 # ------------------------------------------------------------------ 快捷键
