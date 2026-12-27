@@ -92,6 +92,9 @@ class MainWindow(QMainWindow):
         self._expanded_account: int | None = None
         self._expanded_views: set[str] = set()   # 哪些聚合视图行是展开着的（重建树后要恢复）
         self._expanded_folders: set[int] = set()  # 哪些一级文件夹下面的二级目录是展开着的
+        # 「所有邮箱」这个分组节点是展开着的吗（默认合着，点开才铺开那些跨账户的快捷视图）
+        self._all_group_open: bool = str(self.store.get_setting("sidebar_all_group", "0")) == "1"
+
         self.focus_query: str = ""      # 单封邮件右键「聚合」后只看这一组
         self.focus_label: str = ""
         self.focus_mode: str = ""
@@ -738,6 +741,7 @@ class MainWindow(QMainWindow):
         self.tree.addTopLevelItem(section)
 
         pinned_ids = set(self.store.pinned_account_ids())
+        group: QTreeWidgetItem | None = None
         for key, label, glyph in VIEWS:
             # 聚合视图只显示未读数：没有未读就不显示数字（跟网易邮箱大师一致）。
             # 「待办」例外——待办里的邮件可能早就读过了，所以显示条数，不显示未读。
@@ -748,8 +752,24 @@ class MainWindow(QMainWindow):
             # 展开后子项显示的是「这个邮箱里这个视图一共有多少封」（含已读），
             # 光看未读常常全是空白，展开就没意义了
             by_acc = self.store.view_count_by_account(key, unread_only=False)
+            # 除「常用收件箱」，其余跨账户视图都收进「所有邮箱」节点里，默认合着，
+            # 点开才铺开——侧栏不会一打开就顶着一长串「所有……」。
+            grouped = key != "inbox_all"
+            if grouped and group is None:
+                group = QTreeWidgetItem(["所有邮箱", ""])
+                group.setIcon(0, line_icon("all", self.p["text_sub"], 18))
+                group.setData(0, Qt.ItemDataRole.UserRole, ("all_group", 0))
+                # 只当分组标题：点名字不切视图，点左边箭头展开/合住
+                group.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                group.setSizeHint(0, QSize(0, 34))
+                group.setToolTip(0, "跨账户的快捷视图都在这里面：点左边箭头展开")
+                gf = QFont(section.font(0))
+                gf.setBold(True)
+                group.setFont(0, gf)
+                self.tree.addTopLevelItem(group)
             # 图标换成单色细线（跟网易邮箱大师的「快捷视图」一个风格），不再用 emoji
-            item = QTreeWidgetItem([f"    {label}", str(count) if count else ""])
+            item = QTreeWidgetItem([label if grouped else f"    {label}",
+                                    str(count) if count else ""])
             item.setIcon(0, line_icon(GLYPH_ICONS.get(key, ""), self.p["text_sub"], 18))
             item.setData(0, Qt.ItemDataRole.UserRole, ("view", key))
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
@@ -769,7 +789,10 @@ class MainWindow(QMainWindow):
                                    "点左边的箭头展开，能看到每个邮箱各有多少封")
             self._style_count(item, count)
             item.setSizeHint(0, QSize(0, 34))
-            self.tree.addTopLevelItem(item)
+            if grouped:
+                group.addChild(item)
+            else:
+                self.tree.addTopLevelItem(item)
             # 「常用收件箱」不展开；其余每个视图都能点开看各账户的细分
             if key != "inbox_all":
                 for acc in accounts:
@@ -791,6 +814,14 @@ class MainWindow(QMainWindow):
                     item.setExpanded(True)
             if self.current_view == key and self.current_folder_id is None and self.current_account_id is None:
                 self.tree.setCurrentItem(item)
+
+        if group is not None:
+            # 当前看的是「所有……」里的某一项时，得把分组打开，不然看不见选中项
+            keep_open = self._all_group_open or (
+                self.current_view not in (None, "inbox_all") and self.current_folder_id is None)
+            group.setExpanded(bool(keep_open))
+            if keep_open:
+                self._all_group_open = True
 
         for acc in accounts:
             color = acc["color"] or self.p["accent"]
@@ -869,8 +900,10 @@ class MainWindow(QMainWindow):
             top.setExpanded(self._expanded_account == acc["id"]
                             or (inside and self._expanded_account is None))
 
-        # 第一次打开时默认只展开第一个账户，别让列表拉成一长条
-        if accounts and self._expanded_account is None and self.current_folder_id is None:
+        # 第一次打开时默认只展开第一个账户，别让列表拉成一长条；
+        # 正开着「所有邮箱」那一组时就不抢着展开账户了
+        if (accounts and self._expanded_account is None and self.current_folder_id is None
+                and not self._all_group_open):
             self._expanded_account = accounts[0]["id"]
             for i in range(self.tree.topLevelItemCount()):
                 top = self.tree.topLevelItem(i)
@@ -910,6 +943,9 @@ class MainWindow(QMainWindow):
         self.focus_query = ""
         self.focus_label = ""
         kind, value = data
+        if kind == "all_group":
+            # 「所有邮箱」只是分组标题，点它不切视图
+            return
         if kind == "view":
             self.current_view = value
             self.current_folder_id = None
@@ -966,10 +1002,33 @@ class MainWindow(QMainWindow):
         self.tree.blockSignals(False)
         self._expanded_account = account_id if keep_open else None
 
+    def _all_group_item(self) -> "QTreeWidgetItem | None":
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            data = item.data(0, Qt.ItemDataRole.UserRole)
+            if data and data[0] == "all_group":
+                return item
+        return None
+
     def _on_tree_expanded(self, item: QTreeWidgetItem):
         data = item.data(0, Qt.ItemDataRole.UserRole)
-        if data and data[0] == "account":
+        if data and data[0] == "all_group":
+            # 看汇总时把各账户都收起来，侧栏只留这一组
+            self._all_group_open = True
+            self.store.set_setting("sidebar_all_group", "1")
+            self.collapse_other_accounts(0, keep_open=False)
+            self._expanded_account = 0
+        elif data and data[0] == "account":
             self._expanded_account = data[1]
+            # 展开某个账户时把「所有邮箱」合上，避免两坨同时铺开
+            if self._all_group_open:
+                self._all_group_open = False
+                self.store.set_setting("sidebar_all_group", "0")
+                grp = self._all_group_item()
+                if grp is not None:
+                    self.tree.blockSignals(True)
+                    grp.setExpanded(False)
+                    self.tree.blockSignals(False)
             self.collapse_other_accounts(data[1], keep_open=True)
         elif data and data[0] == "view":
             self._expanded_views.add(str(data[1]))
@@ -979,7 +1038,10 @@ class MainWindow(QMainWindow):
     def _on_tree_collapsed(self, item: QTreeWidgetItem):
         """手动把当前账户合上后，别让下次刷新又替它展开。"""
         data = item.data(0, Qt.ItemDataRole.UserRole)
-        if data and data[0] == "account" and self._expanded_account == data[1]:
+        if data and data[0] == "all_group":
+            self._all_group_open = False
+            self.store.set_setting("sidebar_all_group", "0")
+        elif data and data[0] == "account" and self._expanded_account == data[1]:
             self._expanded_account = 0
         elif data and data[0] == "view":
             self._expanded_views.discard(str(data[1]))
@@ -1828,6 +1890,11 @@ class MainWindow(QMainWindow):
         if not row:
             return
         self.list.setCurrentIndex(index)
+        menu = self._build_mail_menu(row)
+        menu.exec(self.list.viewport().mapToGlobal(pos))
+
+    def _build_mail_menu(self, row: dict) -> QMenu:
+        """列表右键菜单的内容（单独拆出来，冒烟和截图才好复用）。"""
         menu = QMenu(self)
         menu.addAction(self._action("回复", lambda *_: self.reply(False)))
         menu.addAction(self._action("回复全部", lambda *_: self.reply(True)))
@@ -1867,6 +1934,10 @@ class MainWindow(QMainWindow):
             todo_menu.addAction(self._action("打开待办附件目录", self.open_todo_folder))
         menu.addAction(self._action("归档", lambda *_: self.archive_current()))
         menu.addAction(self._action("删除", lambda *_: self.delete_current()))
+        if len(row.get("ids") or []) > 1:
+            # 聚合行（按会话 / 按发件人）里右键删默认只删第一封，这里是「整组一起删」
+            menu.addAction(self._action(f"删除聚合内所有（{len(row['ids'])} 封）",
+                                        lambda *_: self.delete_group_current()))
         menu.addSeparator()
         # 标签：菜单里列出用过的标签，也能现建一个
         known_labels = self.store.label_list()
@@ -1950,7 +2021,7 @@ class MainWindow(QMainWindow):
         if self.focus_label:
             group.addSeparator()
             group.addAction(self._action("取消聚合筛选", lambda *_: self.clear_focus()))
-        menu.exec(self.list.viewport().mapToGlobal(pos))
+        return menu
 
     # ------------------------------------------------------------ 标签 / 移动 / 打印
     def _apply_labels(self, row: dict, labels: list[str]):
@@ -2206,6 +2277,9 @@ class MainWindow(QMainWindow):
             snooze.addAction(self._action("取消稍后处理", lambda *_: self.snooze_current(0)))
         menu.addAction(self._action("归档", self.archive_current))
         menu.addAction(self._action("删除", self.delete_current))
+        if row and len(row.get("ids") or []) > 1:
+            menu.addAction(self._action(f"删除聚合内所有（{len(row['ids'])} 封）",
+                                        self.delete_group_current))
         if anchor is not None:
             menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
         else:
@@ -3056,6 +3130,71 @@ class MainWindow(QMainWindow):
         self.store.refresh_counts()
         self.reload_messages()
         self.reload_sidebar()
+
+    def delete_group_current(self):
+        """聚合视图（按会话 / 按发件人）：删之前先问一句，确认后把这一组里的邮件全删掉。
+
+        聚合行右键的「删除」只删第一封（跟网易邮箱大师一样），这里补一条整组删除：
+        不在「已删除」里的连同服务器一起移到「已删除」，已经在「已删除」里的彻底删掉。
+        """
+        row = self.current_row
+        if not row:
+            return
+        ids = [int(x) for x in (row.get("ids") or [row["id"]])]
+        targets: list[int] = []
+        # 同一封邮件在本地可能不止一条记录（老版本同步留下的副本），一起算进去
+        for mid in ids:
+            for sid in self.store.sibling_ids(mid):
+                if sid not in targets:
+                    targets.append(sid)
+        if not targets:
+            self.set_status("这一组里没有可删的邮件")
+            return
+        subject = (row.get("subject") or "").strip() or "（无主题）"
+        if len(subject) > 40:
+            subject = subject[:40] + "…"
+        question = (f"删除这个聚合里的所有邮件？\n\n"
+                    f"主题：{subject}\n"
+                    f"一共 {len(targets)} 封\n\n"
+                    f"· 不在「已删除」里的会连同服务器一起移到「已删除」\n"
+                    f"· 已经在「已删除」里的会从服务器彻底删掉\n\n"
+                    f"这一步不能撤销；只想删一封就用上面的「删除」。")
+        if QMessageBox.question(self, "删除聚合内所有", question,
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            self.set_status("已取消")
+            return
+        moved = purged = 0
+        for sid in targets:
+            rec = self.store.message(sid)
+            if rec is None:
+                continue
+            trash = self.store.folder_by_role(int(rec["account_id"]), "trash")
+            if trash is not None and int(rec["folder_id"]) != int(trash["id"]):
+                self.store.move_message(sid, trash["id"])
+                if int(rec["uid"] or 0) > 0:
+                    self._track(workers.submit(workers.server_action, self.store, sid,
+                                               "move", trash["name"]))
+                moved += 1
+            else:
+                folder = self.store.folder(rec["folder_id"])
+                uid = int(rec["uid"] or 0)
+                if folder is not None and uid > 0:
+                    # 记墓碑：本地删掉的这封，下次收信不许再拉回来
+                    self.store.add_deleted_uid(int(rec["account_id"]), folder["name"], uid)
+                    self._track(workers.submit(workers.purge_message, self.store,
+                                               int(rec["account_id"]), folder["name"], uid))
+                self.store.delete_message(sid)
+                purged += 1
+        self.store.refresh_counts()
+        self.current_row = None
+        self.current_message_id = None
+        self._rendered_id = None
+        self.reload_messages()
+        self.reload_sidebar()
+        self._update_tray_badge()
+        self.set_status(f"聚合内已删 {moved + purged} 封"
+                        f"（移到「已删除」{moved} 封，彻底删除 {purged} 封）")
 
     def auto_images(self) -> bool:
         """收信设置里的「自动加载正文图片」，默认关（远程图片会暴露已读）。"""

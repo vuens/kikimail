@@ -30,6 +30,7 @@ from kikimail.ui.dialogs import (  # noqa: E402
 )
 from kikimail.ui import export, theme  # noqa: E402
 from kikimail.ui.main_window import MainWindow  # noqa: E402
+from kikimail.ui import main_window as mw  # noqa: E402
 from kikimail.config import VIEWS  # noqa: E402
 from kikimail.ui.widgets import badge_icon, wrap_body  # noqa: E402
 
@@ -200,6 +201,55 @@ def main() -> int:
         handle_ok = win.tree._on_handle(QPoint(win.tree.viewport().width() - 8, rect.center().y()))
     check("行尾把手能识别为拖动区", handle_ok)
 
+    # 「所有邮箱」分组：跨账户快捷视图都收在里面，默认合着，展开才铺开
+    win.current_view = "inbox_all"
+    win.current_folder_id = None
+    win.current_account_id = None
+    win._all_group_open = False
+    win._expanded_account = None
+    win.reload_sidebar()
+    pump(5)
+    grp = None
+    for i in range(win.tree.topLevelItemCount()):
+        it = win.tree.topLevelItem(i)
+        d = it.data(0, Qt.ItemDataRole.UserRole)
+        if d and d[0] == "all_group":
+            grp = it
+            break
+    check("侧栏有「所有邮箱」分组", grp is not None and grp.text(0) == "所有邮箱",
+          grp.text(0) if grp is not None else "")
+    check("「所有邮箱」默认合着", grp is not None and not grp.isExpanded())
+    kids = [grp.child(j).text(0) for j in range(grp.childCount())] if grp is not None else []
+    check("所有未读 / 所有邮件挂进分组", "所有未读" in kids and "所有邮件" in kids, str(kids))
+    check("分组里没有「常用收件箱」", "常用收件箱" not in kids, str(kids))
+    check("常用收件箱仍在顶层",
+          any(win.tree.topLevelItem(i).text(0).strip() == "常用收件箱"
+              for i in range(win.tree.topLevelItemCount())))
+    if grp is not None:
+        grp.setExpanded(True)
+        pump(5)
+        open_accs = []
+        for i in range(win.tree.topLevelItemCount()):
+            it = win.tree.topLevelItem(i)
+            d = it.data(0, Qt.ItemDataRole.UserRole)
+            if d and d[0] == "account" and it.isExpanded():
+                open_accs.append(it.text(0))
+        check("展开「所有邮箱」时各账户都收起", open_accs == [], str(open_accs))
+        check("展开状态记住了", win._all_group_open is True)
+        grp.setExpanded(False)
+        pump(4)
+        check("合上状态也记住了", win._all_group_open is False)
+
+    # reload_sidebar 会重建整棵树，旧的 item 对象已经被删掉了，后面的检查重新取一次
+    acc_item = None
+    for i in range(win.tree.topLevelItemCount()):
+        it = win.tree.topLevelItem(i)
+        d = it.data(0, Qt.ItemDataRole.UserRole)
+        if d and d[0] == "account":
+            acc_item = it
+            break
+
+
     # 账户名单击两态：点开着的就合住，点合着的再展开
     check("AccountTree 有 account_clicked 信号", hasattr(win.tree, "account_clicked"))
     if acc_item is not None:
@@ -241,6 +291,18 @@ def main() -> int:
     check("聚合页其余折叠成行", html.count("km-show:") >= 2, str(html.count("km-show:")))
     first_id = int(win._thread_expanded or 0)
     check("展开的是最上面那封", first_id == 0 or f"km-hide:{first_id}" in html, str(first_id))
+    # 聚合行右键：删除下面紧跟着一条「删除聚合内所有」
+    grow = win.current_row or {}
+    if len(grow.get("ids") or []) > 1:
+        gmenu = win._build_mail_menu(grow)
+        gtexts = [a.text() for a in gmenu.actions()]
+        gidx = gtexts.index("删除") if "删除" in gtexts else -1
+        check("聚合行右键有「删除聚合内所有」",
+              gidx >= 0 and gidx + 1 < len(gtexts) and gtexts[gidx + 1].startswith("删除聚合内所有"),
+              str(gtexts[max(0, gidx):gidx + 3]))
+        check("「删除聚合内所有」带上了封数", gidx >= 0 and f"（{len(grow['ids'])} 封）" in gtexts[gidx + 1],
+              gtexts[gidx + 1] if gidx >= 0 else "")
+        gmenu.deleteLater()
     win.set_group_mode("thread")
     pump(6)
 
@@ -624,11 +686,20 @@ def main() -> int:
 
     # 快捷视图（聚合视图）改成网易那种可点开的一行
     view_items = {}
+    def _collect_views(parent):
+        for i in range(parent.childCount() if hasattr(parent, "childCount") else 0):
+            it = parent.child(i)
+            d = it.data(0, 0x0100)
+            if d and d[0] == "view":
+                view_items[d[1]] = it
     for i in range(win.tree.topLevelItemCount()):
         it = win.tree.topLevelItem(i)
         d = it.data(0, 0x0100)
         if d and d[0] == "view":
             view_items[d[1]] = it
+        elif d and d[0] == "all_group":
+            # 跨账户快捷视图现在收在「所有邮箱」分组里，也要一起收
+            _collect_views(it)
     check("快捷视图每行都换成线条图标",
           bool(view_items) and all(not v.icon(0).isNull() for v in view_items.values()))
     check("除常用收件箱外都能展开",
@@ -691,6 +762,58 @@ def main() -> int:
     check("老账户没填过显示名称时等于邮箱地址", adlg2.display.text() == "a@b.com",
           adlg2.display.text())
     adlg2.close()
+
+    # 删除聚合内所有：先问一句，点「否」一封不动，点「是」整组一起删
+    win.current_view = "all"
+    win.current_folder_id = None
+    win.current_account_id = None
+    win.reload_sidebar()
+    win.reload_messages()
+    win.set_group_mode("sender")
+    pump(10)
+    gtarget = None
+    gmodel = win.list.model_
+    for i, row in enumerate(gmodel.rows):
+        if len(row.get("ids") or []) > 1:
+            gtarget = row
+            win.list.setCurrentIndex(gmodel.index(i, 0))
+            break
+    pump(8)
+    check("聚合视图里找得到多封一组的行", gtarget is not None,
+          f"{len(gmodel.rows)} 行")
+    if gtarget is not None:
+        gids = [int(x) for x in gtarget["ids"]]
+        def _folder_of(mid):
+            rec = store.message(mid)
+            return int(dict(rec)["folder_id"]) if rec is not None else None
+        before = {mid: _folder_of(mid) for mid in gids}
+        asked = {"n": 0}
+        orig_q = mw.QMessageBox.question
+        def _ask_no(*_a, **_k):
+            asked["n"] += 1
+            return mw.QMessageBox.StandardButton.No
+        def _ask_yes(*_a, **_k):
+            asked["n"] += 1
+            return mw.QMessageBox.StandardButton.Yes
+        try:
+            mw.QMessageBox.question = staticmethod(_ask_no)
+            win.delete_group_current()
+            pump(5)
+            check("整组删除前先弹确认框", asked["n"] == 1, str(asked))
+            same = [mid for mid in gids if _folder_of(mid) == before.get(mid)]
+            check("点「否」一封都不动", len(same) == len(gids), str(same))
+            asked["n"] = 0
+            mw.QMessageBox.question = staticmethod(_ask_yes)
+            win.delete_group_current()
+            pump(8)
+            check("点「是」只问一次就开删", asked["n"] == 1, str(asked))
+        finally:
+            mw.QMessageBox.question = staticmethod(orig_q)
+        moved_out = [mid for mid in gids if _folder_of(mid) != before.get(mid)]
+        check("点「是」这一组邮件全被删走", len(moved_out) == len(gids),
+              f"{len(moved_out)}/{len(gids)}")
+        win.set_group_mode("thread")
+        pump(6)
 
     win.close()
     print()

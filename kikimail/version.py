@@ -2,7 +2,7 @@
 
 APP_NAME = "KikiMail"
 APP_NAME_CN = "奇奇邮"
-APP_VERSION = "1.4.44"
+APP_VERSION = "1.4.45"
 APP_BUILD = "20261228a"
 
 APP_TITLE_FULL = f"{APP_NAME_CN} {APP_NAME} {APP_VERSION} ({APP_BUILD})"
@@ -16,6 +16,8 @@ __all__ = [
     "APP_TITLE_FULL",
     "APP_TITLE_SHORT",
 ]
+
+
 
 
 
