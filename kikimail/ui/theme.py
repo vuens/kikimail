@@ -219,7 +219,9 @@ def stylesheet(p: dict) -> str:
         selection-background-color: {p['accent']};
         selection-color: #ffffff;
     }}
-    QSpinBox {{ padding-right: 20px; }}
+    QSpinBox {{ padding-right: 8px; }}
+    /* 端口这类数字直接手输就行：Qt 默认画的那对箭头在圆角框里会变成两根碎线，干脆不要 */
+    QSpinBox::up-button, QSpinBox::down-button {{ width: 0; height: 0; border: none; }}
     QLineEdit:focus, QComboBox:focus, QSpinBox:focus,
     QPlainTextEdit:focus, QTextEdit:focus {{
         border: 1px solid {p['accent']};
@@ -311,7 +313,7 @@ def stylesheet(p: dict) -> str:
         border-bottom: none;
         border-top-left-radius: 9px;
         border-top-right-radius: 9px;
-        padding: 12px 22px;
+        padding: 12px 18px;
         margin-right: 6px;
         min-width: 60px;
         min-height: 22px;

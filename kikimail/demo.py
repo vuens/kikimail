@@ -50,6 +50,63 @@ FOLDERS = {
     "archive": ("Archive", "归档"),
 }
 
+# 一封「响应式网格」营销风格的账单邮件：外层 600px 固定宽、空 <td> 当间距、单元格写 width:100%
+# ——这正是以前把正文挤成每行两三个字的那种结构，留在演示数据里当排版回归样本
+BILL_HTML = """<table class="container" width="600" style="width:600px;margin:0 auto">
+<tr>
+  <td width="100%" style="width:100%;height:24px"></td>
+  <td width="100%" style="width:100%;height:24px">&nbsp;</td>
+</tr>
+<tr>
+  <th class="x-padding-24" style="padding:0 24px;text-align:left">
+    <div style="font-size:12px;letter-spacing:1px;color:#8a94a6">TENCENT CLOUD</div>
+    <h1 style="font-size:20px;line-height:1.4;margin:6px 0 0">云服务器 CVM 费用账单</h1>
+    <p style="font-size:13px;color:#8a94a6;margin:6px 0 0">2026 年 12 月 · 账户 1000****321</p>
+  </th>
+</tr>
+<tr><td style="height:18px" colspan="2"></td></tr>
+<tr>
+  <td colspan="2">
+    <table width="100%" style="width:100%;border-collapse:collapse;font-size:14px">
+      <tr style="background:#f4f7fb">
+        <th align="left" style="padding:8px 12px">实例</th>
+        <th align="left" style="padding:8px 12px">规格</th>
+        <th align="right" style="padding:8px 12px">金额</th>
+      </tr>
+      <tr>
+        <td style="padding:8px 12px;border-top:1px solid #e6ebf2">cvm-ai-server</td>
+        <td style="padding:8px 12px;border-top:1px solid #e6ebf2">8 核 32G · 包年</td>
+        <td align="right" style="padding:8px 12px;border-top:1px solid #e6ebf2">¥ 986.00</td>
+      </tr>
+      <tr>
+        <td style="padding:8px 12px;border-top:1px solid #e6ebf2">cvm-reverse-proxy</td>
+        <td style="padding:8px 12px;border-top:1px solid #e6ebf2">2 核 4G · 按量</td>
+        <td align="right" style="padding:8px 12px;border-top:1px solid #e6ebf2">¥ 300.40</td>
+      </tr>
+    </table>
+  </td>
+</tr>
+<tr><td style="height:16px"></td><td>&nbsp;</td></tr>
+<tr>
+  <td colspan="2" style="padding:0 24px">
+    <p style="font-size:14px;margin:0">本期应付合计 <b>¥1,286.40</b>，已从账户余额扣除。</p>
+  </td>
+</tr>
+<tr><td style="height:20px"></td><td>&nbsp;</td></tr>
+<tr>
+  <td colspan="2">
+    <a href="https://console.cloud.tencent.com" style="display:inline-block;padding:10px 18px;background:#0052d9;color:#ffffff;text-decoration:none">查看账单明细</a>
+  </td>
+</tr>
+<tr><td style="height:28px"></td><td>&nbsp;</td></tr>
+<tr>
+  <td colspan="2" style="padding:0 24px">
+    <p style="font-size:12px;color:#8a94a6;margin:0">此为系统发出的账单通知，如需帮助请工单联系。本邮件由演示数据生成，仅用于界面预览。</p>
+  </td>
+</tr>
+</table>"""
+
+
 MAILS = [
     # (account_idx, folder_role, hours_ago, from_name, from_addr, subject, snippet/body, flags)
     (0, "inbox", 0.6, "王工", "wang.gong@chinatelecom.cn",
@@ -121,6 +178,10 @@ MAILS = [
      "[vuens/MiStripPanel] New release v1.2.4 published",
      "Release notes: 修复任务栏按钮在多显示器下的定位偏差。",
      dict(unseen=False)),
+    (0, "inbox", 2.0, "腾讯云", "noreply@tencentcloud.com",
+     "云服务器 CVM 费用账单（2026 年 12 月）",
+     "本期应付 ¥1,286.40，已从账户余额扣除，明细见正文。",
+     dict(unseen=False, html=BILL_HTML)),
 ]
 
 BODY_TEMPLATE = """<div style="font-family:'Microsoft YaHei UI',sans-serif;font-size:14px;line-height:1.7">
@@ -169,7 +230,7 @@ def seed(store, reset: bool = False) -> None:
             "attach_names": extra.get("attach", ""),
             "snippet": body[:120],
             "body_text": body,
-            "body_html": BODY_TEMPLATE.format(body=body),
+            "body_html": extra.get("html") or BODY_TEMPLATE.format(body=body),
             "thread_key": thread_key_of(subject, f"<demo-{i}>"),
             "labels": extra.get("label", ""),
             "to_me": 1,

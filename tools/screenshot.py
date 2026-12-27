@@ -81,6 +81,27 @@ def main():
     win.set_theme_mode("light", persist=False)
     pump(10)
 
+    # 正文排版样本：那封营销风格的账单邮件（响应式网格），明亮 / 暗黑各一张再拼起来
+    win.set_theme_mode("light", persist=False)
+    pump(10)
+    model = win.list.model_
+    for i, row in enumerate(model.rows):
+        if "费用账单" in (row.get("subject") or ""):
+            win.list.setCurrentIndex(model.index(i, 0))
+            break
+    pump(25)
+    body_pix = []
+    body_pix.append(win.grab())
+    win.set_theme_mode("dark", persist=False)
+    pump(20)
+    body_pix.append(win.grab())
+    win.set_theme_mode("light", persist=False)
+    pump(10)
+    for idx, pix in enumerate(body_pix):
+        name = "windows-body.png" if idx == 0 else "windows-body-dark.png"
+        pix.save(str(OUT / name))
+        print("saved", OUT / name)
+
     # 聚合阅读页：按发件人聚合，一页里第一封展开、其余折叠成一行
     win.set_group_mode("sender")
     pump(20)

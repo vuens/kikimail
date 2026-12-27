@@ -4,7 +4,7 @@
 
 一套逻辑两种实现：Windows 端 Python + PyQt6 + SQLite，安卓端纯 Java + 手写 UI + SQLite，两端表结构一致，邮件全部存在本机，不经过任何第三方服务器。
 
-下载：每版 Release 里除了带版本号的包（`KikiMail-1.4.8-win64.zip`、`KikiMail-1.4.8.apk`），还会放一份**不带版本号**的 `KikiMail-win64.zip` / `KikiMail.apk` 并标 `latest`，内容和本版一致，适合收藏固定地址。
+下载：每版 Release 里除了带版本号的包（如 `KikiMail-1.4.44-win64.zip`、`KikiMail-1.4.44.apk`），还会放一份**不带版本号**的 `KikiMail-win64.zip` / `KikiMail.apk` 并标 `latest`，内容和本版一致，适合收藏固定地址。
 
 ![Windows 主界面](docs/screenshots/windows-main.png)
 
@@ -15,7 +15,7 @@
 - **一个窗口管全部账户**：「文件 → 查看账户设置…」打开多账户设置窗口（左侧账户列表 + 右侧该账户的全部设置），侧栏账户右键「这个邮箱的设置…」直接停在那个邮箱；收信范围、签名、服务器这些都在同一处改完即生效。
 - **手风琴式账户树**：侧栏里同时只有当前选中的那个账户展开，展开（或点开）另一个账户时其余自动收起，账户多也不会拉成一长条；想收起时再点一下那个展开着的账户名就合住（同一个开关来回切，不用去点箭头），展开和收回都带滑动动画。账户前的展开箭头是自己画的细线条 V 形（圆头、抗锯齿），比系统默认那个实心三角干净，暗黑主题下也看得清。
 - **侧栏只看未读**：聚合视图（常用收件箱 / 未读 / 星标 / 附件 / 稍后处理 / 全部 / 垃圾 / 已删除）和每个账户（邮箱地址右上角那一小号数字）都是**未读**数，没有未读就不显示数字，不会拿总量凑数；在账户里的文件夹中标已读、删信、移走之后，聚合视图和账户后面的数字会立刻跟着变。
-- **授权登录（Gmail / Outlook）**：和网易邮箱大师一样，点「授权登录」弹浏览器登录授权，不用再折腾应用专用密码；令牌加密存在本机，过期自动刷新。详见 [授权登录](#授权登录gmail--outlook)。
+- **登录方式**：Gmail 走「应用专用密码」（16 位，界面里附获取说明，粘贴自动去空格，不用折腾 OAuth 审核）；Outlook / Live 可弹浏览器授权，也能用密码；QQ、163、126、iCloud 等填授权码即可。令牌与密码都只在本机加密保存。
 - **过滤规则**：按发件人、收件人、主题、摘要、是否带附件匹配（包含 / 不包含 / 等于 / 开头 / 结尾 / 正则），命中后自动标为已读、加星标、打标签、移动到文件夹、进垃圾箱或删除。规则可限定某个账户。
 - **规则包（自动更新）**：垃圾与诈骗、营销推广、账单票据、订阅通知与验证码四套现成规则，从仓库 `rules/*.json` 拉取，默认每 3 天自动检查更新，也可手动「检查更新」，还能整包停用。
 - **搜索语法**：`from:` `to:` `subject:` `snippet:` `label:` `has:attachment` `is:unread/read/starred/snoozed`，多个条件用空格 AND；不带前缀的裸词按主题 / 发件人 / 摘要模糊匹配。
@@ -104,15 +104,17 @@
 
 **属性原样保留**：拉取时把服务器上的 `\Seen` / `\Flagged` / `\Answered` / `\Draft` 和自定义关键词（IMAP 标签）一起带到本地——服务器上标过已读的进来就是已读，星标不会丢，自定义关键词以 `#标签` 显示在邮件头部。
 
-### 授权登录（Gmail / Outlook）
+### 登录方式：应用专用密码 / 授权登录
 
-Gmail 和 Outlook 系列可以完全不碰密码：填好邮箱地址后点「授权登录」，程序用**系统默认浏览器**打开官方登录页，登录并同意授权后浏览器跳回本机 `http://127.0.0.1:随机端口/callback`，程序接到授权码换令牌，账号里只保存加密后的 refresh_token。
+**Gmail 默认走应用专用密码**：账号页密码框填 16 位应用专用密码即可（左边「如何获取应用专用密码？」给的是 `myaccount.google.com/apppasswords` 五步流程，粘贴带空格也行）。这条路上不需要 Google 审核、不需要自己的客户端 ID，十几秒搞定。
+
+**授权登录**（Outlook / Live 用得多，Gmail 也能切）：填好邮箱地址后点「授权登录」，程序用**系统默认浏览器**打开官方登录页，登录同意后浏览器跳回本机 `http://127.0.0.1:随机端口/callback`，程序拿授权码换令牌，账号里只存加密后的 refresh_token；再用密码保存一次就切回密码，随时可来回换。
 
 ![授权应用设置](docs/screenshots/windows-oauth-clients.png)
 
 为什么不是内嵌网页：Google 明确拒绝内嵌 WebView（报 `disallowed_useragent`），只能走系统浏览器 + 回环回调；两端都是这么实现的（安卓也是 `127.0.0.1` 回环，所以能共用同一个「桌面应用」类型的客户端 ID）。
 
-**只需做一次：填自己的应用凭据**（Windows「文件 → 授权登录设置…」，安卓「账户 → 授权设置」）：
+**内置凭据不外显**：程序里带了作者自己的客户端 ID，输入框留空就用内置的（界面不显示明文）。要填自己的就按下面做一次（Windows「文件 → 授权登录设置…」，安卓「账户 → 授权设置」）：
 
 1. **Google**：console.cloud.google.com 建项目 →「OAuth 同意屏幕」选外部、填应用名、把要登录的 Gmail 加进测试用户 →「凭据 → 创建凭据 → OAuth 客户端 ID → 桌面应用」，把客户端 ID 和密钥填进来。只给自己用不用送审，测试模式最多 100 个账号。
 2. **Microsoft**：portal.azure.com →「应用注册 → 新注册」→ 账户类型选「任何组织目录中的账户和个人 Microsoft 账户」→ 重定向 URI 选「公共客户端/本机」填 `http://127.0.0.1` →「身份验证」里打开「允许公共客户端流」，把应用程序(客户端) ID 填进来（密钥可留空）。
@@ -120,6 +122,14 @@ Gmail 和 Outlook 系列可以完全不碰密码：填好邮箱地址后点「�
 填完回去点「授权登录」，浏览器登录一次就行。令牌存在本机：Windows 在 `%LOCALAPPDATA%\KikiMail` 的账户表里（DPAPI 加密），安卓在 `mail.db`（AES 加密）；客户端 ID 在 Windows 是 `oauth_clients.json`、安卓是应用私有 SharedPreferences。授权被撤销或换密码后，点「重新授权」重来一次即可。
 
 IMAP/SMTP 侧用的是标准 `XOAUTH2`：IMAP `AUTHENTICATE XOAUTH2`、SMTP `AUTH XOAUTH2`，access_token 过期前 2 分钟自动用 refresh_token 换新的。
+
+### 正文按原格式显示
+
+阅读区不是把 HTML 原样丢给富文本框：营销邮件那种「响应式网格」（600px 固定宽的表 + 一行十几个空占位格 + 每个格子又写 `width:100%`）在 Qt 里会被算成每条一行两三个字。软件在渲染前会把这层布局归一化——清掉空占位单元格、表格铺满阅读区、去掉压扁用的 100% 格宽和固定高度，但保留图标列的像素宽，所以图文并排和账单表格都还是原样。
+
+| 明亮 | 暗黑 |
+| --- | --- |
+| ![正文明亮](docs/screenshots/windows-body.png) | ![正文暗黑](docs/screenshots/windows-body-dark.png) |
 
 ### 正文翻译
 
@@ -275,8 +285,8 @@ kikimail/            Windows 端 Python 包（config / db / netmail / oauth / ru
 main.py              Windows 入口，也是打包入口
 build.ps1            Windows 打包脚本
 rules/               过滤规则包（packs.json 索引 + 每个包一个 JSON），改完推送客户端自动更新
-tests/selftest.py    Windows 端自检（262 项，含 OAuth / 规则包 / 聚合页排版）
-tools/               截图与冒烟脚本（screenshot.py 主界面、shot_menu.py 菜单、smoke.py 行为冒烟）
+tests/selftest.py    Windows 端自检（558 项，含 OAuth / 规则包 / 聚合页 / 正文排版）
+tools/               截图与冒烟脚本（screenshot.py 主界面、shot_settings.py 邮箱设置、shot_menu.py 菜单、smoke.py 行为冒烟）
 android/app/src/     安卓端 Java 源码（Imap / Smtp / Mime / OAuth / OAuthCore / Db / Query / Rules / RulePackCore / RulePacks / Sync / Ui / Crypto / 三个 Activity）
 android/build.ps1    安卓打包脚本（aapt2 + javac + d8 + apksigner）
 android/test/        安卓协议层桌面自测（147 项）

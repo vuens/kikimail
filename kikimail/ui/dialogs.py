@@ -561,8 +561,9 @@ class AccountDialog(QDialog):
             self.setWindowFlags(Qt.WindowType.Widget)   # 当普通控件用
         else:
             self.setWindowTitle(("编辑账户" if account else "添加邮箱账户") + f" · {APP_NAME}")
-            self.setMinimumWidth(600)
-            self.resize(660, 730)
+            # 五个分页（账号/写信/收信/其他/授权登录）放得下才不会被切掉半截
+            self.setMinimumWidth(780)
+            self.resize(800, 760)
         self._build()
         if account:
             self._load(account)
@@ -736,7 +737,8 @@ class AccountDialog(QDialog):
         # 像邮箱大师那样分四个 tab：账号 / 写信 / 收信 / 其他
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(False)   # documentMode 会把 tab 压扁，不好点
-        self.tabs.setUsesScrollButtons(False)
+        # 五个分页在窄窗口里放不下时给左右箭头，别把「授权登录」直接切掉半截
+        self.tabs.setUsesScrollButtons(True)
         self.tabs.tabBar().setExpanding(False)
         self.tabs.tabBar().setMinimumHeight(44)
         self.tabs.setMinimumHeight(430)
@@ -1392,7 +1394,10 @@ class AccountsDialog(QDialog):
         super().__init__(parent)
         self.store = store
         self.setWindowTitle(f"邮箱设置 · {APP_NAME}")
-        self.resize(900, 620)
+        # 右边是「账号/写信/收信/其他/授权登录」五个分页，窗口太窄时分页会被切掉、
+        # 端口输入框也露出半截，所以给一个够放下全部分页的默认宽度和下限。
+        self.setMinimumWidth(1040)
+        self.resize(1130, 700)
         self._panels: list[AccountDialog] = []
         self._build()
         self.reload_list(current_id)
@@ -3764,4 +3769,5 @@ class LinkCheckDialog(QDialog):
         from PyQt6.QtWidgets import QApplication
 
         QApplication.clipboard().setText(row.get("url") or "")
+
 
