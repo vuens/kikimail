@@ -109,7 +109,7 @@ class OAuthClientsPanel(QWidget):
                 form.addRow("", note)
             else:
                 cid.setPlaceholderText("客户端 ID")
-                csec.setPlaceholderText("客户端密钥（可留空）")
+                csec.setPlaceholderText("客户端密钥，GOCSPX- 开头（Google 必填）")
                 form.addRow("客户端 ID", cid)
                 form.addRow("客户端密钥", csec)
             lay.addLayout(form)
@@ -832,6 +832,15 @@ class AccountDialog(QDialog):
             self.oauth_state.setText("⚠ " + problem)
             OAuthClientsDialog(self, focus=prov).exec()
             return
+        if prov == "google" and not client_secret:
+            # Google 桌面客户端换令牌必须带客户端密钥，缺了会在换令牌那步报 client_secret is missing
+            self.oauth_state.setText(
+                "⚠ Google 桌面客户端还要填「客户端密钥」：Google Cloud 控制台 → 客户端 → 桌面客户端 详情里复制"
+                "（GOCSPX- 开头），填到「授权登录」页的客户端密钥框")
+            OAuthClientsDialog(self, focus=prov).exec()
+            client_id, client_secret = oauth.client_of(prov)
+            if not client_secret:
+                return
         if prov == "microsoft":
             # 微软这侧改走设备码：不用注册重定向 URI，应用里也不用配平台
             self._oauth_device(prov, client_id)
@@ -914,6 +923,12 @@ class AccountDialog(QDialog):
     def _on_oauth_fail(self, message: str):
         self.oauth_btn.setEnabled(True)
         self._show_device("", False)
+        prov = getattr(self._flow, "provider", "") or ""
+        if prov == "google" and ("超时" in message or "access_denied" in message):
+            # 浏览器里卡在 403：多半是账号没加进项目的「测试用户」
+            message = (message + "　浏览器里若显示「403: access_denied／尚未完成 Google 验证流程」，"
+                       "是这个 Google 账号不在项目「测试用户」里："
+                       "控制台 → 受众（OAuth 同意屏幕）→ 测试用户 → 添加这个邮箱再试")
         self.oauth_state.setText("❌ " + message)
 
     def values(self) -> dict:
