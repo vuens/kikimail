@@ -139,11 +139,24 @@ def save_clients(data: dict):
 
 
 def client_of(provider: str) -> tuple[str, str]:
+    cid, secret = custom_client_of(provider)
+    builtin = DEFAULT_CLIENTS.get(provider) or {}
+    return (cid or (builtin.get("client_id") or "")), (secret or (builtin.get("client_secret") or ""))
+
+
+def custom_client_of(provider: str) -> tuple[str, str]:
+    """用户自己填的那份凭据。跟内置的一样就等于没填（界面上不留明文）。"""
     cfg = (load_clients() or {}).get(provider) or {}
     cid = (cfg.get("client_id") or "").strip()
     secret = (cfg.get("client_secret") or "").strip()
     builtin = DEFAULT_CLIENTS.get(provider) or {}
-    return (cid or (builtin.get("client_id") or "")), (secret or (builtin.get("client_secret") or ""))
+    if cid and cid == (builtin.get("client_id") or ""):
+        cid = ""
+    return cid, secret
+
+
+def using_builtin(provider: str) -> bool:
+    return not custom_client_of(provider)[0] and bool((DEFAULT_CLIENTS.get(provider) or {}).get("client_id"))
 
 
 def provider_for_email(email: str) -> str:

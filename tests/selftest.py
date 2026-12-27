@@ -2052,6 +2052,22 @@ def test_1252():
     check("微软内置客户端 ID 是 GUID",
           bool(oauth._GUID_RE.match(oauth.DEFAULT_CLIENTS["microsoft"]["client_id"])))
 
+    # 内置那份不在界面/配置里露面：存了跟内置一样的 ID 也当没填
+    orig = oauth.load_clients
+    try:
+        oauth.load_clients = lambda: {"google": {
+            "client_id": oauth.DEFAULT_CLIENTS["google"]["client_id"], "client_secret": "sec"}}
+        check("跟内置一样的客户端 ID 视为没填", oauth.custom_client_of("google")[0] == "",
+              oauth.custom_client_of("google")[0])
+        check("密钥不受影响，照样留着", oauth.custom_client_of("google")[1] == "sec")
+        check("判定为在用内置", oauth.using_builtin("google"))
+
+        oauth.load_clients = lambda: {"google": {"client_id": "own-123.apps.googleusercontent.com"}}
+        check("自己填的客户端 ID 生效", oauth.client_of("google")[0] == "own-123.apps.googleusercontent.com")
+        check("填了自己的就不算内置", oauth.using_builtin("google") is False)
+    finally:
+        oauth.load_clients = orig
+
 
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
