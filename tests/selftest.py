@@ -1860,6 +1860,40 @@ def test_1245():
           str(order))
 
 
+def test_1246():
+    print("▶ test_1246")
+    from kikimail.config import VIEWS
+    from kikimail.ui.main_window import GLYPH_ICONS
+
+    labels = {k: l for k, l, _g in VIEWS}
+    check("常用收件箱的名字没动", labels.get("inbox_all") == "常用收件箱", str(labels))
+    check("其余视图统一成「所有…」",
+          all(v.startswith("所有") for k, v in labels.items() if k != "inbox_all"), str(labels))
+    check("每个视图都有对应线条图标", set(GLYPH_ICONS) == set(labels), str(sorted(GLYPH_ICONS)))
+
+    store = Store(pathlib.Path(tempfile.mkdtemp()) / "p1246.db")
+    a1 = store.save_account({"email": "a@x.com", "imap_host": "i", "smtp_host": "s"})
+    a2 = store.save_account({"email": "b@x.com", "imap_host": "i", "smtp_host": "s"})
+    f1 = store.ensure_folder(a1, "INBOX", "收件箱", "inbox")
+    f2 = store.ensure_folder(a2, "INBOX", "收件箱", "inbox")
+    for i in range(3):
+        store.upsert_message({"account_id": a1, "folder_id": f1, "uid": 100 + i,
+                              "message_id": f"<a{i}@x.com>", "subject": f"a{i}",
+                              "from_addr": "z@x.com", "date_ts": 1700000000 + i, "size": 1})
+    store.upsert_message({"account_id": a2, "folder_id": f2, "uid": 200,
+                          "message_id": "<b@x.com>", "subject": "b",
+                          "from_addr": "z@x.com", "date_ts": 1700000000, "size": 1})
+
+    by_all = store.view_count_by_account("all", unread_only=False)
+    check("按账户拆开计数", set(by_all) == {a1, a2} and by_all[a1] == 3 and by_all[a2] == 1, str(by_all))
+    check("各账户合计等于视图总数", sum(by_all.values()) == store.count_messages("all"),
+          f"{by_all} vs {store.count_messages('all')}")
+    check("只数未读时口径单独算",
+          sum(store.view_count_by_account("all", unread_only=True).values())
+          == store.count_unread("all"),
+          str(store.view_count_by_account("all")))
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
@@ -1869,7 +1903,7 @@ def main() -> int:
                test_body_prefetch, test_account_order, test_folder_display,
                test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
                test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark, test_1243,
-               test_1245):
+               test_1245, test_1246):
         print(f"▶ {fn.__name__}")
         fn()
     print()

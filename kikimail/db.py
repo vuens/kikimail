@@ -788,6 +788,16 @@ class Store:
         ).fetchone()
         return int(row["n"] or 0)
 
+    def view_count_by_account(self, view: str, unread_only: bool = True) -> dict[int, int]:
+        """某个聚合视图按账户拆开后的数量（侧栏展开每个账户时显示的数字）。"""
+        cond = self._view_cond(view)
+        extra = " AND m.seen=0" if unread_only else ""
+        rows = self.conn().execute(
+            "SELECT m.account_id AS aid, COUNT(*) AS n FROM messages m JOIN folders f ON m.folder_id=f.id "
+            "WHERE " + cond + extra + " GROUP BY m.account_id"
+        ).fetchall()
+        return {int(r["aid"]): int(r["n"] or 0) for r in rows}
+
     def account_unread(self, account_id: int) -> int:
         """某个账户收件箱里的未读数（侧栏账户那一行右边的数字）。"""
         row = self.conn().execute(

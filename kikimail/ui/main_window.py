@@ -31,10 +31,23 @@ from .dialogs import (
 )
 from .widgets import (
     BADGE_ROLE, AccountTree, BigBranchStyle, MailReader, MessageListView, app_icon, badge_icon,
-    dot_icon, grip_icon,
+    dot_icon, grip_icon, line_icon,
 )
 
 _IMG_RE = re.compile(r"<img[^>]+src=[\"']?https?:", re.IGNORECASE)
+
+# 聚合视图 → 线条图标名（line_icon 的 kind）
+GLYPH_ICONS = {
+    "inbox_all": "inbox",
+    "unread": "unread",
+    "todo": "todo",
+    "flagged": "flag",
+    "attach": "attach",
+    "snoozed": "clock",
+    "all": "all",
+    "junk": "junk",
+    "trash": "trash",
+}
 
 
 def _hier_folders(rows: list) -> list:
@@ -72,6 +85,7 @@ class MainWindow(QMainWindow):
         self.group_mode = self._load_group_mode()
         self.acts_group: dict = {}
         self._expanded_account: int | None = None
+        self._expanded_views: set[str] = set()   # 哪些聚合视图行是展开着的（重建树后要恢复）
         self.focus_query: str = ""      # 单封邮件右键「聚合」后只看这一组
         self.focus_label: str = ""
         self.focus_mode: str = ""
@@ -706,7 +720,7 @@ class MainWindow(QMainWindow):
         stats = self.store.folder_stats()
         accounts = self.store.accounts()
 
-        section = QTreeWidgetItem(["聚合视图", ""])
+        section = QTreeWidgetItem(["快捷视图", ""])
         section.setFlags(Qt.ItemFlag.ItemIsEnabled)
         section.setForeground(0, QColor(self.p["text_sub"]))
         sf = QFont(section.font(0))
@@ -723,7 +737,12 @@ class MainWindow(QMainWindow):
                 count = self.store.count_messages("todo")
             else:
                 count = self.store.count_unread(key)
-            item = QTreeWidgetItem([f"{glyph}  {label}", str(count) if count else ""])
+            # 展开后子项显示的是「这个邮箱里这个视图一共有多少封」（含已读），
+            # 光看未读常常全是空白，展开就没意义了
+            by_acc = self.store.view_count_by_account(key, unread_only=False)
+            # 图标换成单色细线（跟网易邮箱大师的「快捷视图」一个风格），不再用 emoji
+            item = QTreeWidgetItem([f"    {label}", str(count) if count else ""])
+            item.setIcon(0, line_icon(GLYPH_ICONS.get(key, ""), self.p["text_sub"], 18))
             item.setData(0, Qt.ItemDataRole.UserRole, ("view", key))
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
             if key == "inbox_all":
@@ -737,9 +756,31 @@ class MainWindow(QMainWindow):
             if key == "todo":
                 item.setToolTip(0, f"待办一共 {count} 条（含已读；数字是条数不是未读数）\n"
                                    "邮件右键 → 待办 → 标为待办 / 标为定时待办；待办邮件在列表里置顶")
+            elif key != "inbox_all":
+                item.setToolTip(0, f"{label}　各邮箱合计 {sum(by_acc.values())} 封\n"
+                                   "点左边的箭头展开，能看到每个邮箱各有多少封")
             self._style_count(item, count)
             item.setSizeHint(0, QSize(0, 34))
             self.tree.addTopLevelItem(item)
+            # 「常用收件箱」不展开；其余每个视图都能点开看各账户的细分
+            if key != "inbox_all":
+                for acc in accounts:
+                    n = int(by_acc.get(int(acc["id"]), 0) or 0)
+                    sub = QTreeWidgetItem([acc["email"], str(n) if n else ""])
+                    sub.setData(0, Qt.ItemDataRole.UserRole, ("view_acc", f"{key}|{acc['id']}"))
+                    sub.setFlags(sub.flags() & ~Qt.ItemFlag.ItemIsDragEnabled
+                                 & ~Qt.ItemFlag.ItemIsDropEnabled)
+                    sub.setIcon(0, dot_icon(acc["color"] or self.p["accent"], 10))
+                    sub.setToolTip(0, f"{acc['email']}\n只在这个邮箱里看「{label}」，共 {n} 封")
+                    if n:
+                        # 子项数字是「这个邮箱里一共有多少封」，用灰字跟主行的未读蓝字区分开
+                        sub.setForeground(1, QColor(self.p["text_sub"]))
+                    item.addChild(sub)
+                    if (self.current_view == key and self.current_folder_id is None
+                            and self.current_account_id == int(acc["id"])):
+                        self.tree.setCurrentItem(sub)
+                if key in self._expanded_views:
+                    item.setExpanded(True)
             if self.current_view == key and self.current_folder_id is None and self.current_account_id is None:
                 self.tree.setCurrentItem(item)
 
@@ -838,6 +879,14 @@ class MainWindow(QMainWindow):
             self.current_view = value
             self.current_folder_id = None
             self.current_account_id = None
+        elif kind == "view_acc":
+            # 展开后的「某个邮箱 + 某个聚合视图」：同一视图只看这一个账户
+            view_key, acc_id = str(value).split("|", 1)
+            self.current_view = view_key
+            self.current_folder_id = None
+            self.current_account_id = int(acc_id)
+            self._expanded_account = int(acc_id)
+            self.collapse_other_accounts(int(acc_id), keep_open=True)
         elif kind == "folder":
             self.current_folder_id = value
             self.current_view = None
@@ -887,12 +936,16 @@ class MainWindow(QMainWindow):
         if data and data[0] == "account":
             self._expanded_account = data[1]
             self.collapse_other_accounts(data[1], keep_open=True)
+        elif data and data[0] == "view":
+            self._expanded_views.add(str(data[1]))
 
     def _on_tree_collapsed(self, item: QTreeWidgetItem):
         """手动把当前账户合上后，别让下次刷新又替它展开。"""
         data = item.data(0, Qt.ItemDataRole.UserRole)
         if data and data[0] == "account" and self._expanded_account == data[1]:
             self._expanded_account = 0
+        elif data and data[0] == "view":
+            self._expanded_views.discard(str(data[1]))
 
     def _on_account_clicked(self, account_id: int, was_expanded: bool):
         """账户名单击是两态开关：点开着的就合住，点合着的就展开（其余照旧收起）。"""
@@ -919,6 +972,9 @@ class MainWindow(QMainWindow):
             self._folder_menu(menu, int(value))
         elif kind == "view":
             self._view_menu(menu, str(value))
+        elif kind == "view_acc":
+            view_key, acc_id = str(value).split("|", 1)
+            self._view_menu(menu, view_key, int(acc_id))
         if menu.actions():
             menu.exec(self.tree.viewport().mapToGlobal(pos))
 
@@ -989,15 +1045,58 @@ class MainWindow(QMainWindow):
             menu.addAction(self._action("只在本机隐藏（不动服务器）",
                                         lambda *_: self._hide_folder(folder_id)))
 
-    def _view_menu(self, menu: QMenu, view: str):
+    def _view_menu(self, menu: QMenu, view: str, account_id: int | None = None):
         label = next((lab for key, lab, _g in VIEWS if key == view), view)
-        menu.addAction(self._action("全标已读", lambda *_: self._bulk_seen(view=view)))
+        acc = self.store.account(account_id) if account_id else None
+        who = f"「{acc['email']}」的" if acc else f"「{label}」里的"
+        menu.addAction(self._action("全标已读", lambda *_: self._bulk_seen(
+            view=view, account_id=account_id)))
         if view in ("junk", "trash"):
             menu.addAction(self._action("全部清空…", lambda *_: self._bulk_clear(
-                view=view, label=f"「{label}」里的全部邮件", purge=True)))
+                view=view, account_id=account_id, label=who + "全部邮件", purge=True)))
         menu.addSeparator()
-        menu.addAction(self._action("新建文件夹…", lambda *_: self._new_folder(None)))
-        menu.addAction(self._action("执行自动分类规则", lambda *_: self._run_rules(view=view)))
+        if account_id:
+            menu.addAction(self._action(f"看所有邮箱的「{label}」", lambda *_: self._select_view(view)))
+        else:
+            sub = menu.addMenu("只看某个邮箱")
+            by_acc = self.store.view_count_by_account(view, unread_only=False)
+            for a in self.store.accounts():
+                n = int(by_acc.get(int(a["id"]), 0) or 0)
+                act = sub.addAction(f"{a['email']}" + (f"（{n}）" if n else ""))
+                act.setIcon(dot_icon(a["color"] or self.p["accent"], 10))
+                act.triggered.connect(lambda _checked=False, key=view, aid=int(a["id"]):
+                                      self._select_view_account(key, aid))
+            if view != "inbox_all":
+                menu.addAction(self._action("展开 / 收起各邮箱", lambda *_: self._toggle_view_expanded(view)))
+        menu.addSeparator()
+        menu.addAction(self._action("新建文件夹…", lambda *_: self._new_folder(account_id)))
+        if account_id is None:
+            menu.addAction(self._action("执行自动分类规则", lambda *_: self._run_rules(view=view)))
+
+    def _select_view(self, view: str):
+        """回到「所有邮箱」范围的某个聚合视图。"""
+        self.current_view = view
+        self.current_folder_id = None
+        self.current_account_id = None
+        self.reload_sidebar()
+        self.reload_messages()
+
+    def _select_view_account(self, view: str, account_id: int):
+        """同一聚合视图只看某一个邮箱（等于点开了那一行下面的子项）。"""
+        self.current_view = view
+        self.current_folder_id = None
+        self.current_account_id = int(account_id)
+        self._expanded_views.add(view)
+        self.reload_sidebar()
+        self.reload_messages()
+
+    def _toggle_view_expanded(self, view: str):
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            data = item.data(0, Qt.ItemDataRole.UserRole)
+            if data and data[0] == "view" and data[1] == view:
+                item.setExpanded(not item.isExpanded())
+                return
 
     # ------------------------------------------------------------ 侧栏动作
     def _copy_text(self, text: str):
@@ -2441,7 +2540,7 @@ class MainWindow(QMainWindow):
                 self.list.setCurrentIndex(model.index(i, 0))
                 self.list.scrollTo(model.index(i, 0))
                 return
-        self.set_status("这封邮件不在当前列表里，先在侧栏选「全部邮件」再试")
+        self.set_status("这封邮件不在当前列表里，先在侧栏选「所有邮件」再试")
 
     def show_shortcuts(self):
         ShortcutsDialog(self).exec()

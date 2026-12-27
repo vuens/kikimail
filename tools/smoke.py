@@ -18,7 +18,7 @@ os.environ["KIKIMAIL_HOME"] = tempfile.mkdtemp(prefix="kikimail-smoke-")
 
 from PyQt6.QtCore import QCoreApplication, QPoint, Qt  # noqa: E402
 from PyQt6.QtGui import QFont  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QLabel, QMenu, QPushButton, QScrollArea  # noqa: E402
 
 from kikimail import lock, tts, urlsafe, workers  # noqa: E402
 from kikimail.db import Store  # noqa: E402
@@ -616,6 +616,29 @@ def main() -> int:
     # 云附件取回入口
     check("主窗口能从云附件取回", hasattr(win, "fetch_cloud_attachment"))
     check("workers 有 fetch_cloud_file", hasattr(workers, "fetch_cloud_file"))
+
+    # 快捷视图（聚合视图）改成网易那种可点开的一行
+    view_items = {}
+    for i in range(win.tree.topLevelItemCount()):
+        it = win.tree.topLevelItem(i)
+        d = it.data(0, 0x0100)
+        if d and d[0] == "view":
+            view_items[d[1]] = it
+    check("快捷视图每行都换成线条图标",
+          bool(view_items) and all(not v.icon(0).isNull() for v in view_items.values()))
+    check("除常用收件箱外都能展开",
+          view_items.get("unread") is not None and view_items["unread"].childCount() > 0
+          and view_items.get("inbox_all") is not None and view_items["inbox_all"].childCount() == 0)
+    first_sub = view_items["unread"].child(0) if view_items.get("unread") else None
+    check("子项记的是「视图 + 账户」",
+          first_sub is not None and str(first_sub.data(0, 0x0100)[0]) == "view_acc",
+          str(first_sub.data(0, 0x0100)) if first_sub else "无子项")
+    menu6 = QMenu(win)
+    win._view_menu(menu6, "unread")
+    texts6 = [a.text() for a in menu6.actions() if a.text()]
+    check("视图右键能看到「只看某个邮箱」", any("只看某个邮箱" in t for t in texts6), str(texts6))
+    check("视图右键能展开 / 收起", any("展开" in t for t in texts6), str(texts6))
+    menu6.deleteLater()
 
     win.close()
     print()

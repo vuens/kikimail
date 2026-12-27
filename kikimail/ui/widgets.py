@@ -49,6 +49,83 @@ def dot_icon(color: str, size: int = 14) -> QIcon:
     return QIcon(pm)
 
 
+def line_icon(kind: str, color: str, size: int = 18) -> QIcon:
+    """侧栏聚合视图的线条图标：单色细线，跟网易邮箱大师「快捷视图」一个味道。
+
+    统一按 18×18 的坐标系画，再缩放到目标尺寸，2 倍图避免高分屏发虚。
+    """
+    pm = QPixmap(size * 2, size * 2)
+    pm.setDevicePixelRatio(2.0)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color))
+    pen.setWidthF(1.5)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.scale(size / 18.0, size / 18.0)
+
+    if kind == "inbox":
+        p.drawRoundedRect(QRectF(1.8, 4.4, 14.4, 10.0), 2.0, 2.0)
+        path = QPainterPath(QPointF(2.4, 5.8))
+        path.lineTo(9.0, 10.4)
+        path.lineTo(15.6, 5.8)
+        p.drawPath(path)
+    elif kind == "unread":
+        p.drawEllipse(QPointF(9.0, 9.0), 6.3, 6.3)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(9.0, 9.0), 2.5, 2.5)
+    elif kind == "todo":
+        p.drawRoundedRect(QRectF(2.6, 2.8, 12.8, 12.4), 2.4, 2.4)
+        path = QPainterPath(QPointF(5.8, 9.2))
+        path.lineTo(8.2, 11.6)
+        path.lineTo(12.4, 6.6)
+        p.drawPath(path)
+    elif kind == "flag":
+        p.drawLine(QPointF(5.2, 2.6), QPointF(5.2, 15.4))
+        path = QPainterPath(QPointF(5.2, 3.4))
+        path.lineTo(13.6, 3.4)
+        path.lineTo(13.6, 9.2)
+        path.lineTo(5.2, 9.2)
+        path.closeSubpath()
+        p.drawPath(path)
+    elif kind == "attach":
+        p.save()
+        p.translate(9.0, 9.0)
+        p.rotate(-38)
+        p.drawRoundedRect(QRectF(-1.9, -5.6, 3.8, 11.2), 1.9, 1.9)
+        p.drawRoundedRect(QRectF(1.0, -2.4, 2.6, 5.0), 1.3, 1.3)
+        p.restore()
+    elif kind == "clock":
+        p.drawEllipse(QPointF(9.0, 9.0), 6.4, 6.4)
+        p.drawLine(QPointF(9.0, 5.2), QPointF(9.0, 9.0))
+        p.drawLine(QPointF(9.0, 9.0), QPointF(11.9, 10.6))
+    elif kind == "all":
+        p.drawRoundedRect(QRectF(2.0, 6.4, 14.0, 9.0), 1.8, 1.8)
+        p.drawLine(QPointF(4.2, 4.4), QPointF(13.8, 4.4))
+        p.drawLine(QPointF(6.2, 2.4), QPointF(11.8, 2.4))
+    elif kind == "junk":
+        p.drawEllipse(QPointF(9.0, 9.0), 6.6, 6.6)
+        p.drawLine(QPointF(5.0, 5.0), QPointF(13.0, 13.0))
+    elif kind == "trash":
+        p.drawLine(QPointF(3.2, 5.4), QPointF(14.8, 5.4))
+        p.drawLine(QPointF(7.4, 2.9), QPointF(10.6, 2.9))
+        path = QPainterPath(QPointF(5.2, 5.4))
+        path.lineTo(6.2, 15.0)
+        path.lineTo(11.8, 15.0)
+        path.lineTo(12.8, 5.4)
+        p.drawPath(path)
+        p.drawLine(QPointF(7.9, 8.0), QPointF(8.2, 12.6))
+        p.drawLine(QPointF(10.1, 8.0), QPointF(9.8, 12.6))
+    else:
+        p.drawEllipse(QPointF(9.0, 9.0), 6.0, 6.0)
+    p.end()
+    return QIcon(pm)
+
+
 def badge_icon(count: int, size: int = 64) -> QIcon:
     """托盘图标：右下角叠未读数；count<=0 时返回普通图标。"""
     base = app_icon(size).pixmap(size, size)
@@ -221,6 +298,9 @@ class AccountTree(QTreeWidget):
     def _on_handle(self, pos) -> bool:
         item = self.itemAt(pos)
         if item is None or item.parent() is not None:
+            return False
+        if item.icon(2).isNull():
+            # 只有账户行行尾画了 ⋮⋮ 把手；聚合视图行没有，别把它的数字格当把手
             return False
         return self._handle_rect(item).contains(pos)
 
