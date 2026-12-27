@@ -13,6 +13,27 @@ import os
 import sys
 
 
+def _ask_pin(store) -> bool:
+    """启动时的安全锁：输错 3 次就退出。开机自启（--minimized）不拦，免得开机被卡住。"""
+    from PyQt6.QtWidgets import QInputDialog, QLineEdit, QMessageBox
+
+    from . import lock
+
+    for attempt in range(3):
+        pin, ok = QInputDialog.getText(None, "应用安全锁", "输入启动 PIN：",
+                                       QLineEdit.EchoMode.Password)
+        if not ok:
+            return False
+        if lock.verify(store, pin):
+            return True
+        left = 2 - attempt
+        if left <= 0:
+            QMessageBox.warning(None, "已锁定", "PIN 连续输错 3 次，程序退出。")
+            return False
+        QMessageBox.warning(None, "PIN 不对", f"还可以再试 {left} 次。")
+    return False
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="kikimail", description="KikiMail 多账户邮件客户端")
     parser.add_argument("--demo", action="store_true", help="使用演示数据启动")
@@ -73,6 +94,12 @@ def main(argv=None) -> int:
         from .demo import seed
 
         seed(store)
+
+    from . import lock, netproxy
+
+    netproxy.install(store)          # 按设置给 urllib 类请求挂代理
+    if not args.minimized and lock.enabled(store) and not _ask_pin(store):
+        return 1
 
     mode = args.theme or store.get_setting("theme", theme.DEFAULT_MODE)
     store.normalize_account_colors()

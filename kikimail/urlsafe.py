@@ -222,10 +222,17 @@ def merge_cloud(rows: list[dict], cloud: dict) -> list[dict]:
 
 
 def check_text(text: str, store=None, use_cloud: bool = True) -> list[dict]:
-    """正文 → 逐条链接的检测结果。store 用来读 BOCE key，没有就只跑本地规则。"""
+    """正文 → 逐条链接的检测结果。
+
+    设置里关掉本地规则就整项不干活；云查还要额外勾上「查 QQ / 微信拦截」并填了 key。
+    """
+    if store is not None and store.get_setting("urlsafe_enabled", "1") != "1":
+        return []
     urls = extract_links(text)
     rows = [check_local(u) for u in urls]
     if not use_cloud or store is None or not rows:
+        return rows
+    if store.get_setting("urlsafe_cloud", "0") != "1":
         return rows
     key = (store.get_setting("boce_key", "") or "").strip()
     if not key:

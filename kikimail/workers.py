@@ -170,7 +170,9 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
                 if is_new:
                     result["new"] += 1
                     if info["id"] not in muted_folders:
-                        result["new_notify"] += 1
+                        only_inbox = store.get_setting("notify_only_inbox", "1") == "1"
+                        if (not only_inbox) or info["role"] == "inbox":
+                            result["new_notify"] += 1
                     if info["role"] == "inbox":
                         code = otp.extract_code(meta["subject"])
                         if not code and otp_budget > 0 and int(h["size"] or 0) < 3 << 20:
@@ -392,8 +394,31 @@ def dav_client(store):
     url = (store.get_setting("webdav_url", "") or "").strip()
     if not url:
         raise MailError("还没配 WebDAV：系统设置 → WebDAV 同步，填服务器地址和账号后再用云附件")
-    return WebDavClient(url, store.get_setting("webdav_user", ""),
-                        store.get_setting("webdav_pass", ""))
+    skip = store.get_setting("webdav_no_password", "0") == "1"
+    return WebDavClient(url,
+                        "" if skip else store.get_setting("webdav_user", ""),
+                        "" if skip else store.get_setting("webdav_pass", ""))
+
+
+def dav_quota(store) -> dict:
+    """查远端空间占用，给「云附件空间」顶上的用量条用。"""
+    from .webdav import WebDavError
+
+    client = dav_client(store)
+    try:
+        return client.quota(store.get_setting("webdav_folder", "KikiMail"))
+    except WebDavError as exc:
+        raise MailError(str(exc)) from exc
+
+
+def append_cloud_note(store, msg_id: int, url: str, name: str = "") -> str:
+    """把云附件链接补进邮件备注；同一行已经写过就不重复写。"""
+    old = store.note_of(int(msg_id)) or ""
+    line = f"云附件·{name}：{url}" if name else f"云附件：{url}"
+    if line in old:
+        return old
+    text = f"{old}\n{line}".strip() if old else line
+    return store.set_note(int(msg_id), text)
 
 
 def cloud_dir(store) -> str:
@@ -453,6 +478,8 @@ def upload_attachment_to_cloud(store, msg_id: int, index: int, progress=None) ->
     url = client.share_url(remote, store.get_setting("webdav_public_base", ""))
     rec = store.add_cloud_file(int(msg_id), name, len(data), remote, url,
                                int(row["account_id"] or 0))
+    if store.get_setting("cloud_note_auto", "1") == "1":
+        append_cloud_note(store, int(msg_id), url, name)
     return {"record": rec, "name": name, "size": len(data), "remote": remote, "url": url}
 
 
@@ -489,6 +516,8 @@ def upload_all_attachments_to_cloud(store, msg_id: int, progress=None) -> dict:
         url = client.share_url(remote, store.get_setting("webdav_public_base", ""))
         rec = store.add_cloud_file(int(msg_id), name, len(data), remote, url,
                                    int(row["account_id"] or 0))
+        if store.get_setting("cloud_note_auto", "1") == "1":
+            append_cloud_note(store, int(msg_id), url, name)
         saved.append({"record": rec, "name": name, "size": len(data),
                       "remote": remote, "url": url})
     if not saved:

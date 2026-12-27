@@ -1558,6 +1558,113 @@ def test_cloud_and_urlsafe():
           str(rows4))
 
 
+def test_p3_and_dark():
+    print("▶ test_p3_and_dark")
+    import http.server
+    import threading
+
+    from kikimail import lock, netproxy, urlsafe, workers
+    from kikimail.ui import theme
+    from kikimail.ui.widgets import wrap_body
+    from kikimail.webdav import WebDavClient, WebDavError
+
+    store = Store(pathlib.Path(tempfile.mkdtemp()) / "p3.db")
+    acc = store.save_account({"email": "c@d.com", "imap_host": "i", "smtp_host": "s"})
+    folder = store.ensure_folder(acc, "收件箱", "收件箱", "inbox")
+    msg_id, _ = store.upsert_message({
+        "account_id": acc, "folder_id": folder, "uid": 7, "message_id": "<p3@d>",
+        "subject": "P3", "from_addr": "q@w.com", "date_ts": 1700000000, "size": 1,
+    })
+
+    # --- 安全锁
+    check("默认没开锁", not lock.enabled(store))
+    try:
+        lock.set_pin(store, "12")
+        check("太短的 PIN 要被拒绝", False)
+    except ValueError as exc:
+        check("太短的 PIN 要被拒绝", "4 位" in str(exc), str(exc))
+    lock.set_pin(store, "2468")
+    check("设了 PIN 就是开着", lock.enabled(store))
+    check("PIN 对了", lock.verify(store, "2468"))
+    check("PIN 错了", not lock.verify(store, "1357"))
+    raw = store.get_setting("lock_pin", "")
+    check("PIN 不存明文", "2468" not in raw and "$" in raw, raw[:12])
+    lock.clear(store)
+    check("清掉之后不再拦", not lock.enabled(store) and lock.verify(store, "随便"))
+
+    # --- 代理
+    store.set_setting("proxy_url", "http://127.0.0.1:7890")
+    check("代理地址读得出来", netproxy.proxy_url(store) == "http://127.0.0.1:7890")
+    check("装代理不报错", netproxy.install(store) == "http://127.0.0.1:7890")
+    store.set_setting("proxy_url", "")
+    netproxy.install(store)
+    check("留空回直连", netproxy.proxy_url(store) == "")
+
+    # --- 链接安全的两个开关
+    store.set_setting("urlsafe_cloud", "0")
+    store.set_setting("urlsafe_enabled", "0")
+    check("关掉本地规则就不干活", urlsafe.check_text("<a href='https://x.com'>x</a>", store) == [])
+    store.set_setting("urlsafe_enabled", "1")
+    rows = urlsafe.check_text("<a href='https://x.com'>x</a>", store)
+    check("打开本地规则又干活", len(rows) == 1, str(len(rows)))
+    store.set_setting("urlsafe_cloud", "1")
+    store.set_setting("boce_key", "")
+    rows2 = urlsafe.check_text("<a href='https://x.com'>x</a>", store)
+    check("勾了云查但没 key 时只跑本地、不报错", len(rows2) == 1 and not rows2[0].get("error"),
+          str(rows2[0].get("error")))
+    store.set_setting("urlsafe_cloud", "0")
+
+    # --- 云附件链接自动写进备注（幂等）
+    store.set_setting("cloud_note_auto", "1")
+    store.set_note(msg_id, "原备注")
+    first = workers.append_cloud_note(store, msg_id, "https://dav/x.pdf", "x.pdf")
+    check("备注里写进了云附件链接", "https://dav/x.pdf" in first, first)
+    check("原备注还在", "原备注" in first, first)
+    again = workers.append_cloud_note(store, msg_id, "https://dav/x.pdf", "x.pdf")
+    check("同一个链接不重复写", again.count("https://dav/x.pdf") == 1, again)
+
+    # --- WebDAV 空间配额（本地起个假服务器回 PROPFIND）
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_PROPFIND(self):
+            body = (b'<?xml version="1.0" encoding="utf-8"?>'
+                    b'<d:multistatus xmlns:d="DAV:"><d:response><d:propstat><d:prop>'
+                    b'<d:quota-used-bytes>1048576</d:quota-used-bytes>'
+                    b'<d:quota-available-bytes>31457280</d:quota-available-bytes>'
+                    b'</d:prop></d:propstat></d:response></d:multistatus>')
+            self.send_response(207)
+            self.send_header("Content-Type", "application/xml")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    client = WebDavClient(f"http://127.0.0.1:{server.server_port}/")
+    info = client.quota("")
+    check("解析服务器空间：已用", info["used"] == 1048576, str(info))
+    check("解析服务器空间：剩余", info["available"] == 31457280, str(info))
+    check("解析服务器空间：总共 = 已用 + 剩余", info["total"] == 1048576 + 31457280, str(info))
+    server.shutdown()
+
+    store.set_setting("webdav_url", "")
+    try:
+        workers.dav_client(store)
+        check("没配 WebDAV 时要给出人话提示", False)
+    except Exception as exc:
+        check("没配 WebDAV 时要给出人话提示", "WebDAV" in str(exc), str(exc))
+
+    # --- 暗黑正文：压掉邮件自带的深色字和白底
+    dark = wrap_body("<p style='color:#000'>黑字</p>", theme.resolve("dark"))
+    check("暗黑时注入强制字色", "!important" in dark and "color:" in dark)
+    check("暗黑时压掉邮件白底", "background-color: transparent" in dark)
+    check("暗黑时链接仍用强调色", "a, a span" in dark)
+    light = wrap_body("<p style='color:#000'>黑字</p>", theme.resolve("light"))
+    check("浅色模式不动原样式", "!important" not in light)
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
@@ -1566,7 +1673,7 @@ def main() -> int:
                test_sync_span_and_flags, test_translate, test_thread_view, test_device_flow,
                test_body_prefetch, test_account_order, test_folder_display,
                test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
-               test_p4_extras, test_cloud_and_urlsafe):
+               test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark):
         print(f"▶ {fn.__name__}")
         fn()
     print()

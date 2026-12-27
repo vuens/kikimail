@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .. import backup, oauth, rulepack, secret, urlsafe, workers
+from .. import backup, lock, netproxy, oauth, rulepack, secret, urlsafe, workers
 from ..config import DEFAULT_COLORS, PROVIDERS, guess_provider, pick_account_color
 from ..mailparse import fmt_full_date
 from ..netmail import ROLE_LABEL
@@ -2060,9 +2060,18 @@ class PreferencesDialog(QDialog):
         self.store = store
         self.setWindowTitle("系统设置 · " + APP_NAME)
         self.setMinimumWidth(520)
+        self.resize(600, 640)
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 16)
         root.setSpacing(10)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._holder = QWidget()
+        holder_layout = QVBoxLayout(self._holder)
+        holder_layout.setContentsMargins(0, 0, 8, 0)
+        holder_layout.setSpacing(10)
 
         form = QFormLayout()
         form.setSpacing(10)
@@ -2102,18 +2111,67 @@ class PreferencesDialog(QDialog):
         form.addRow("配色方案", self.variant)
 
         # 链接安全检查：本地规则免费；填了 BOCE 的 key 才查 QQ / 微信拦截
+        self.urlsafe_local = QCheckBox("启用本地规则（不联网）")
+        self.urlsafe_local.setChecked(self.store.get_setting("urlsafe_enabled", "1") == "1")
+        self.urlsafe_cloud = QCheckBox("再查 QQ / 微信拦截（BOCE，按次计费）")
+        self.urlsafe_cloud.setChecked(self.store.get_setting("urlsafe_cloud", "0") == "1")
+        form.addRow("链接安全检查", self.urlsafe_local)
+        form.addRow("", self.urlsafe_cloud)
         self.boce_key = QLineEdit(self.store.get_setting("boce_key", ""))
         self.boce_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.boce_key.setPlaceholderText("可选：boce.com 申请后填这里，留空就只跑本地规则")
-        self.boce_key.setToolTip("BOCE（拨测）的 API Key。填了才会把邮件里的域名送去查「QQ 拦截 / 微信拦截」，"
-                                 "按次扣波点（10 波点 ≈ 0.02 元/域名）；不填就只跑本地规则，不联网。")
-        form.addRow("链接安全检查", self.boce_key)
+        self.boce_key.setToolTip("BOCE（拨测）的 API Key。勾了上面那项才会把邮件里的域名送去查"
+                                 "「QQ 拦截 / 微信拦截」，按次扣波点；不勾就只跑本地规则，不联网。")
+        form.addRow("BOCE key", self.boce_key)
 
-        root.addLayout(form)
+        # 云附件
+        self.cloud_note = QCheckBox("上传后把链接自动写进邮件备注")
+        self.cloud_note.setChecked(self.store.get_setting("cloud_note_auto", "1") == "1")
+        form.addRow("云附件", self.cloud_note)
+
+        # 通知细分
+        self.notify_inbox = QCheckBox("只通知「常用收件箱」里的新邮件")
+        self.notify_inbox.setChecked(self.store.get_setting("notify_only_inbox", "1") == "1")
+        form.addRow("通知范围", self.notify_inbox)
+        self.notify_sound = QCheckBox("新邮件提示音")
+        self.notify_sound.setChecked(self.store.get_setting("notify_sound", "1") == "1")
+        form.addRow("", self.notify_sound)
+        self.quiet_from = QLineEdit(self.store.get_setting("notify_quiet_from", ""))
+        self.quiet_from.setPlaceholderText("如 22:00，留空不启用")
+        self.quiet_to = QLineEdit(self.store.get_setting("notify_quiet_to", ""))
+        self.quiet_to.setPlaceholderText("如 07:00")
+        quiet_row = QHBoxLayout()
+        quiet_row.setSpacing(8)
+        quiet_row.addWidget(self.quiet_from, 1)
+        quiet_row.addWidget(QLabel("到"))
+        quiet_row.addWidget(self.quiet_to, 1)
+        form.addRow("勿扰时段", self._wrap(quiet_row))
+
+        # 网络代理（只作用于 HTTP 类请求：WebDAV、翻译、链接检测、OAuth）
+        self.proxy = QLineEdit(self.store.get_setting("proxy_url", ""))
+        self.proxy.setPlaceholderText("http://127.0.0.1:7890，留空直连")
+        self.proxy.setToolTip("只影响 HTTP(S) 请求（WebDAV、翻译、链接安全检测、OAuth）。"
+                              "收信/发信走系统网络，要用代理得在系统或路由器上设。")
+        form.addRow("网络代理", self.proxy)
+
+        # 应用安全锁
+        lock_row = QHBoxLayout()
+        lock_row.setSpacing(8)
+        self.lock_btn = QPushButton("设置启动 PIN…")
+        self.lock_btn.setMinimumHeight(32)
+        self.lock_btn.clicked.connect(self.on_lock_pin)
+        lock_row.addWidget(self.lock_btn)
+        self.lock_state = QLabel("")
+        self.lock_state.setObjectName("sub")
+        lock_row.addWidget(self.lock_state, 1)
+        self._refresh_lock_state()
+        form.addRow("应用安全锁", self._wrap(lock_row))
+
+        holder_layout.addLayout(form)
         tip = QLabel("提示：撤销发送只在本机生效——延迟期间邮件还没连服务器，点「撤销」等于没发。")
         tip.setObjectName("sub")
         tip.setWordWrap(True)
-        root.addWidget(tip)
+        holder_layout.addWidget(tip)
 
         oauth_row = QHBoxLayout()
         webdav_btn = QPushButton("WebDAV 同步…")
@@ -2125,7 +2183,11 @@ class PreferencesDialog(QDialog):
         oauth_tip.setObjectName("sub")
         oauth_tip.setWordWrap(True)
         oauth_row.addWidget(oauth_tip, 1)
-        root.addLayout(oauth_row)
+        holder_layout.addLayout(oauth_row)
+        holder_layout.addStretch(1)
+
+        scroll.setWidget(self._holder)
+        root.addWidget(scroll, 1)
 
         btns = QHBoxLayout()
         btns.addStretch(1)
@@ -2137,6 +2199,54 @@ class PreferencesDialog(QDialog):
         btns.addWidget(cancel)
         btns.addWidget(ok)
         root.addLayout(btns)
+
+    @staticmethod
+    def _wrap(layout) -> QWidget:
+        box = QWidget()
+        box.setLayout(layout)
+        layout.setContentsMargins(0, 0, 0, 0)
+        return box
+
+    # --- 应用安全锁
+    def _refresh_lock_state(self):
+        on = lock.enabled(self.store)
+        self.lock_state.setText("已开启：启动时要输 PIN" if on else "未开启")
+        self.lock_btn.setText("修改 / 关闭 PIN…" if on else "设置启动 PIN…")
+
+    def on_lock_pin(self):
+        if lock.enabled(self.store):
+            pin, ok = QInputDialog.getText(self, "关闭 / 修改启动 PIN",
+                                           "先输当前 PIN（留空＝直接关闭）：",
+                                           QLineEdit.EchoMode.Password)
+            if not ok:
+                return
+            if not pin:
+                lock.clear(self.store)
+                self._refresh_lock_state()
+                QMessageBox.information(self, "已关闭", "启动 PIN 已关闭，下次直接进主界面。")
+                return
+            if not lock.verify(self.store, pin):
+                QMessageBox.warning(self, "PIN 不对", "当前 PIN 不正确，没做任何改动。")
+                return
+        pin, ok = QInputDialog.getText(self, "设置启动 PIN", "新的 PIN（至少 4 位）：",
+                                       QLineEdit.EchoMode.Password)
+        if not ok or not pin:
+            return
+        again, ok2 = QInputDialog.getText(self, "确认 PIN", "再输一遍：",
+                                          QLineEdit.EchoMode.Password)
+        if not ok2:
+            return
+        if pin != again:
+            QMessageBox.warning(self, "两次不一致", "两次输入不一样，没保存。")
+            return
+        try:
+            lock.set_pin(self.store, pin)
+        except ValueError as exc:
+            QMessageBox.warning(self, "PIN 太短", str(exc))
+            return
+        self._refresh_lock_state()
+        QMessageBox.information(self, "已开启",
+                                "下次启动要先输这个 PIN。忘了就在设置里用当前 PIN 关掉。")
 
     def _int(self, key: str, default: int) -> int:
         try:
@@ -2171,6 +2281,15 @@ class PreferencesDialog(QDialog):
         self.store.set_setting("sync_on_start", "1" if self.sync_start.isChecked() else "0")
         self.store.set_setting("theme_variant", str(self.variant.currentData() or theme.DEFAULT_VARIANT))
         self.store.set_setting("boce_key", (self.boce_key.text() or "").strip())
+        self.store.set_setting("urlsafe_enabled", "1" if self.urlsafe_local.isChecked() else "0")
+        self.store.set_setting("urlsafe_cloud", "1" if self.urlsafe_cloud.isChecked() else "0")
+        self.store.set_setting("cloud_note_auto", "1" if self.cloud_note.isChecked() else "0")
+        self.store.set_setting("notify_only_inbox", "1" if self.notify_inbox.isChecked() else "0")
+        self.store.set_setting("notify_sound", "1" if self.notify_sound.isChecked() else "0")
+        self.store.set_setting("notify_quiet_from", (self.quiet_from.text() or "").strip())
+        self.store.set_setting("notify_quiet_to", (self.quiet_to.text() or "").strip())
+        self.store.set_setting("proxy_url", (self.proxy.text() or "").strip())
+        netproxy.install(self.store)
         self.applied.emit()
         self.accept()
 
@@ -2497,6 +2616,10 @@ class WebDavDialog(QDialog):
         saved_pass = self.store.get_setting("webdav_pass", "")
         if saved_pass:
             self.password.setPlaceholderText("已保存，留空表示不改")
+        self.no_password = QCheckBox("服务器不需要密码（同步时不发送认证信息）")
+        self.no_password.setToolTip("勾上之后不再发 Authorization：适合局域网里开了匿名读写的 WebDAV，"
+                                   "或者只想上传、不想在本机存密码的情况。")
+        self.no_password.setChecked(self.store.get_setting("webdav_no_password", "0") == "1")
         self.folder = QLineEdit(self.store.get_setting("webdav_folder", "KikiMail"))
         self.folder.setPlaceholderText("远端目录，例如 KikiMail")
         folder_row = QHBoxLayout()
@@ -2509,7 +2632,8 @@ class WebDavDialog(QDialog):
 
         form.addRow("服务器地址", self.url)
         form.addRow("用户名", self.user)
-        form.addRow("密码", self.password)
+        form.addRow("密码（可选）", self.password)
+        form.addRow("", self.no_password)
         form.addRow("远端文件夹", self._wrap(folder_row))
 
         self.cloud_folder = QLineEdit(self.store.get_setting("webdav_cloud_folder", "cloud"))
@@ -2566,13 +2690,16 @@ class WebDavDialog(QDialog):
 
     # --- 读取界面上的设置
     def _password(self) -> str:
+        if self.no_password.isChecked():
+            return ""
         typed = self.password.text()
         if typed:
             return typed
         return self.store.get_setting("webdav_pass", "")
 
     def _client(self):
-        return WebDavClient(self.url.text().strip(), self.user.text().strip(), self._password())
+        user = "" if self.no_password.isChecked() else self.user.text().strip()
+        return WebDavClient(self.url.text().strip(), user, self._password())
 
     def _folder_path(self) -> str:
         return (self.folder.text() or "").strip().strip("/")
@@ -2583,7 +2710,11 @@ class WebDavDialog(QDialog):
     def _save_settings(self):
         self.store.set_setting("webdav_url", self.url.text().strip())
         self.store.set_setting("webdav_user", self.user.text().strip())
-        if self.password.text():
+        skip = self.no_password.isChecked()
+        self.store.set_setting("webdav_no_password", "1" if skip else "0")
+        if skip:
+            self.store.set_setting("webdav_pass", "")
+        elif self.password.text():
             self.store.set_setting("webdav_pass", self.password.text())
         self.store.set_setting("webdav_folder", self._folder_path())
         self.store.set_setting("webdav_cloud_folder",
@@ -3014,6 +3145,11 @@ class CloudFilesDialog(QDialog):
         tip.setWordWrap(True)
         root.addWidget(tip)
 
+        self.quota_label = QLabel("")
+        self.quota_label.setObjectName("sub")
+        self.quota_label.setWordWrap(True)
+        root.addWidget(self.quota_label)
+
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["上传时间", "文件", "大小", "来自哪封邮件", "链接"])
         self.table.verticalHeader().setVisible(False)
@@ -3038,11 +3174,14 @@ class CloudFilesDialog(QDialog):
         b_open.clicked.connect(self.on_open)
         b_down = QPushButton("下载到本机…")
         b_down.clicked.connect(self.on_download)
+        b_quota = QPushButton("查服务器空间")
+        b_quota.clicked.connect(self.on_quota)
         b_del = QPushButton("从云端删除")
         b_del.clicked.connect(self.on_delete)
         btns.addWidget(b_copy)
         btns.addWidget(b_open)
         btns.addWidget(b_down)
+        btns.addWidget(b_quota)
         btns.addStretch(1)
         btns.addWidget(b_del)
         close = QPushButton("关闭")
@@ -3073,6 +3212,29 @@ class CloudFilesDialog(QDialog):
         if idx < 0 or idx >= len(getattr(self, "rows", [])):
             return {}
         return self.rows[idx]
+
+    def on_quota(self):
+        """查远端空间：放到后台跑，别把界面卡住。"""
+        if self.store.get_setting("webdav_url", "") == "":
+            self.quota_label.setText("⚠ 还没配 WebDAV，先在「系统设置 → WebDAV 同步」填服务器")
+            return
+        self.quota_label.setText("正在查服务器空间…")
+        task = workers.submit(workers.dav_quota, self.store)
+        self._quota_task = task
+
+        def on_done(info):
+            self.quota_label.setText(
+                f"服务器空间：已用 {_human_size(int(info.get('used') or 0))}，"
+                f"剩余 {_human_size(int(info.get('available') or 0))}，"
+                f"共 {_human_size(int(info.get('total') or 0))}")
+            self._quota_task = None
+
+        def on_fail(msg):
+            self.quota_label.setText(f"⚠ 查不到服务器空间：{msg}")
+            self._quota_task = None
+
+        task.signals.done.connect(on_done)
+        task.signals.failed.connect(on_fail)
 
     # --- 动作
     def on_copy(self):

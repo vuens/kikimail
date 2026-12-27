@@ -22,6 +22,12 @@ _PROPFIND_BODY = (
     b'<d:getlastmodified/></d:prop></d:propfind>'
 )
 
+_QUOTA_BODY = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<d:propfind xmlns:d="DAV:"><d:prop><d:quota-available-bytes/>'
+    b'<d:quota-used-bytes/></d:prop></d:propfind>'
+)
+
 
 class WebDavClient:
     def __init__(self, base_url: str, username: str = "", password: str = "", timeout: int = 30):
@@ -122,6 +128,34 @@ class WebDavClient:
             return self.url(path)
         quoted = "/".join(urllib.parse.quote(seg) for seg in (path or "").strip("/").split("/"))
         return f"{base}/{quoted}" if quoted else base
+
+    def quota(self, path: str = "") -> dict:
+        """查远端空间配额（大师空间那种"已用 / 剩余"）。
+
+        返回 {used, available, total}；服务器不报配额就抛错，界面上如实说"这台不给"。
+        """
+        with self._request("PROPFIND", path, data=_QUOTA_BODY,
+                           headers={"Depth": "0", "Content-Type": "application/xml"}) as resp:
+            raw = resp.read()
+        try:
+            root = ET.fromstring(raw)
+        except ET.ParseError as exc:
+            raise WebDavError("服务器返回的不是 XML，查不了空间") from exc
+        used = avail = None
+        for node in root.iter():
+            tag = node.tag.split("}")[-1].lower()
+            text = (node.text or "").strip()
+            if not text:
+                continue
+            if tag == "quota-used-bytes":
+                used = int(text) if text.isdigit() else None
+            elif tag == "quota-available-bytes":
+                avail = int(text) if text.isdigit() else None
+        if used is None and avail is None:
+            raise WebDavError("这台 WebDAV 没返回空间配额（多数坚果云/群晖支持，部分自建不支持）")
+        used = int(used or 0)
+        avail = int(avail or 0)
+        return {"used": used, "available": avail, "total": used + avail}
 
     def get(self, path: str) -> bytes:
         with self._request("GET", path) as resp:

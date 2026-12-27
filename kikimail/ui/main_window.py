@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (
     QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .. import autostart, threadview, translate, tts, urlsafe, workers
+from .. import autostart, lock, threadview, translate, tts, urlsafe, workers
 from ..config import (
     DEFAULT_GROUP_MODE, GROUP_MODE_KEYS, GROUP_MODE_LABELS, ROLE_ORDER, VIEWS, app_home,
 )
@@ -432,6 +432,7 @@ class MainWindow(QMainWindow):
 
         m_tool = bar.addMenu("工具")
         m_tool.addAction(self._action("系统设置…", self.show_preferences, "Ctrl+,"))
+        m_tool.addAction(self._action("立即锁定", self.lock_now, "Ctrl+L"))
         m_tool.addAction(self._action("附件中心…", self.show_attachments, "Ctrl+Shift+A"))
         m_tool.addAction(self._action("最近查看的邮件…", self.show_recent))
         m_tool.addAction(self._action("云附件空间…", self.show_cloud))
@@ -497,6 +498,7 @@ class MainWindow(QMainWindow):
         menu.addAction(self._action("收取全部", self.sync_all))
         menu.addAction(self._action("当前邮件标为已读", self.mark_current_read))
         menu.addAction(self._action("附件中心…", self.show_attachments))
+        menu.addAction(self._action("立即锁定", self.lock_now))
         menu.addSeparator()
         appearance = QMenu("外观风格", menu)
         for key, _label in theme.MODES:
@@ -2999,13 +3001,61 @@ class MainWindow(QMainWindow):
         if self._pending == 0:
             stamp = self.store.get_setting("last_sync", "")
             self.set_status(f"收取完成，新增 {self._new_total} 封（{stamp}）")
-            if self.tray is not None and self.store.get_setting("notify_tray", "1") == "1":
+            if self.tray is not None and self.store.get_setting("notify_tray", "1") == "1" \
+                    and not self._in_quiet_hours():
                 if self._codes:
                     self._notify_code()
                 elif self._new_notify:
                     self.notify("新邮件", f"收到 {self._new_notify} 封新邮件", 4000)
+                    if self.store.get_setting("notify_sound", "1") == "1":
+                        from PyQt6.QtWidgets import QApplication
+
+                        QApplication.beep()
             self._new_total = 0
             self._new_notify = 0
+
+    def _in_quiet_hours(self) -> bool:
+        """勿扰时段（支持跨零点，如 22:00 到 07:00）；留空表示不启用。"""
+        start = (self.store.get_setting("notify_quiet_from", "") or "").strip()
+        end = (self.store.get_setting("notify_quiet_to", "") or "").strip()
+        if not start or not end:
+            return False
+
+        def mins(text: str):
+            try:
+                hour, minute = text.split(":")
+                return (int(hour) % 24) * 60 + int(minute)
+            except (ValueError, AttributeError):
+                return None
+
+        begin, finish = mins(start), mins(end)
+        if begin is None or finish is None:
+            return False
+        now = time.localtime()
+        current = now.tm_hour * 60 + now.tm_min
+        if begin == finish:
+            return False
+        return (begin <= current or current < finish) if begin > finish else (begin <= current < finish)
+
+    def lock_now(self):
+        """手动锁定：藏起窗口，输对 PIN 才回来（Ctrl+L）。"""
+        if not lock.enabled(self.store):
+            QMessageBox.information(self, "还没设 PIN",
+                                    "先到「系统设置 → 应用安全锁」设一个启动 PIN，再用立即锁定。")
+            return
+        self.hide()
+        if self.tray is not None:
+            self.tray.setToolTip(f"{APP_NAME_CN} · 已锁定")
+        pin, ok = QInputDialog.getText(None, "已锁定", "输入 PIN 解锁：",
+                                       QLineEdit.EchoMode.Password)
+        if not ok or not lock.verify(self.store, pin):
+            QMessageBox.warning(None, "解锁失败", "PIN 不对，界面保持隐藏；从托盘「立即锁定」可以再试一次。")
+            return
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        if self.tray is not None:
+            self.tray.setToolTip(self.windowTitle())
 
     def _notify_code(self):
         """验证码邮件：右下角卡片直接把码亮出来，带一键复制。"""

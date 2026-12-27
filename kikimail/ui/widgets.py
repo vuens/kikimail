@@ -553,7 +553,10 @@ class MessageListView(QListView):
 
 
 def wrap_body(html: str, palette: dict) -> str:
-    """给正文套一层统一排版（阅读区和「导出长截图 / PDF」共用同一套样式）。"""
+    """给正文套一层统一排版（阅读区和「导出长截图 / PDF」共用同一套样式）。
+
+    暗黑模式必须压掉邮件自带的深色字和白底，否则「黑字 + 深色背景」字直接看不见。
+    """
     base = f"""
     <style>
       body {{ font-size: 14px; line-height: 1.6; color: {palette['text']}; }}
@@ -563,6 +566,17 @@ def wrap_body(html: str, palette: dict) -> str:
                     margin-left: 4px; padding-left: 10px; }}
       a {{ color: {palette['accent']}; }}
       pre {{ white-space: pre-wrap; }}
+    </style>
+    """
+    if palette.get("name") == "dark":
+        base += f"""
+    <style>
+      body, div, p, span, td, th, li, dl, dt, dd, font, h1, h2, h3, h4, h5, h6,
+      strong, b, em, i, u, small, label, center, section, article, header, footer, main
+        {{ color: {palette['text']} !important; }}
+      a, a span, a strong, a b, a em, a i, a u {{ color: {palette['accent']} !important; }}
+      blockquote, blockquote *, blockquote p {{ color: {palette['text_mid']} !important; }}
+      * {{ background-color: transparent !important; background-image: none !important; }}
     </style>
     """
     return base + html

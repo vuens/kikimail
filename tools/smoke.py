@@ -18,9 +18,9 @@ os.environ["KIKIMAIL_HOME"] = tempfile.mkdtemp(prefix="kikimail-smoke-")
 
 from PyQt6.QtCore import QCoreApplication, QPoint, Qt  # noqa: E402
 from PyQt6.QtGui import QFont  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QPushButton  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QPushButton, QScrollArea  # noqa: E402
 
-from kikimail import tts, urlsafe, workers  # noqa: E402
+from kikimail import lock, tts, urlsafe, workers  # noqa: E402
 from kikimail.db import Store  # noqa: E402
 from kikimail.demo import seed  # noqa: E402
 from kikimail.ui.dialogs import (  # noqa: E402
@@ -30,7 +30,7 @@ from kikimail.ui.dialogs import (  # noqa: E402
 from kikimail.ui import export, theme  # noqa: E402
 from kikimail.ui.main_window import MainWindow  # noqa: E402
 from kikimail.config import VIEWS  # noqa: E402
-from kikimail.ui.widgets import badge_icon  # noqa: E402
+from kikimail.ui.widgets import badge_icon, wrap_body  # noqa: E402
 
 OUT = ROOT / "docs" / "screenshots"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -531,6 +531,41 @@ def main() -> int:
           any(int(r["id"]) == int(rec_cloud["id"]) for r in listed), str(len(listed)))
     store.delete_cloud_file(int(rec_cloud["id"]))
     check("云附件记录能删掉", not store.cloud_files(mid))
+
+    print("▶ P4c：系统设置新项 / 安全锁 / 暗黑正文 / 云附件空间用量")
+    prefs4 = PreferencesDialog(store, win)
+    check("设置里能开关本地规则", hasattr(prefs4, "urlsafe_local"))
+    check("设置里能开关 QQ/微信云查", hasattr(prefs4, "urlsafe_cloud"))
+    check("BOCE key 位置留着", hasattr(prefs4, "boce_key"))
+    check("设置里有云附件写备注开关", hasattr(prefs4, "cloud_note"))
+    check("设置里有通知范围/提示音/勿扰时段",
+          hasattr(prefs4, "notify_inbox") and hasattr(prefs4, "notify_sound")
+          and hasattr(prefs4, "quiet_from") and hasattr(prefs4, "quiet_to"))
+    check("设置里有网络代理", hasattr(prefs4, "proxy"))
+    check("设置里有安全锁按钮", hasattr(prefs4, "lock_btn"))
+    check("设置窗口内容可滚动（不挤在一起）", prefs4.findChild(QScrollArea) is not None)
+    prefs4.close()
+
+    dav_dlg2 = WebDavDialog(store, win)
+    check("WebDAV 密码是可选（可不发认证）", hasattr(dav_dlg2, "no_password"))
+    dav_dlg2.close()
+
+    if not lock.enabled(store):
+        lock.set_pin(store, "2468")
+    check("安全锁开关能读能验", lock.enabled(store) and lock.verify(store, "2468")
+          and not lock.verify(store, "0000"))
+    lock.clear(store)
+    check("安全锁能关掉", not lock.enabled(store))
+
+    dark_html = wrap_body("<p style='color:#000'>正文</p>", theme.resolve("dark", win.variant))
+    check("暗黑正文压掉了深色字", "!important" in dark_html and "background-color: transparent" in dark_html)
+
+    cloud2 = CloudFilesDialog(store, win)
+    check("云附件空间有服务器用量提示位", hasattr(cloud2, "quota_label"))
+    check("云附件空间能查服务器空间", hasattr(cloud2, "on_quota"))
+    cloud2.close()
+
+    check("工具菜单有立即锁定", hasattr(win, "lock_now"))
 
     win.close()
     print()
