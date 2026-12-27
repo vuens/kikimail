@@ -185,7 +185,11 @@ def _boce(kind: str, hosts: list[str], key: str, timeout: int = 20) -> dict:
 
 
 def boce_check(hosts: list[str], key: str, timeout: int = 20) -> dict:
-    """查 QQ 与微信拦截，返回 {host: {"qq": 1|2|3, "wechat": 1|2|3}}。"""
+    """查 QQ / 微信拦截，返回 {host: {"qq": 0|1|2|3, "wechat": ..., "checked": [...]}}。
+
+    两个接口不必都申请：哪个报错（没申请、没额度）就跳过哪个，用另一个照常出结论，
+    checked 里只记真正查成功的，合并时按已查到的判「能正常打开」。
+    """
     key = (key or "").strip()
     if not key:
         raise UrlSafeError("没填 BOCE 的 key（到 boce.com 申请后填进设置）")
@@ -193,31 +197,41 @@ def boce_check(hosts: list[str], key: str, timeout: int = 20) -> dict:
     if not hosts:
         return {}
     hosts = hosts[:20]          # 接口一次最多 20 个域名
-    qq = _boce("qq", hosts, key, timeout)
-    wechat = _boce("wechat", hosts, key, timeout)
-    out: dict[str, dict] = {}
+    out: dict[str, dict] = {h: {"qq": 0, "wechat": 0} for h in hosts}
+    checked: list[str] = []
+    errors: list[str] = []
+    for kind, label in (("wechat", "微信"), ("qq", "QQ")):
+        try:
+            data = _boce(kind, hosts, key, timeout)
+        except UrlSafeError as exc:
+            errors.append(f"{label}接口：{exc}")
+            continue
+        checked.append(kind)
+        for host in hosts:
+            out[host][kind] = int(data.get(host) or 0)
+    if not checked:
+        raise UrlSafeError("；".join(errors) or "BOCE 没返回结果")
     for host in hosts:
-        out[host] = {"qq": int(qq.get(host) or 0), "wechat": int(wechat.get(host) or 0)}
+        out[host]["checked"] = checked
     return out
 
 
 def merge_cloud(rows: list[dict], cloud: dict) -> list[dict]:
-    """把云查结果合进本地结果：2=被拦截，1=正常。"""
+    """把云查结果合进本地结果：2=被拦截，1=正常。只查了一个接口也照样判。"""
+    names = {"qq": "QQ", "wechat": "微信"}
     for row in rows:
         info = cloud.get(row.get("host") or "")
         if not info:
             continue
         row["cloud"] = info
-        marks: list[str] = []
-        if info.get("qq") == 2:
-            marks.append("已被 QQ 拦截")
-        if info.get("wechat") == 2:
-            marks.append("已被微信拦截")
+        checked = info.get("checked") or [k for k in ("qq", "wechat") if info.get(k)]
+        marks = [f"已被 {names[k]} 拦截" for k in ("qq", "wechat") if info.get(k) == 2]
         if marks:
             row["level"] = RISK
             row["reasons"] = list(row.get("reasons") or []) + marks
-        elif info.get("qq") == 1 and info.get("wechat") == 1 and row["level"] == SAFE:
-            row["reasons"] = list(row.get("reasons") or []) + ["QQ / 微信都能正常打开"]
+        elif checked and all(info.get(k) == 1 for k in checked) and row["level"] == SAFE:
+            row["reasons"] = list(row.get("reasons") or []) + [
+                " / ".join(names[k] for k in checked) + " 能正常打开"]
     return rows
 
 

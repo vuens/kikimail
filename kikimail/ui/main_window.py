@@ -1154,14 +1154,19 @@ class MainWindow(QMainWindow):
         task = workers.submit(workers.delete_folder, self.store, int(folder_id))
         self._track(task)
         self.set_status(f"正在删除文件夹「{label}」…")
-        task.signals.done.connect(lambda _r: self._after_folder_deleted(label))
+        task.signals.done.connect(lambda r: self._after_folder_deleted(label, r))
         task.signals.failed.connect(lambda m: QMessageBox.warning(self, "删除文件夹失败", m))
 
-    def _after_folder_deleted(self, label: str):
+    def _after_folder_deleted(self, label: str, result: dict | None = None):
+        result = result or {}
         self.current_folder_id = None
         self.reload_sidebar()
         self.reload_messages()
-        self.set_status(f"已删除文件夹「{label}」")
+        if result.get("hidden"):
+            # 服务器不让删（Trash 子目录常见），已经改成只在本机隐藏
+            self.set_status(f"服务器不让删「{label}」，已改成本机隐藏（工具 → 恢复隐藏的文件夹可找回）")
+        else:
+            self.set_status(f"已删除文件夹「{label}」")
 
     def _toggle_folder_mute(self, folder_id: int):
         muted = folder_id in self.store.muted_folders()

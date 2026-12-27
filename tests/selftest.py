@@ -1701,6 +1701,23 @@ def test_1243():
     check("浅色：白字换成正文色", "#ffffff" not in out2 and light["text"] in out2, out2)
     check("浅色：深字保持原样", "color:#333" in out2, out2)
 
+    # --- 文件夹删除：主系统文件夹保护，服务器子文件夹放行（服务器不让删就退成本机隐藏）
+    f_sys = store.ensure_folder(acc, "INBOX", "收件箱", "inbox")
+    try:
+        workers.delete_folder(store, f_sys)
+        check("系统主文件夹仍然不给删", False)
+    except Exception as exc:
+        check("系统主文件夹仍然不给删", "系统文件夹" in str(exc), str(exc))
+    f_sub = store.ensure_folder(acc, "Deleted/Mailspring", "已删除 / Mailspring", "trash")
+    res_sub = workers.delete_folder(store, f_sub)
+    check("子文件夹不再被当成系统文件夹拒掉", "系统文件夹" not in str(res_sub.get("error") or ""),
+          str(res_sub))
+    check("服务器删不掉时退成本机隐藏", res_sub.get("hidden") is True, str(res_sub))
+    check("隐藏列表里记下了它", int(f_sub) in {int(x) for x in
+                                              (store.get_setting("hidden_folders", "") or "").split(",")
+                                              if x.strip().isdigit()},
+          store.get_setting("hidden_folders", ""))
+
     # --- 云附件取回（附件在服务器上过期了，也从自己的 WebDAV 拿回来）
     store.set_setting("webdav_url", "http://127.0.0.1:1/")
     rec = store.add_cloud_file(msg_id, "a.pdf", 3, "cloud/1_a.pdf", "http://x/a.pdf")
@@ -1730,6 +1747,30 @@ def test_1243():
     check("能从云端取回原件", target.read_bytes() == b"PDF", str(target))
     check("取回结果带大小", res.get("size") == 3, str(res))
     server.shutdown()
+
+    # --- BOCE 只申请一个接口（微信拦截）时也要能用
+    from kikimail import urlsafe
+
+    real_boce = urlsafe._boce
+
+    def fake_boce(kind, hosts, key, timeout=20):
+        if kind == "qq":
+            raise urlsafe.UrlSafeError("BOCE 报错：接口没有权限")
+        return {h: 1 for h in hosts}
+
+    urlsafe._boce = fake_boce
+    try:
+        info = urlsafe.boce_check(["a.com"], "k")
+        check("只申请微信接口也能出结果",
+              info["a.com"]["wechat"] == 1 and info["a.com"]["checked"] == ["wechat"], str(info))
+        row_tmp = [{"url": "https://a.com/x", "host": "a.com", "level": urlsafe.SAFE, "reasons": []}]
+        merged = urlsafe.merge_cloud(row_tmp, {"a.com": info["a.com"]})
+        check("只查了微信就按「微信 能正常打开」说",
+              any("微信" in r for r in merged[0]["reasons"]), str(merged[0]["reasons"]))
+        check("没查的 QQ 不会被说成正常",
+              not any("QQ" in r for r in merged[0]["reasons"]), str(merged[0]["reasons"]))
+    finally:
+        urlsafe._boce = real_boce
 
 
 def main() -> int:

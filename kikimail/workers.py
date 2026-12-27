@@ -1004,24 +1004,45 @@ def export_eml(store, msg_id: int, path: str) -> dict:
 def delete_folder(store, folder_id: int, progress=None) -> dict:
     """删一个自定义文件夹：先删服务器上的（IMAP DELETE），成功后才清本地。
 
-    系统文件夹（INBOX / 已删除 / 已发送 / 草稿 / 垃圾 / 存档 这类有 role 的）一律不删，
-    删了会把这个账户收信发信的正常路径弄坏。
+    系统主文件夹（INBOX / 已删除 / 已发送 / 草稿 / 垃圾 这类有 role 的）一律不删，
+    删了会把这个账户收信发信的正常路径弄坏。但服务器上的**子文件夹**
+    （如 Deleted/Mailspring、Deleted/Mailspring/Snoozed，名字里带 /）只是别的客户端
+    留下的空壳，允许删；服务器不让删就退成「只在本机隐藏」，让它从侧栏消失。
     """
     folder = store.folder(int(folder_id))
     if folder is None:
         raise MailError("文件夹不存在")
     role = (folder["role"] or "").strip()
-    if role and role != "custom":
+    name = folder["name"] or ""
+    is_sub = "/" in name
+    if role and role != "custom" and not is_sub:
         raise MailError("这是系统文件夹，不能删")
-    name = folder["name"]
     acc = dict(store.account(int(folder["account_id"])) or {})
     if not acc:
         raise MailError("账户不存在")
     acc["password"] = secret.decrypt(acc.get("secret") or "")
-    with ImapSession(acc) as sess:
-        sess.remove_folder(name)
-    info = store.remove_folder(int(folder_id))
-    return {"name": name, "removed": info.get("removed", 0)}
+
+    error = ""
+    removed_remote = False
+    try:
+        with ImapSession(acc) as sess:
+            sess.remove_folder(name)
+        removed_remote = True
+    except Exception as exc:                    # imaplib 的错五花八门，统一当"服务器不让删"
+        error = str(exc) or exc.__class__.__name__
+
+    if removed_remote or not is_sub:
+        if not removed_remote and error:
+            raise MailError(f"服务器不让删：{error}")
+        info = store.remove_folder(int(folder_id))
+        return {"name": name, "removed": info.get("removed", 0), "hidden": False, "error": error}
+
+    # 服务器拒绝删子文件夹：退成本机隐藏，侧栏里不再出现（邮件不动）
+    raw = store.get_setting("hidden_folders", "") or ""
+    ids = {int(x) for x in raw.split(",") if x.strip().lstrip("-").isdigit()}
+    ids.add(int(folder_id))
+    store.set_setting("hidden_folders", ",".join(str(i) for i in sorted(ids)))
+    return {"name": name, "removed": 0, "hidden": True, "error": error}
 
 
 def create_folder(store, account_id: int, name: str, progress=None) -> dict:

@@ -2117,6 +2117,9 @@ class PreferencesDialog(QDialog):
         self.urlsafe_local.setChecked(self.store.get_setting("urlsafe_enabled", "1") == "1")
         self.urlsafe_cloud = QCheckBox("再查 QQ / 微信拦截（BOCE，按次计费）")
         self.urlsafe_cloud.setChecked(self.store.get_setting("urlsafe_cloud", "0") == "1")
+        self.urlsafe_cloud.setToolTip(
+            "只申请了其中一个接口也能用：另一个会报错跳过，照常用查得到的判。\n"
+            "单价按「波点/域名/次」算，一封邮件里每个域名各扣一次。")
         form.addRow("链接安全检查", self.urlsafe_local)
         form.addRow("", self.urlsafe_cloud)
         self.boce_key = QLineEdit(self.store.get_setting("boce_key", ""))
