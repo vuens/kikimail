@@ -58,12 +58,19 @@ PROVIDERS: dict[str, dict] = {
                     "outlook.cn", "passport.com"),
         "need_secret": False,
         "help": (
-            "1. 打开 portal.azure.com →「应用注册」→ 新注册\n"
-            "2. 账户类型选「任何组织目录中的账户和个人 Microsoft 账户」\n"
-            "3. 重定向 URI 选「公共客户端/本机」→ 填 http://127.0.0.1\n"
-            "4. 「身份验证」里把「允许公共客户端流」打开\n"
-            "5. 把「应用程序(客户端) ID」填到这里，客户端密钥可留空\n"
-            "说明：个人账户必须走 OAuth，微软已停用基本认证。"
+            "个人 Microsoft 账户（live.com / outlook.com / hotmail.com / msn.com）已经不能"
+            "自己新建应用了：点「新注册」会弹出「在目录外部创建应用程序的功能已被弃用」。\n"
+            "两条路，任选其一：\n"
+            "① 用你账户里已有的应用（最省事）：打开控制台 →「应用注册」→ 点开任意一个已有应用"
+            "（如 wp mail gov）→「身份验证」→ 添加平台「移动和桌面应用程序」→ 勾选 "
+            "http://127.0.0.1 → 打开「允许公共客户端流」→ 回到「概述」复制"
+            "「应用程序(客户端) ID」填到上面；账户类型要能选「任何组织目录中的账户和个人 "
+            "Microsoft 账户」。\n"
+            "② 新要一个目录：加入 Microsoft 365 开发人员计划（免费沙盒，90 天可续）或注册 Azure "
+            "订阅，在拿到的新目录里按老办法「新注册」一个应用，同样的客户端 ID 填法。\n"
+            "两种都只要客户端 ID、密钥留空；有了 ID 之后添加邮箱就是弹微软登录页 → 点「接受」，"
+            "和网易邮箱大师那种一样，不用再碰控制台。\n"
+            "说明：个人账户必须走 OAuth，微软已停用基本认证（应用专用密码也不行）。"
         ),
         "console": "https://portal.azure.com/#blade/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/RegisteredApps",
     },
