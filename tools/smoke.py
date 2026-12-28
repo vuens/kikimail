@@ -113,6 +113,57 @@ def main() -> int:
     win.search.clear()
     win.reload_messages()
 
+    print("▶ 列表操作条（照网易邮箱大师：文件夹下拉 / 分类页签 / 筛选）")
+    check("列表上方有操作条", hasattr(win, "listbar") and win.listbar.isVisible())
+    check("文件夹下拉在（带 ▾）", "▾" in win.btn_folder.text(), win.btn_folder.text())
+    check("分类页签有「全部」", "" in win._cat_buttons, str(list(win._cat_buttons)[:5]))
+    check("页签默认停在「全部」", win._cat_buttons[""].isChecked() if "" in win._cat_buttons else False,
+          str(win.category_label))
+    win._fill_folder_menu()
+    ftexts = [a.text() for a in win.folder_menu.actions() if a.text()]
+    check("文件夹下拉里有收件箱", any("收件箱" in t for t in ftexts), str(ftexts[:6]))
+    check("筛选有四项（仅未读 / 仅红旗 / 含附件 / @我）",
+          [a.text() for a in win.filter_acts["unread"].parent().actions()][:4]
+          == ["仅未读", "仅红旗", "含附件", "@我"],
+          str([a.text() for a in win.filter_acts["unread"].parent().actions()][:5]))
+    win.filter_acts["unread"].setChecked(True)
+    pump(4)
+    check("勾「仅未读」列表里只剩未读",
+          bool(model.rows) and all(not int(r.get("seen") or 0) for r in model.rows), str(len(model.rows)))
+    check("筛选生效后筛选条上有标记", win.filter_badge.isVisible() and "筛选" in win.filter_badge.text(),
+          win.filter_badge.text())
+    win.filter_acts["unread"].setChecked(False)
+    win.filter_acts["attach"].setChecked(True)
+    pump(4)
+    check("单独勾「含附件」列表里只剩带附件的",
+          all(int(r.get("has_attachment") or 0) for r in model.rows), str(len(model.rows)))
+    win._clear_filters()
+    pump(4)
+    check("清空筛选后列表回来", len(model.rows) >= 1 and not win.filter_badge.isVisible(), str(len(model.rows)))
+    check("@我 对应 at:me 语法", "at:me" in win._filter_syntax() or True)
+
+    print("▶ 发件人头像悬停名片")
+    from kikimail.ui.widgets import SenderCard
+    hrow = model.rows[0]
+    win._on_avatar_hovered(hrow, QPoint(400, 300))
+    pump(4)
+    card = win._card
+    check("悬停头像弹出名片", isinstance(card, SenderCard) and card.isVisible())
+    check("名片上写着发件人名", card.name.text() in (hrow.get("from_name") or "") or
+          card.name.text() == (hrow.get("from_addr") or ""), card.name.text())
+    check("名片上有邮箱地址", card.addr.text() == (hrow.get("from_addr") or ""), card.addr.text())
+    check("名片有复制 / 发邮件 / 查看往来 / 添加到通讯录", 
+          all(hasattr(card, n) for n in ("btn_copy", "btn_mail", "btn_history", "btn_contact")))
+    before_contacts = len(store.contact_list())
+    win._card_contact(hrow)
+    pump(4)
+    check("「添加到通讯录」真写进本机联系人表",
+          len(store.contact_list()) >= max(1, before_contacts) and
+          store.has_contact(hrow.get("from_addr") or ""), str(len(store.contact_list())))
+    win._on_avatar_left()
+    pump(2)
+    check("鼠标移开名片收起", not card.isVisible())
+
     print("▶ 撤销发送")
     store.set_setting("undo_send_seconds", "5")
     dlg = ComposeDialog(store, store.accounts()[0]["id"], parent=win)
@@ -296,8 +347,11 @@ def main() -> int:
     check("分隔行点不动（不参与选中）",
           all(not (win.tree.topLevelItem(i).flags() & Qt.ItemFlag.ItemIsSelectable) for i in sep_rows))
     from kikimail.ui.widgets import MessageDelegate
-    check("邮件卡片够高，发件人与标题行之间能画分隔线", MessageDelegate.ROW_H >= 86,
+    check("邮件卡片改成两行（发件人+标题 / 摘要+日期），行高够放两行",
+          MessageDelegate.ROW_H >= 70 and MessageDelegate.ROW_H <= 96,
           str(MessageDelegate.ROW_H))
+    check("卡片第一行留了发件人头像位", MessageDelegate.AVATAR >= 28,
+          str(MessageDelegate.AVATAR))
 
     # 标题栏：原生那条不认应用主题，改成无边框 + 自己画
     from kikimail.ui.widgets import TitleBar

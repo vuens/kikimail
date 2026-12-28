@@ -131,6 +131,11 @@ CREATE TABLE IF NOT EXISTS cloud_files (
     url TEXT DEFAULT '',
     created_at INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS contacts (
+    email TEXT PRIMARY KEY,
+    name TEXT DEFAULT '',
+    ts INTEGER DEFAULT 0
+);
 """
 
 _HEADER_PREFIX = re.compile(
@@ -191,6 +196,11 @@ def parse_query(text: str) -> tuple[str, list[str]]:
         elif name == "has":
             if value.lower() in ("attachment", "attach", "file", "附件"):
                 where.append("m.has_attachment=1")
+        elif name == "at":
+            # at:me / @我：收件人里出现了这个账户自己的地址
+            if value.lower() in ("me", "我", "self"):
+                where.append(
+                    "m.to_addrs LIKE '%' || (SELECT email FROM accounts WHERE id=m.account_id) || '%'")
         elif name == "is":
             flag = value.lower()
             if flag in ("unread", "未读"):
@@ -1009,6 +1019,30 @@ class Store:
                 if item:
                     found[item] = None
         return sorted(found)
+
+    # ------------------------------------------------------------ 联系人
+    def add_contact(self, email: str, name: str = "") -> bool:
+        """把发件人地址存进本机联系人表（同名地址只存一次）。"""
+        email = (email or "").strip()
+        if not email:
+            return False
+        c = self.conn()
+        c.execute(
+            "INSERT INTO contacts(email, name, ts) VALUES(?,?,?) "
+            "ON CONFLICT(email) DO UPDATE SET name=excluded.name, ts=excluded.ts",
+            (email, (name or "").strip(), int(time.time())),
+        )
+        c.commit()
+        return True
+
+    def has_contact(self, email: str) -> bool:
+        row = self.conn().execute(
+            "SELECT 1 FROM contacts WHERE email=?", ((email or "").strip(),)).fetchone()
+        return row is not None
+
+    def contact_list(self) -> list[dict]:
+        return [dict(r) for r in self.conn().execute(
+            "SELECT email, name FROM contacts ORDER BY ts DESC").fetchall()]
 
     def rename_label(self, old: str, new: str) -> int:
         """把所有邮件上的标签 old 换成 new，返回改了多少封。"""

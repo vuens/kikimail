@@ -312,6 +312,34 @@ def stylesheet(p: dict) -> str:
     QPushButton#ghost:checked {{ background: {p['accent_soft']}; color: {p['accent']}; }}
     QLabel#h1 {{ font-size: 17px; font-weight: 700; }}
     QLabel#sub {{ color: {p['text_sub']}; }}
+    /* 列表上方的操作条：文件夹下拉 + 分类页签 + 筛选（照网易邮箱大师的排布） */
+    QWidget#listbar {{ background: transparent; }}
+    QToolButton#listChip, QToolButton#catChip {{
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        padding: 4px 10px;
+        color: {p['text_mid']};
+    }}
+    QToolButton#listChip:hover, QToolButton#catChip:hover {{
+        background: {p['hover']}; border-color: {p['border']};
+    }}
+    QToolButton#listChip {{
+        background: {p['panel_alt']}; border: 1px solid {p['border']}; color: {p['text']};
+        font-weight: 600;
+    }}
+    QToolButton#catChip:checked {{
+        background: {p['accent_soft']}; color: {p['accent']}; font-weight: 600;
+    }}
+    QToolButton#catAdd {{
+        background: transparent; border: none; color: {p['text_sub']};
+        padding: 2px 6px; border-radius: 11px;
+    }}
+    QToolButton#catAdd:hover {{ background: {p['hover']}; color: {p['text']}; }}
+    QLabel#filterOn {{
+        color: {p['accent']}; background: {p['accent_soft']};
+        border-radius: 9px; padding: 1px 8px; font-size: 12px;
+    }}
     QLabel#section {{ color: {p['text_sub']}; font-size: 12px; font-weight: 600; }}
     QFrame#card {{
         background: {p['panel']};

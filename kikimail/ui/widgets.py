@@ -9,12 +9,12 @@ from PyQt6.QtCore import (
     QAbstractListModel, QModelIndex, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal,
 )
 from PyQt6.QtGui import (
-    QBrush, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen,
-    QPixmap, QPolygonF,
+    QBrush, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon, QPainter,
+    QPainterPath, QPen, QPixmap, QPolygonF,
 )
 from PyQt6.QtWidgets import (
-    QHBoxLayout, QLabel, QListView, QProxyStyle, QStyle, QStyledItemDelegate, QTextBrowser,
-    QToolButton, QTreeWidget, QWidget,
+    QFrame, QHBoxLayout, QLabel, QListView, QMenu, QProxyStyle, QPushButton, QStyle,
+    QStyledItemDelegate, QTextBrowser, QToolButton, QTreeWidget, QVBoxLayout, QWidget,
 )
 
 from ..mailparse import fmt_date
@@ -447,16 +447,48 @@ class MessageModel(QAbstractListModel):
 
 
 class MessageDelegate(QStyledItemDelegate):
-    ROW_H = 88
+    """邮件列表行：照网易邮箱大师的版式做两行。
+
+    第一行：彩色头像 + 发件人 + 会话封数 + 曲别针 + 标题
+    第二行：摘要（左）、日期（右），跨账户视图里再带上这封属于哪个邮箱
+    行与行之间保留下面的细分隔线。
+    """
+
+    ROW_H = 74
+    AVATAR = 34
+    # 头像底色：暗色亮色都不刺眼的一组，按发件人地址哈希固定，同一个发件人永远同色
+    AVATAR_COLORS = [
+        "#c8102e", "#1f6feb", "#0f9d58", "#f29900", "#8e44ad", "#e2467a",
+        "#12a4a4", "#5b6b7f", "#d9480f", "#2f855a", "#7c3aed", "#b7791f",
+    ]
 
     def __init__(self, palette: dict, parent=None):
         super().__init__(parent)
         self.p = palette
         # 跨账户视图（常用收件箱、全部邮件…）里要标出这封是哪个邮箱收的
         self.show_account = False
+        # 每行头像的矩形，鼠标悬停判断用（视口坐标）
+        self.avatar_rects: dict[int, QRect] = {}
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
         return QSize(option.rect.width(), self.ROW_H)
+
+    @classmethod
+    def avatar_color(cls, seed: str) -> str:
+        h = 0
+        for b in (seed or "").encode("utf-8"):
+            h = (h * 31 + b) % 1000003
+        return cls.AVATAR_COLORS[h % len(cls.AVATAR_COLORS)]
+
+    @classmethod
+    def avatar_text(cls, name: str, addr: str) -> str:
+        """中文名取第一个汉字，英文名取前两个字母。"""
+        text = (name or "").strip() or (addr or "").strip() or "?"
+        for ch in text:
+            if "\u4e00" <= ch <= "\u9fff":
+                return ch
+        letters = "".join(c for c in text if c.isascii() and c.isalnum())
+        return (letters[:2] or text[:1]).upper()
 
     def paint(self, painter: QPainter, option, index):  # noqa: N802
         row = index.data(Qt.ItemDataRole.UserRole) or {}
@@ -471,82 +503,80 @@ class MessageDelegate(QStyledItemDelegate):
         painter.fillRect(r, bg)
 
         unseen = not int(row.get("seen") or 0)
-        if selected:
-            painter.fillRect(QRect(r.left(), r.top(), 3, r.height()), QColor(p["accent"]))
-        else:
-            painter.fillRect(QRect(r.left(), r.top(), 3, r.height()), QColor(row.get("account_color") or p["accent"]))
+        left = r.left() + 14
+        text_left = left + self.AVATAR + 11
+        right = r.right() - 14
 
-        if unseen:
+        # 未读：最左边一个蓝点；选中时蓝点换成左侧竖条，别两边都花
+        if unseen and not selected:
             painter.setBrush(QColor(p["accent"]))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawEllipse(r.left() + 12, r.top() + 20, 6, 6)
+            painter.drawEllipse(r.left() + 4, r.top() + int(self.ROW_H / 2) - 3, 6, 6)
+        if selected:
+            painter.fillRect(QRect(r.left(), r.top(), 3, r.height()), QColor(p["accent"]))
 
-        left = r.left() + 26
-        right = r.right() - 14
-        width = right - left
+        # 头像：彩色圆 + 首字，鼠标停上去会弹发件人名片
+        sender = row.get("from_name") or row.get("from_addr") or "（未知发件人）"
+        addr = row.get("from_addr") or ""
+        av = QRect(left, r.top() + 13, self.AVATAR, self.AVATAR)
+        self.avatar_rects[index.row()] = av
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(self.avatar_color(addr or sender)))
+        painter.drawEllipse(av)
+        f_av = QFont(option.font)
+        f_av.setPointSizeF(max(7.5, option.font.pointSizeF() * 0.82))
+        f_av.setBold(True)
+        painter.setFont(f_av)
+        painter.setPen(QColor("#ffffff"))
+        painter.drawText(av, int(Qt.AlignmentFlag.AlignCenter), self.avatar_text(sender, addr))
 
         base = QFont(option.font)
         f_sender = QFont(base)
-        f_sender.setPointSizeF(base.pointSizeF() * 1.0)
         f_sender.setBold(unseen)
-        f_date = QFont(base)
-        f_date.setPointSizeF(base.pointSizeF() * 0.86)
         f_subject = QFont(base)
-        f_subject.setPointSizeF(base.pointSizeF() * 0.96)
         f_subject.setBold(unseen)
+        f_date = QFont(base)
+        f_date.setPointSizeF(max(7.0, base.pointSizeF() * 0.86))
         f_snippet = QFont(base)
-        f_snippet.setPointSizeF(base.pointSizeF() * 0.88)
+        f_snippet.setPointSizeF(max(7.0, base.pointSizeF() * 0.9))
 
-        date_text = fmt_date(int(row.get("date_ts") or 0))
-        fm_date = QFontMetrics(f_date)
-        date_w = fm_date.horizontalAdvance(date_text) + 4
-        painter.setFont(f_date)
-        painter.setPen(QColor(p["text_sub"]))
-        painter.drawText(QRect(right - date_w, r.top() + 12, date_w, 18),
-                         int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), date_text)
-
-        sender = row.get("from_name") or row.get("from_addr") or "（未知发件人）"
-        count = int(row.get("count") or 1)
-        badge_w = 0
-        if count > 1:
-            badge_text = str(count)
-            f_badge = QFont(base)
-            f_badge.setPointSizeF(base.pointSizeF() * 0.8)
-            fm_b = QFontMetrics(f_badge)
-            badge_w = max(20, fm_b.horizontalAdvance(badge_text) + 12)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(p["border"]))
-            painter.drawRoundedRect(QRectF(right - date_w - badge_w - 8, r.top() + 14, badge_w, 16), 8, 8)
-            painter.setFont(f_badge)
-            painter.setPen(QColor(p["text_mid"]))
-            painter.drawText(QRect(right - date_w - badge_w - 8, r.top() + 14, badge_w, 16),
-                             int(Qt.AlignmentFlag.AlignCenter), badge_text)
-
+        # ---------- 第一行：发件人 + 封数 + 曲别针 + 标题
+        line1 = QRect(text_left, r.top() + 13, right - text_left, 22)
         fm_sender = QFontMetrics(f_sender)
-        # 发件人右边留一小段画所属邮箱（只在跨账户视图里画）
-        email = (row.get("account_email") or "") if self.show_account else ""
-        email_w = 0
-        f_mail = QFont(base)
-        f_mail.setPointSizeF(max(7.0, base.pointSizeF() * 0.76))
-        if email:
-            fm_mail = QFontMetrics(f_mail)
-            email_w = min(fm_mail.horizontalAdvance(email) + 2, int(width * 0.4))
-        sender_rect = QRect(left, r.top() + 9, width - date_w - badge_w - email_w - 16, 22)
+        max_sender = int(line1.width() * 0.42)
+        sender_text = fm_sender.elidedText(sender, Qt.TextElideMode.ElideRight, max_sender)
         painter.setFont(f_sender)
         painter.setPen(QColor(p["text"] if unseen else p["text_mid"]))
-        painter.drawText(sender_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-                         fm_sender.elidedText(sender, Qt.TextElideMode.ElideRight, sender_rect.width()))
-        if email:
-            mail_rect = QRect(sender_rect.right() + 6, r.top() + 9, email_w - 6, 22)
-            painter.setFont(f_mail)
-            painter.setPen(QColor(p["text_sub"]))
-            fm_mail = QFontMetrics(f_mail)
-            painter.drawText(mail_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-                             fm_mail.elidedText(email, Qt.TextElideMode.ElideRight, mail_rect.width()))
+        sender_w = min(fm_sender.horizontalAdvance(sender_text), max_sender)
+        painter.drawText(QRect(line1.left(), line1.top(), sender_w, line1.height()),
+                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), sender_text)
 
-        # 发件人那一行和下面标题行之间拉一条细线，两行不再糊成一片
-        painter.setPen(QPen(QColor(p["border"]), 1))
-        painter.drawLine(left, r.top() + 32, right, r.top() + 32)
+        cursor = line1.left() + sender_w + 8
+
+        count = int(row.get("count") or 1)
+        if count > 1:
+            badge_text = "99+" if count > 99 else str(count)
+            f_badge = QFont(base)
+            f_badge.setPointSizeF(max(6.8, base.pointSizeF() * 0.78))
+            fm_b = QFontMetrics(f_badge)
+            badge_w = max(22, fm_b.horizontalAdvance(badge_text) + 12)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(p["border"]))
+            painter.drawRoundedRect(QRectF(cursor, line1.top() + 3, badge_w, 16), 8, 8)
+            painter.setFont(f_badge)
+            painter.setPen(QColor(p["text_mid"]))
+            painter.drawText(QRect(cursor, line1.top() + 3, badge_w, 16),
+                             int(Qt.AlignmentFlag.AlignCenter), badge_text)
+            cursor += badge_w + 8
+
+        if int(row.get("has_attachment") or 0):
+            f_clip = QFont(base)
+            f_clip.setPointSizeF(max(7.0, base.pointSizeF() * 0.9))
+            painter.setFont(f_clip)
+            painter.setPen(QColor(p["text_mid"]))
+            painter.drawText(QRect(cursor, line1.top(), 18, line1.height()),
+                             int(Qt.AlignmentFlag.AlignCenter), "📎")
+            cursor += 22
 
         subject = row.get("subject") or "（无主题）"
         prefix = "★ " if int(row.get("flagged") or 0) else ""
@@ -558,29 +588,40 @@ class MessageDelegate(QStyledItemDelegate):
             prefix = "✎ " + prefix
         labels = [x for x in (row.get("labels") or "").split(",") if x]
         label_text = " ".join(f"#{x}" for x in labels[:2])
-        sub_rect = QRect(left, r.top() + 35, width, 21)
+        text = prefix + subject + (("   " + label_text) if label_text else "")
+        sub_rect = QRect(cursor, line1.top(), max(40, line1.right() - cursor), line1.height())
         painter.setFont(f_subject)
         painter.setPen(QColor(p["text"] if unseen else p["text_mid"]))
-        text = prefix + subject + (("   " + label_text) if label_text else "")
         fm_sub = QFontMetrics(f_subject)
         painter.drawText(sub_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                          fm_sub.elidedText(text, Qt.TextElideMode.ElideRight, sub_rect.width()))
 
+        # ---------- 第二行：摘要（左）+ 所属邮箱（跨账户）+ 日期（右）
+        date_text = fmt_date(int(row.get("date_ts") or 0))
+        fm_date = QFontMetrics(f_date)
+        date_w = fm_date.horizontalAdvance(date_text) + 2
+        painter.setFont(f_date)
+        painter.setPen(QColor(p["text_sub"]))
+        painter.drawText(QRect(right - date_w, r.top() + 39, date_w, 20),
+                         int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), date_text)
+
+        snip_right = right - date_w - 10
+        email = (row.get("account_email") or "") if self.show_account else ""
+        if email:
+            f_mail = QFont(base)
+            f_mail.setPointSizeF(max(6.8, base.pointSizeF() * 0.76))
+            fm_mail = QFontMetrics(f_mail)
+            email_w = min(fm_mail.horizontalAdvance(email) + 2, int(line1.width() * 0.3))
+            painter.setFont(f_mail)
+            painter.setPen(QColor(p["text_sub"]))
+            painter.drawText(QRect(snip_right - email_w, r.top() + 39, email_w, 20),
+                             int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                             fm_mail.elidedText(email, Qt.TextElideMode.ElideRight, email_w))
+            snip_right -= email_w + 10
+
         snippet = row.get("snippet") or ""
-        snip_left = left
-        if int(row.get("has_attachment") or 0):
-            chip = QRect(left, r.top() + 58, 18, 16)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(p["border"]))
-            painter.drawRoundedRect(QRectF(chip), 4, 4)
-            f_chip = QFont(base)
-            f_chip.setPointSizeF(max(7.0, base.pointSizeF() * 0.74))
-            painter.setFont(f_chip)
-            painter.setPen(QColor(p["text_mid"]))
-            painter.drawText(chip, int(Qt.AlignmentFlag.AlignCenter), "附")
-            snip_left = left + 24
         if snippet:
-            snip_rect = QRect(snip_left, r.top() + 57, width - (snip_left - left), 20)
+            snip_rect = QRect(text_left, r.top() + 39, max(40, snip_right - text_left), 20)
             painter.setFont(f_snippet)
             painter.setPen(QColor(p["text_sub"]))
             fm_snip = QFontMetrics(f_snippet)
@@ -591,10 +632,154 @@ class MessageDelegate(QStyledItemDelegate):
         painter.drawLine(r.left() + 14, r.bottom(), r.right() - 6, r.bottom())
         painter.restore()
 
+    def avatar_rect(self, index: QModelIndex) -> QRect | None:
+        return self.avatar_rects.get(index.row())
+
+
+def _sender_card_qss(p: dict) -> str:
+    return f"""
+    QFrame#senderCard {{
+        background: {p['panel']};
+        border: 1px solid {p['border']};
+        border-radius: 10px;
+    }}
+    QLabel#cardName {{ color: {p['text']}; font-size: 15px; font-weight: 700; background: transparent; }}
+    QLabel#cardAddr {{ color: {p['text_sub']}; font-size: 12px; background: transparent; }}
+    QFrame#cardLine {{ background: {p['border']}; border: none; }}
+    QPushButton#cardLink {{
+        background: transparent; border: none; color: {p['accent']}; font-size: 12px;
+        padding: 0 2px; text-align: left;
+    }}
+    QPushButton#cardAction {{
+        background: transparent; border: none; border-right: 1px solid {p['border']};
+        color: {p['text_mid']}; font-size: 12px; padding: 7px 4px;
+    }}
+    QPushButton#cardAction:hover {{ color: {p['accent']}; background: {p['hover']}; }}
+    QPushButton#cardAction[last="1"] {{ border-right: none; }}
+    """
+
+
+class SenderCard(QFrame):
+    """鼠标停在头像上弹出的发件人名片（照网易邮箱大师的卡片做）。
+
+    上面：头像 + 名字 + 地址，右边「复制 / 发邮件」；下面一排「查看往来邮件 /
+    添加到通讯录 / 更多」。窗口用 Qt.ToolTip，不抢焦点、不进任务栏。
+    """
+
+    copy_requested = pyqtSignal(dict)
+    mail_requested = pyqtSignal(dict)
+    history_requested = pyqtSignal(dict)
+    contact_requested = pyqtSignal(dict)
+
+    def __init__(self, palette: dict, parent=None):
+        super().__init__(parent, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+        self.p = palette
+        self.row: dict = {}
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setObjectName("senderCard")
+        self.setFixedWidth(336)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 14, 16, 12)
+        outer.setSpacing(10)
+
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        self.avatar = QLabel()
+        self.avatar.setFixedSize(46, 46)
+        self.avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        top.addWidget(self.avatar)
+        who = QVBoxLayout()
+        who.setSpacing(3)
+        self.name = QLabel()
+        self.name.setObjectName("cardName")
+        self.addr = QLabel()
+        self.addr.setObjectName("cardAddr")
+        self.addr.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        who.addWidget(self.name)
+        who.addWidget(self.addr)
+        top.addLayout(who, 1)
+        links = QVBoxLayout()
+        links.setSpacing(3)
+        self.btn_copy = QPushButton("复制")
+        self.btn_copy.setObjectName("cardLink")
+        self.btn_copy.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_mail = QPushButton("发邮件")
+        self.btn_mail.setObjectName("cardLink")
+        self.btn_mail.setCursor(Qt.CursorShape.PointingHandCursor)
+        links.addWidget(self.btn_copy)
+        links.addWidget(self.btn_mail)
+        top.addLayout(links)
+        outer.addLayout(top)
+
+        line = QFrame()
+        line.setObjectName("cardLine")
+        line.setFixedHeight(1)
+        outer.addWidget(line)
+
+        bottom = QHBoxLayout()
+        bottom.setSpacing(0)
+        self.btn_history = QPushButton("查看往来邮件")
+        self.btn_contact = QPushButton("添加到通讯录")
+        self.btn_more = QPushButton("更多  ▸")
+        self.btn_more.setProperty("last", "1")
+        for b in (self.btn_history, self.btn_contact, self.btn_more):
+            b.setObjectName("cardAction")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            bottom.addWidget(b, 1)
+        outer.addLayout(bottom)
+
+        self.btn_copy.clicked.connect(lambda: self.copy_requested.emit(self.row))
+        self.btn_mail.clicked.connect(lambda: self.mail_requested.emit(self.row))
+        self.btn_history.clicked.connect(lambda: self.history_requested.emit(self.row))
+        self.btn_contact.clicked.connect(lambda: self.contact_requested.emit(self.row))
+        self.btn_more.clicked.connect(self._more)
+        self.apply_palette(palette)
+
+    def apply_palette(self, palette: dict):
+        self.p = palette
+        self.setStyleSheet(_sender_card_qss(palette))
+
+    def _more(self):
+        menu = QMenu(self)
+        menu.addAction("用这个地址搜索", lambda: self.history_requested.emit(self.row))
+        menu.addAction("复制邮件地址", lambda: self.copy_requested.emit(self.row))
+        menu.exec(self.btn_more.mapToGlobal(self.btn_more.rect().bottomLeft()))
+
+    def set_row(self, row: dict):
+        self.row = row or {}
+        name = self.row.get("from_name") or self.row.get("from_addr") or "未知发件人"
+        addr = self.row.get("from_addr") or ""
+        self.name.setText(name)
+        self.addr.setText(addr)
+        color = MessageDelegate.avatar_color(addr or name)
+        self.avatar.setStyleSheet(
+            f"background: {color}; color: #ffffff; border-radius: 23px;"
+            f"font-size: 17px; font-weight: 700;")
+        self.avatar.setText(MessageDelegate.avatar_text(name, addr))
+
+    def show_at(self, pos):
+        """在头像正下方弹出，贴到屏幕边缘时自动翻到上方/往回收。"""
+        self.adjustSize()
+        w, h = self.width(), self.height()
+        x, y = int(pos.x()), int(pos.y()) + 4
+        screen = QGuiApplication.screenAt(pos) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            if x + w > area.right():
+                x = max(area.left(), area.right() - w)
+            if y + h > area.bottom():
+                y = max(area.top(), int(pos.y()) - h - 8)
+        self.move(x, y)
+        self.show()
+        self.raise_()
+
 
 class MessageListView(QListView):
     mail_activated = pyqtSignal(dict)
     mail_selected = pyqtSignal(dict)
+    avatar_hovered = pyqtSignal(dict, object)
+    avatar_left = pyqtSignal()
 
     def __init__(self, palette: dict, parent=None):
         super().__init__(parent)
@@ -612,6 +797,13 @@ class MessageListView(QListView):
         self.doubleClicked.connect(self._on_double)
         if self.selectionModel() is not None:
             self.selectionModel().currentChanged.connect(self._on_current)
+        # 头像悬停：停 0.35 秒才弹名片，鼠标一离开就撤
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.setInterval(350)
+        self._hover_timer.timeout.connect(self._emit_avatar_hover)
+        self._hover_row: int | None = None
+        self.card_visible = False
 
     def apply_palette(self, palette: dict):
         self.p = palette
@@ -631,6 +823,8 @@ class MessageListView(QListView):
 
     def set_rows(self, rows: list[dict], keep_id: int | None = None):
         self.model_.set_rows(rows)
+        self._hover_timer.stop()
+        self._hover_row = None
         if keep_id is not None:
             for i, row in enumerate(rows):
                 if int(row.get("id") or 0) == keep_id:
@@ -650,6 +844,49 @@ class MessageListView(QListView):
         if row:
             self.mail_activated.emit(row)
 
+    # ---------------------------------------------------- 头像悬停
+    def _avatar_index_at(self, pos) -> QModelIndex | None:
+        index = self.indexAt(pos)
+        if not index.isValid():
+            return None
+        rect = self.itemDelegate().avatar_rect(index)
+        if rect is not None and rect.contains(pos):
+            return index
+        return None
+
+    def mouseMoveEvent(self, event):  # noqa: N802
+        super().mouseMoveEvent(event)
+        index = self._avatar_index_at(event.position().toPoint())
+        if index is None:
+            if self._hover_row is not None or self.card_visible:
+                self._hover_timer.stop()
+                self._hover_row = None
+                self.card_visible = False
+                self.avatar_left.emit()
+            return
+        if self._hover_row is not None and index.row() == self._hover_row:
+            return
+        self._hover_row = index.row()
+        self._hover_timer.start()
+
+    def leaveEvent(self, event):  # noqa: N802
+        super().leaveEvent(event)
+        self._hover_timer.stop()
+        if self._hover_row is not None:
+            self._hover_row = None
+            self.card_visible = False
+            self.avatar_left.emit()
+
+    def _emit_avatar_hover(self):
+        if self._hover_row is None:
+            return
+        index = self.model_.index(self._hover_row, 0)
+        row = self.model_.row_at(index)
+        rect = self.itemDelegate().avatar_rect(index)
+        if not row or rect is None:
+            return
+        self.card_visible = True
+        self.avatar_hovered.emit(row, self.viewport().mapToGlobal(rect.bottomLeft()))
 
 _COLOR_DECL_RE = re.compile(r"(?i)(?<![-\w])color\s*:\s*[^;\"'}]+;?")
 _BG_DECL_RE = re.compile(r"(?i)background(?:-color|-image)?\s*:\s*[^;\"'}]+;?")

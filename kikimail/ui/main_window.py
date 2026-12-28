@@ -14,7 +14,7 @@ from PyQt6.QtGui import (QAction, QActionGroup, QColor, QFont, QGuiApplication, 
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
     QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton,
-    QSizePolicy, QSplitter, QStatusBar, QSystemTrayIcon, QTreeWidget, QTreeWidgetItem,
+    QSizePolicy, QSplitter, QStatusBar, QSystemTrayIcon, QToolButton, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -33,8 +33,8 @@ from .dialogs import (
     RulePacksDialog, RulesDialog, ShortcutsDialog,
 )
 from .widgets import (
-    BADGE_ROLE, AccountTree, BigBranchStyle, MailReader, MessageListView, TitleBar, app_icon,
-    badge_icon, dot_icon, grip_icon, line_icon,
+    BADGE_ROLE, AccountTree, BigBranchStyle, MailReader, MessageListView, SenderCard, TitleBar,
+    app_icon, badge_icon, dot_icon, grip_icon, line_icon,
 )
 from .webreader import HAVE_WEBENGINE, WebMailReader
 
@@ -431,6 +431,89 @@ class MainWindow(QMainWindow):
         tlay.addWidget(self.list_sub)
         lay.addWidget(title_box)
 
+        # ---- 列表操作条（照网易邮箱大师：左边文件夹下拉 + 分类页签，右边未读与全标已读）
+        self.listbar = QWidget()
+        self.listbar.setObjectName("listbar")
+        lbar = QHBoxLayout(self.listbar)
+        lbar.setContentsMargins(14, 0, 14, 6)
+        lbar.setSpacing(4)
+
+        self.btn_folder = QToolButton()
+        self.btn_folder.setObjectName("listChip")
+        self.btn_folder.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.btn_folder.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.folder_menu = QMenu(self.btn_folder)
+        self.btn_folder.setMenu(self.folder_menu)
+        self.folder_menu.aboutToShow.connect(self._fill_folder_menu)
+        lbar.addWidget(self.btn_folder)
+
+        self.cat_box = QWidget()
+        self.cat_lay = QHBoxLayout(self.cat_box)
+        self.cat_lay.setContentsMargins(6, 0, 0, 0)
+        self.cat_lay.setSpacing(2)
+        lbar.addWidget(self.cat_box)
+
+        self.btn_cat_add = QToolButton()
+        self.btn_cat_add.setObjectName("catAdd")
+        self.btn_cat_add.setText("＋")
+        self.btn_cat_add.setToolTip("新建分类（就是一个标签，只在本机）")
+        self.btn_cat_add.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cat_add.clicked.connect(self._new_category)
+        lbar.addWidget(self.btn_cat_add)
+
+        self.btn_cat_rule = QToolButton()
+        self.btn_cat_rule.setObjectName("catAdd")
+        self.btn_cat_rule.setText("⚙")
+        self.btn_cat_rule.setToolTip("设置自动分类规则…")
+        self.btn_cat_rule.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cat_rule.clicked.connect(lambda *_: RulesDialog(self.store, self).exec())
+        lbar.addWidget(self.btn_cat_rule)
+        lbar.addStretch(1)
+
+        # 筛选下拉：和文件夹、分类同一排（照图 5，不单占一行）
+        self.btn_filter = QToolButton()
+        self.btn_filter.setObjectName("listChip")
+        self.btn_filter.setText("筛选")
+        self.btn_filter.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.btn_filter.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.filter_menu = QMenu(self.btn_filter)
+        self.btn_filter.setMenu(self.filter_menu)
+        self.filter_acts: dict[str, QAction] = {}
+        for key, label, tip in (
+            ("unread", "仅未读", "只看还没读过的"),
+            ("flagged", "仅红旗", "只看标了星标的"),
+            ("attach", "含附件", "只看带附件的"),
+            ("tome", "@我", "只看收件人里带上这个邮箱自己的"),
+        ):
+            act = self.filter_menu.addAction(label)
+            act.setCheckable(True)
+            act.setToolTip(tip)
+            act.toggled.connect(lambda *_: self._apply_filters())
+            self.filter_acts[key] = act
+        self.filter_menu.addSeparator()
+        self.filter_menu.addAction("清空筛选", self._clear_filters)
+        lbar.addWidget(self.btn_filter)
+        self.filter_badge = QLabel("")
+        self.filter_badge.setObjectName("filterOn")
+        self.filter_badge.hide()
+        lbar.addWidget(self.filter_badge)
+
+        self.unread_label = QLabel("")
+        self.unread_label.setObjectName("sub")
+        lbar.addWidget(self.unread_label)
+        self.btn_all_read = QPushButton("全标已读")
+        self.btn_all_read.setObjectName("ghost")
+        self.btn_all_read.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_all_read.clicked.connect(lambda *_: self._bulk_seen(
+            folder_id=self.current_folder_id, account_id=self.current_account_id, view=self.current_view))
+        lbar.addWidget(self.btn_all_read)
+        lay.addWidget(self.listbar)
+
+        self.category_label: str = ""
+        self.filters: dict[str, bool] = {}
+        self._cat_buttons: dict[str, QToolButton] = {}
+        self._refresh_category_tabs()
+
         frame = QFrame()
         frame.setObjectName("listcard")
         flay = QVBoxLayout(frame)
@@ -440,6 +523,8 @@ class MainWindow(QMainWindow):
         self.list.mail_activated.connect(self.on_mail_selected)
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._mail_context_menu)
+        self.list.avatar_hovered.connect(self._on_avatar_hovered)
+        self.list.avatar_left.connect(self._on_avatar_left)
         flay.addWidget(self.list)
         lay.addWidget(frame, 1)
         return panel
@@ -941,6 +1026,8 @@ class MainWindow(QMainWindow):
             "QWidget#root { background: %s; border: 1px solid %s; }"
             % (palette["panel"], palette["border"]))
         self.list.apply_palette(palette)
+        if getattr(self, "_card", None) is not None:
+            self._card.apply_palette(palette)
         self.reader.apply_palette(palette)
         if hasattr(self, "tree"):
             self.tree.badge_color = palette["accent"]
@@ -1911,9 +1998,144 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ 列表
     def _search_text(self) -> str:
-        """搜索框内容 + 单封邮件右键选定的聚合条件，两者叠加。"""
-        parts = [self.search.text().strip(), (self.focus_query or "").strip()]
+        """搜索框内容 + 操作条上的分类/筛选 + 单封邮件右键选定的聚合条件，全部叠加。"""
+        parts = [
+            self.search.text().strip(),
+            (self.focus_query or "").strip(),
+            self._filter_syntax(),
+        ]
         return " ".join(p for p in parts if p)
+
+    # ------------------------------------------------------------ 列表操作条
+    def _filter_syntax(self) -> str:
+        """把「筛选」菜单和「分类」页签翻译成搜索语法，交给数据库那层统一筛。"""
+        parts: list[str] = []
+        if self.filters.get("unread"):
+            parts.append("is:unread")
+        if self.filters.get("flagged"):
+            parts.append("is:starred")
+        if self.filters.get("attach"):
+            parts.append("has:attachment")
+        if self.filters.get("tome"):
+            parts.append("at:me")
+        if self.category_label:
+            parts.append(f'label:"{self.category_label}"')
+        return " ".join(parts)
+
+    def _apply_filters(self):
+        self.filters = {k: a.isChecked() for k, a in self.filter_acts.items()}
+        n = sum(1 for v in self.filters.values() if v)
+        if n:
+            self.filter_badge.setText(f"{n} 项筛选")
+            self.filter_badge.show()
+        else:
+            self.filter_badge.hide()
+        self.reload_messages()
+
+    def _clear_filters(self):
+        for a in self.filter_acts.values():
+            a.blockSignals(True)
+            a.setChecked(False)
+            a.blockSignals(False)
+        self.filters = {}
+        self.filter_badge.hide()
+        self.reload_messages()
+
+    def _set_category(self, name: str):
+        self.category_label = name or ""
+        for label, btn in self._cat_buttons.items():
+            btn.blockSignals(True)
+            btn.setChecked((label or "") == self.category_label)
+            btn.blockSignals(False)
+        self.reload_messages()
+
+    def _new_category(self):
+        text, ok = QInputDialog.getText(self, "新建分类", "分类名（就是一个标签，只在本机）：")
+        text = (text or "").strip()
+        if not ok or not text:
+            return
+        # 有选中的邮件就顺手打上这个标签，没选中就只是加个页签
+        row = self.list.current_row()
+        if row:
+            labels = [x for x in (row.get("labels") or "").split(",") if x]
+            if text not in labels:
+                labels.append(text)
+                self._apply_labels(row, labels)
+        self._refresh_category_tabs()
+        self._set_category(text)
+
+    def _refresh_category_tabs(self):
+        """页签：全部 + 库里用过的标签，照网易邮箱大师那一排分类。"""
+        while self.cat_lay.count():
+            item = self.cat_lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self._cat_buttons = {}
+        names = ["", *self.store.label_list()]
+        for name in names:
+            btn = QToolButton()
+            btn.setObjectName("catChip")
+            btn.setText(name or "全部")
+            btn.setCheckable(True)
+            btn.setChecked((name or "") == self.category_label)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, n=name: self._set_category(n))
+            self.cat_lay.addWidget(btn)
+            self._cat_buttons[name] = btn
+
+    def _fill_folder_menu(self):
+        """文件夹下拉：当前邮箱的各个文件夹（没选中邮箱时给「所有邮件」这类汇总视图）。"""
+        self.folder_menu.clear()
+        if self.current_account_id or self.current_folder_id:
+            acc_id = self.current_account_id
+            if acc_id is None and self.current_folder_id:
+                folder = self.store.folder(self.current_folder_id)
+                acc_id = folder["account_id"] if folder else None
+            rows = self.store.folders(int(acc_id)) if acc_id else []
+            order = {r: i for i, r in enumerate(ROLE_ORDER)}
+            rows = sorted(rows, key=lambda r: (order.get(r["role"], 99), r["display"] or r["name"]))
+            for row in rows:
+                if is_hidden_folder(row["name"]):
+                    continue
+                name = row["display"] or row["name"]
+                act = self.folder_menu.addAction(name)
+                act.setCheckable(True)
+                act.setChecked(int(row["id"]) == int(self.current_folder_id or 0))
+                act.triggered.connect(lambda _=False, fid=int(row["id"]): self.open_folder(fid))
+        else:
+            for key, label, _fn in VIEWS:
+                act = self.folder_menu.addAction(label)
+                act.setCheckable(True)
+                act.setChecked(key == self.current_view)
+                act.triggered.connect(lambda _=False, k=key: self._select_view(k))
+
+    def open_folder(self, folder_id: int):
+        """从下拉里直接切文件夹（侧栏跟着选中）。"""
+        self.focus_query = ""
+        self.focus_label = ""
+        self.current_view = None
+        self.current_account_id = None
+        self.current_folder_id = int(folder_id)
+        self.current_message_id = None
+        self._rendered_id = None
+        item = self._find_folder_item(int(folder_id))
+        if item is not None:
+            self.tree.blockSignals(True)
+            self.tree.setCurrentItem(item)
+            self.tree.blockSignals(False)
+        self.reload_messages()
+
+    def _folder_button_text(self) -> str:
+        if self.current_folder_id:
+            folder = self.store.folder(self.current_folder_id)
+            if folder is not None:
+                name = folder["display"] or folder["name"]
+                return f"{name} ▾"
+        for key, label, _fn in VIEWS:
+            if key == self.current_view:
+                return f"{label} ▾"
+        return "文件夹 ▾"
 
     def _scope_title(self) -> str:
         base = self._scope_title_base()
@@ -1981,6 +2203,7 @@ class MainWindow(QMainWindow):
         self.list.set_rows(rows, keep_id=self.current_message_id)
         self.list_title.setText(self._scope_title())
         self._set_list_sub(rows, total)
+        self._refresh_listbar(rows)
         if not rows:
             self.reader.show_mail(None)
             self.subject_label.setText("这里没有邮件")
@@ -1988,6 +2211,76 @@ class MainWindow(QMainWindow):
             self._set_reader_enabled(False)
             self.attach_box.hide()
         self._update_counts()
+
+    def _refresh_listbar(self, rows: list[dict]):
+        """同步操作条：文件夹名、未读数、分类页签（标签变了才重建，避免每次刷新都抖）。"""
+        self.btn_folder.setText(self._folder_button_text())
+        unseen = sum(1 for r in rows if not int(r.get("seen") or 0))
+        self.unread_label.setText(f"{unseen} 封未读" if unseen else "")
+        try:
+            labels = self.store.label_list()
+        except Exception:
+            labels = []
+        sig = tuple(labels)
+        if sig != getattr(self, "_cat_sig", None):
+            self._cat_sig = sig
+            if self.category_label and self.category_label not in labels:
+                self.category_label = ""
+            self._refresh_category_tabs()
+
+    def _sender_card(self) -> SenderCard:
+        if getattr(self, "_card", None) is None:
+            card = SenderCard(self.p, self)
+            card.copy_requested.connect(self._card_copy)
+            card.mail_requested.connect(self._card_mail)
+            card.history_requested.connect(self._card_history)
+            card.contact_requested.connect(self._card_contact)
+            self._card = card
+        return self._card
+
+    def _on_avatar_hovered(self, row: dict, pos):
+        card = self._sender_card()
+        card.set_row(row)
+        card.show_at(pos)
+        self.list.card_visible = True
+
+    def _on_avatar_left(self, *_):
+        card = getattr(self, "_card", None)
+        if card is not None:
+            card.hide()
+        self.list.card_visible = False
+
+    def _card_copy(self, row: dict):
+        QGuiApplication.clipboard().setText(row.get("from_addr") or "")
+        self._on_avatar_left()
+        self.set_status("发件人地址已复制")
+
+    def _card_mail(self, row: dict):
+        addr = row.get("from_addr") or ""
+        self._on_avatar_left()
+        if addr:
+            self.compose(to=addr)
+
+    def _card_history(self, row: dict):
+        addr = row.get("from_addr") or ""
+        self._on_avatar_left()
+        if not addr:
+            return
+        self.search.setText(f'from:"{addr}"')
+        self.focus_query = ""
+        self.reload_messages()
+
+    def _card_contact(self, row: dict):
+        addr = (row.get("from_addr") or "").strip()
+        name = (row.get("from_name") or "").strip()
+        self._on_avatar_left()
+        if not addr:
+            return
+        if self.store.has_contact(addr):
+            self.set_status("这个地址已经在通讯录里了")
+            return
+        self.store.add_contact(addr, name)
+        self.set_status(f"已把 {name or addr} 添加到本机通讯录")
 
     def _update_counts(self):
         unread = self.store.unread_total()
