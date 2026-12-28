@@ -371,4 +371,7 @@ Write-Host ""
 Write-Host "DONE  KikiMail $appVersion  $local" -ForegroundColor Green
 Write-Host "      https://github.com/$ghOwner/$ghRepo/releases/tag/v$appVersion"
 if ($geToken) { Write-Host "      https://gitee.com/$geOwner/$geRepo/releases/tag/v$appVersion" }
+Write-Host ""
+Write-Host "下一步（清理老 Release）：GitHub 留 6 个；Gitee 留「最新 1 + 老版本 3」且只有最新版带 latest 副本" -ForegroundColor DarkGray
+Write-Host "  pwsh -NoProfile -File `"$HOME\...\github-publish\scripts\prune-releases.ps1`" -Repo kikimail -DryRun   先看清单，再去掉 -DryRun" -ForegroundColor DarkGray
 
