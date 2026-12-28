@@ -1,0 +1,708 @@
+/* KikiMail-RS 的三栏样式。
+   配色令牌直接照 Python 版 ui/theme.py 搬过来（同一套明暗两色），
+   这里只是换成 CSS 变量，方便以后一改全改。 */
+
+:root {
+  --bg: #eef2f8;
+  --panel: #ffffff;
+  --panel-alt: #f6f8fc;
+  --hover: #f2f6ff;
+  --border: #e2e8f2;
+  --border-strong: #cfd8e6;
+  --text: #1e2430;
+  --text-mid: #59647a;
+  --text-sub: #8a94a6;
+  --accent: #2f6fed;
+  --accent-dark: #1f57c8;
+  --accent-soft: #e8f0ff;
+  --star: #f0a020;
+  --danger: #d93025;
+  --ok: #12855b;
+  --reader-bg: #ffffff;
+
+  --row-h: 74px;
+  --avatar: 34px;
+  --sep: 7px;            /* 分隔行：1px 线 + 上下各 3px */
+  --radius: 10px;
+  --font: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+}
+
+body.dark {
+  --bg: #171a21;
+  --panel: #1f232c;
+  --panel-alt: #252a34;
+  --hover: #2b313d;
+  --border: #2e3542;
+  --border-strong: #3b4352;
+  --text: #e6eaf2;
+  --text-mid: #aab4c6;
+  --text-sub: #7d879a;
+  --accent: #5b8cff;
+  --accent-dark: #7ba3ff;
+  --accent-soft: #26344f;
+  --star: #f2b544;
+  --danger: #ff6b60;
+  --ok: #3ecf8e;
+  --reader-bg: #1f232c;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.5 var(--font);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+input {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  outline: none;
+}
+
+input:focus { border-color: var(--accent); }
+
+input::placeholder { color: var(--text-sub); }
+
+.grow { flex: 1; }
+
+/* ---------------------------------------------------------------- 外框 */
+.app {
+  position: relative;
+  display: grid;
+  /* 列的最小宽度必须能给到 0，否则一封长标题的邮件就能把整列顶出窗口，
+     出现「右侧读信区被屏幕边缘裁掉」的现象。 */
+  grid-template-columns: 236px minmax(0, 430px) minmax(0, 1fr);
+  gap: 10px;
+  height: 100%;
+  padding: 10px;
+  box-sizing: border-box;
+}
+
+.side, .listcol, .reader {
+  background: var(--panel);
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  min-height: 0;
+}
+
+.side {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 10px 10px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.listcol, .reader {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-width: 0;   /* 不加这条：一封长标题的邮件会把整列撑出窗口 */
+}
+
+/* ---------------------------------------------------------------- 侧栏 */
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px 6px;
+}
+
+.logo {
+  width: 28px; height: 28px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+
+.brandtext { display: flex; flex-direction: column; line-height: 1.2; }
+.brandtext b { font-size: 14px; }
+.brandtext small { color: var(--text-sub); font-size: 11px; }
+
+.primary {
+  background: var(--accent);
+  color: #fff;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-weight: 600;
+}
+.primary:hover { background: var(--accent-dark); }
+.wide { width: 100%; padding: 9px 12px; }
+
+.ghost {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 10px;
+  color: var(--text-mid);
+  background: var(--panel);
+}
+.ghost:hover { background: var(--hover); color: var(--text); }
+
+.quick { display: flex; flex-direction: column; gap: 1px; }
+
+.qrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  color: var(--text-mid);
+  text-align: left;
+}
+.qrow:hover { background: var(--hover); color: var(--text); }
+.qrow.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.qrow em {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+/* 分隔线：上下各留 3px，就这一条细线 */
+.sep {
+  height: 1px;
+  margin: 3px 8px;
+  background: var(--border);
+}
+
+.tree {
+  flex: 1;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+
+.acc {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  color: var(--text);
+  font-weight: 600;
+  width: 100%;
+  text-align: left;
+}
+.acc:hover { background: var(--hover); }
+.acc .dot {
+  width: 9px; height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+.acc .mail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acc .caret { margin-left: auto; color: var(--text-sub); font-size: 11px; }
+
+.folder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 26px;
+  border-radius: 8px;
+  color: var(--text-mid);
+  width: 100%;
+  text-align: left;
+}
+.folder:hover { background: var(--hover); color: var(--text); }
+.folder.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.folder .n { margin-left: auto; font-size: 11px; color: var(--accent); }
+
+.sidefoot {
+  display: flex;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.sidefoot button { flex: 1; }
+
+/* ---------------------------------------------------------------- 列表 */
+.topbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 12px 8px;
+}
+.topbar input { flex: 1; min-width: 0; }
+
+.listhead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 14px 6px;
+  min-width: 0;
+}
+.listtitle {
+  font-size: 14px;      /* 用户要求：比列表本身别太抢眼 */
+  font-weight: 700;
+  min-width: 0;         /* 不加这条的话「XX 的所有邮件」会把右边的按钮挤断 */
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sub { color: var(--text-sub); font-size: 12px; flex: none; }
+
+.iconbtn {
+  height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--text-mid);
+  white-space: nowrap;
+}
+.iconbtn:hover { background: var(--hover); color: var(--text); }
+
+.listbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 12px 6px;
+  flex-wrap: wrap;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  color: var(--text-mid);
+  border: 1px solid transparent;
+}
+.chip:hover { background: var(--hover); color: var(--text); }
+.chip.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+/* 自绘小箭头，不用字符拼，免得歪 */
+.caret {
+  width: 0; height: 0;
+  border-left: 3.5px solid transparent;
+  border-right: 3.5px solid transparent;
+  border-top: 4px solid currentColor;
+  margin-top: 1px;
+  opacity: .7;
+}
+
+.list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 2px 8px;
+  outline: none;
+}
+
+.row {
+  display: flex;
+  gap: 10px;
+  height: var(--row-h);
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  cursor: default;
+  align-items: flex-start;
+}
+.row:hover { background: var(--hover); }
+.row.on { background: var(--accent-soft); }
+
+.avatar {
+  width: var(--avatar); height: var(--avatar);
+  border-radius: 50%;
+  flex: none;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+  margin-top: 2px;
+}
+
+.lines { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+
+.l1, .l2 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.l1 .from { font-weight: 600; flex: none; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.l1 .subj { color: var(--text-mid); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.l2 .snip { color: var(--text-sub); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.l2 .acct, .l2 .date { color: var(--text-sub); font-size: 11px; flex: none; }
+
+.badge {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+}
+.clip { color: var(--text-sub); font-size: 11px; }
+
+.row.unread .from, .row.unread .subj, .row.unread .snip { color: var(--text); }
+.row.unread .from { font-weight: 700; }
+
+.empty { color: var(--text-sub); padding: 24px; text-align: center; }
+
+/* ---------------------------------------------------------------- 读信页 */
+.rhead { padding: 14px 18px 10px; }
+.rhead h1 {
+  font-size: 16px;
+  word-break: break-word;
+  font-weight: 700;
+  margin: 0 0 6px;
+  line-height: 1.4;
+}
+.meta { color: var(--text-sub); font-size: 12px; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 0 4px; }
+.actions button {
+  padding: 4px 10px;
+  border-radius: 7px;
+  color: var(--text-mid);
+}
+.actions button:hover { background: var(--hover); color: var(--text); }
+
+.rule { border: 0; border-top: 1px solid var(--border); margin: 8px 0 0; }
+
+.rbody {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: auto;
+  padding: 16px 18px;
+  background: var(--reader-bg);
+}
+.rbody iframe {
+  width: 100%;
+  flex: 1;
+  border: 0;
+  background: transparent;
+}
+
+.rfoot {
+  display: flex;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+}
+.rfoot input { flex: 1; }
+
+/* 标题行 ⋯ 摊开的批量操作条 */
+.groupbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 14px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-alt);
+}
+.groupbar button {
+  padding: 5px 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.groupbar button:hover { background: var(--hover); }
+/* hidden 属性必须压过 .iconbtn 这类自带 display 的规则，
+   否则一级列表里也会冒出属于二级列表的 ←、旧到新、⋯ */
+[hidden] { display: none !important; }
+
+/* ------------------------------------------------------------ 写信窗口 */
+/* 盖住整个界面的一层。遮罩用纯色不透明度低的块，
+   之前 WebView2 里浮层合成有过底色不对的情况，这里给卡片自己实底 + 阴影。 */
+.compose {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  background: rgba(16, 20, 28, 0.45);
+}
+.cwin {
+  width: min(880px, calc(100vw - 80px));
+  height: min(680px, calc(100vh - 80px));
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+.chead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-alt);
+}
+.chead b { font-size: 14px; }
+.crow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.crow label {
+  width: 52px;
+  flex: none;
+  color: var(--text-mid);
+  font-size: 12px;
+}
+.crow input,
+.crow select {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+.crow input:focus,
+.crow select:focus { outline: 1px solid var(--accent); }
+#cBody {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 14px;
+  border: 0;
+  resize: none;
+  background: var(--panel);
+  color: var(--text);
+  font: 13px/1.75 var(--font);
+  outline: none;
+}
+.cfoot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--panel-alt);
+}
+.cfoot .sub { color: var(--text-sub); font-size: 12px; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cStatus { color: var(--text-mid); }
+
+/* 附件条：每个附件一行名字+大小+两个动作 */
+.attbar { align-items: center; }
+.attbar .att {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px 3px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  max-width: 100%;
+}
+.attbar .aname {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 260px;
+}
+.attbar .asize { color: var(--text-sub); font-size: 11px; }
+.attbar .att button {
+  padding: 2px 8px;
+  border-radius: 6px;
+  color: var(--accent);
+  font-size: 12px;
+}
+.attbar .att button:hover { background: var(--accent-soft); }
+
+/* 添加账号那个窗口比写信窗口小，高度按内容走 */.cwin.narrow {
+  width: min(660px, calc(100vw - 80px));
+  height: auto;
+}
+.cwin.narrow .cfoot .sub { max-width: 60%; white-space: normal; }
+
+/* ---------------------------------------------------------- M4：译文 / 输入层 */
+/* 译文面板：贴在正文上面的浅底色块，带一条「原文/译文」小标题 */
+#km-trans {
+  margin: 0;
+  padding: 10px 14px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-alt);
+  max-height: 46vh;
+  overflow: auto;
+}
+#km-trans .thead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-sub);
+  margin-bottom: 6px;
+}
+#km-trans .thead b { color: var(--text-mid); font-weight: 600; }
+#km-trans .ttext { font: 13px/1.8 var(--font); white-space: pre-wrap; }
+#km-trans .tbtn {
+  padding: 1px 8px;
+  border-radius: 6px;
+  color: var(--accent);
+  font-size: 12px;
+}
+#km-trans .tbtn:hover { background: var(--accent-soft); }
+
+/* 通用输入层：备注、标签 */
+#askText {
+  flex: 0 0 auto;
+  height: 168px;
+  padding: 12px 14px;
+  border: 0;
+  resize: none;
+  background: var(--panel);
+  color: var(--text);
+  font: 13px/1.75 var(--font);
+  outline: none;
+}
+
+/* 通用选择层：移动到文件夹、翻译语言 */
+.picklist {
+  padding: 6px;
+  overflow: auto;
+  max-height: 60vh;
+}
+.picklist button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 8px;
+  color: var(--text);
+  text-align: left;
+}
+.picklist button:hover { background: var(--hover); }
+.picklist .pacc { color: var(--text-sub); font-size: 12px; margin-left: auto; }
+
+/* 过滤规则窗口 */
+.rulelist {
+  flex: 0 0 auto;
+  max-height: 300px;
+  overflow: auto;
+  border-bottom: 1px solid var(--border);
+}
+.rulelist .rrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.rulelist .rrow:last-child { border-bottom: 0; }
+.rulelist .rname { font-weight: 600; }
+.rulelist .rtext {
+  color: var(--text-sub);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rulelist .grow { flex: 1; min-width: 0; }
+.rulelist .rbtn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  color: var(--accent);
+  font-size: 12px;
+}
+.rulelist .rbtn:hover { background: var(--accent-soft); }
+.rulelist .rbtn.off { color: var(--text-sub); }
+.ruleform { padding: 12px 14px 0; }
+
+/* ---------------------------------------------------------- M5：设置 / 验证码 */
+.setbody { overflow: auto; padding: 4px 14px 10px; }
+.sgroup { padding: 10px 0 6px; border-bottom: 1px solid var(--border); }
+.sgroup:last-child { border-bottom: 0; }
+.sgroup > b { display: block; margin-bottom: 8px; color: var(--text-mid); font-size: 13px; }
+.sgroup .crow { padding: 3px 0; }
+.sgroup .crow label { width: 110px; }
+
+/* 验证码气泡：固定在右下角，不挡中间的列表 */
+.codepop {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  width: 300px;
+  z-index: 40;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .28);
+  padding: 12px 14px 12px;
+}
+.codepop .ctitle { display: flex; align-items: center; font-size: 13px; color: var(--text-mid); }
+.codepop .cbig {
+  font: 700 26px/1.3 var(--font);
+  letter-spacing: 4px;
+  margin: 6px 0 2px;
+  color: var(--accent);
+}
+.codepop .cmeta { color: var(--text-sub); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.codepop .cfoot2 { display: flex; gap: 8px; margin-top: 10px; }
+.codepop .cfoot2 button { flex: 1; border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 0; }
+
+/* 链接检测结果：一条横向小标签，颜色区分轻重 */
+.linkbar { flex-wrap: wrap; }
+.linkbar .lnk {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  font-size: 12px;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.linkbar .lnk.safe { color: var(--text-mid); }
+.linkbar .lnk.warn { color: #c9820a; border-color: #c9820a55; background: #c9820a14; }
+.linkbar .lnk.risk { color: #d64545; border-color: #d6454555; background: #d6454514; }
+.linkbar .lnk.unknown { color: var(--text-sub); }
+
+/* 云附件列表：一行一个文件，右侧两个小按钮 */
+.davlist { display:flex; flex-direction:column; gap:2px; max-height:52vh; overflow:auto; }
+.davrow {
+  display:grid;
+  grid-template-columns: 18px minmax(0,1fr) 78px 46px auto auto;
+  align-items:center; gap:8px;
+  padding:7px 8px; border-radius:8px; font-size:13px;
+}
+.davrow:hover { background: var(--hover); }
+.davrow .ico { color: var(--text-sub); text-align:center; }
+.davrow .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.davrow .sz, .davrow .dt { color: var(--text-sub); font-size:12px; text-align:right; }
+.davrow button { padding: 3px 8px; font-size:12px; }
+.davrow button.danger { color:#d64545; }
+
+/* 云附件/规则这类内容不多的浮动窗口：别撑到 680 高 */
+.cwin.fit { height: auto; max-height: 82vh; }
+.cwin.fit .setbody { max-height: 56vh; overflow: auto; }
+
+/* 微软设备码授权区：一个大码 + 两行说明 */
+.oauthbox { margin: 4px 14px 10px; padding: 10px 12px; border-radius: 10px; border: 1px dashed var(--border-strong); }
+.ocode { font: 700 24px/1.3 ui-monospace,Consolas,monospace; letter-spacing: 3px; color: var(--accent, #4c8dff); }
+.oauthbox .sub { font-size: 12px; margin-top: 4px; }

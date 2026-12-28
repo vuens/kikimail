@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "KikiMail 主窗口：核心命令 + 选文件对话框（发信用）",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:default"]
+}

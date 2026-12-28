@@ -1,0 +1,27 @@
+[package]
+name = "km-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "KikiMail 奇奇邮核心层：账号、IMAP/SMTP、MIME 解析、SQLite 存储、规则与同步"
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+rusqlite.workspace = true
+mail-parser.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+async-imap.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
+futures.workspace = true
+regex.workspace = true
+lettre.workspace = true
+reqwest.workspace = true
+percent-encoding.workspace = true
+image.workspace = true
+winreg.workspace = true

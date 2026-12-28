@@ -1,0 +1,10 @@
+target/
+**/*.rs.bk
+app/node_modules/
+app/dist/
+*.db
+*.db-shm
+*.db-wal
+.idea/
+.vscode/
+dist/

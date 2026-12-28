@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>奇奇邮 KikiMail · Rust 版</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body class="light">
+<div class="app">
+
+  <aside class="side">
+    <div class="brand">
+      <span class="logo">K</span>
+      <div class="brandtext"><b>KikiMail</b><small id="ver">Rust 1.0.0</small></div>
+    </div>
+    <button class="primary wide" id="btnCompose">＋ 写邮件</button>
+
+    <div class="quick" id="quick">
+      <button class="qrow" data-scope="inbox_all">常用收件箱 <em id="qInbox"></em></button>
+      <button class="qrow" data-scope="unread_all">所有未读 <em id="qUnread"></em></button>
+      <button class="qrow" data-scope="flagged_all">所有红旗 <em id="qFlagged"></em></button>
+      <button class="qrow" data-scope="drafts_all">所有草稿 <em id="qDrafts"></em></button>
+      <button class="qrow" data-scope="notes_all">备注邮件</button>
+      <button class="qrow" data-scope="todos_all">待办邮件</button>
+      <button class="qrow" data-scope="recent_all">最近查看</button>
+      <button class="qrow" id="btnDav">云附件</button>
+    </div>
+
+    <div class="sep" role="separator"></div>
+    <div class="tree" id="tree"></div>
+
+    <div class="sidefoot">
+      <button class="ghost" id="btnAccount">＋ 账户</button>
+      <button class="ghost" id="btnRules">过滤规则</button>
+      <button class="ghost" id="btnSettings">设置</button>
+    </div>
+  </aside>
+
+  <section class="listcol">
+    <div class="topbar">
+      <button class="ghost" id="btnSync">⟳ 收取</button>
+      <input id="search" type="search"
+             placeholder="搜索：from:张工 subject:环网 has:attachment is:unread">
+      <button class="ghost" id="btnGroup">聚合：按发件人</button>
+    </div>
+
+    <div class="listhead">
+      <button class="iconbtn" id="btnBack" title="返回上一级列表" hidden>←</button>
+      <b class="listtitle" id="listTitle">收件箱</b>
+      <span class="sub" id="listSub"></span>
+      <span class="grow"></span>
+      <button class="iconbtn" id="btnOrder" title="这一组的排序" hidden>旧到新</button>
+      <button class="iconbtn" id="btnMore" title="这一组的批量操作" hidden>⋯</button>
+    </div>
+
+    <div class="listbar" id="listbar">
+      <button class="chip" id="chipFolder">收件箱 <i class="caret"></i></button>
+      <span class="cats" id="cats"></span>
+      <span class="grow"></span>
+      <button class="chip" id="chipFilter">筛选 <i class="caret"></i></button>
+      <span class="sub" id="listUnread"></span>
+      <button class="ghost" id="btnAllRead">全标已读</button>
+    </div>
+
+    <div class="list" id="list" tabindex="0"></div>
+  </section>
+
+  <section class="reader">
+    <div class="rhead">
+      <h1 id="subject">选择一封邮件</h1>
+      <div class="meta" id="meta"></div>
+      <div class="actions" id="actions"></div>
+      <hr class="rule">
+    </div>
+    <div class="rbody" id="rbody">
+      <div class="empty">左边选一封邮件，或者点「收取」把新邮件拉进来。</div>
+    </div>
+    <div class="rfoot">
+      <input id="quickReply" placeholder="快速回复发件人，回车直接发送（不带引用）">
+      <button class="primary" id="btnSend">发送</button>
+    </div>
+  </section>
+</div>
+
+<!-- 写信窗口：盖在整个界面上的一层，不占三栏的位置 -->
+<div class="compose" id="compose" hidden>
+  <div class="cwin">
+    <div class="chead">
+      <b id="cTitle">写邮件</b>
+      <span class="grow"></span>
+      <button class="iconbtn" id="cClose" title="关闭">✕</button>
+    </div>
+    <div class="crow">
+      <label>发件</label>
+      <select id="cFrom"></select>
+    </div>
+    <div class="crow">
+      <label>收件人</label>
+      <input id="cTo" placeholder="多个地址用逗号或分号隔开">
+    </div>
+    <div class="crow">
+      <label>抄送</label>
+      <input id="cCc" placeholder="可留空">
+    </div>
+    <div class="crow">
+      <label>主题</label>
+      <input id="cSubject" placeholder="主题">
+    </div>
+    <textarea id="cBody" spellcheck="false" placeholder="正文…（直接写文字就好；粘贴带标签的 HTML 会按 HTML 发）"></textarea>
+    <div class="cfoot">
+      <button class="ghost" id="cAttach">＋ 附件</button>
+      <span class="sub" id="cFiles"></span>
+      <span class="grow"></span>
+      <span class="sub" id="cStatus"></span>
+      <button class="ghost" id="cDraft">存草稿</button>
+      <button class="primary" id="cSend">发送</button>
+    </div>
+  </div>
+</div>
+
+<!-- 添加账号：填邮箱和密码就够，服务商参数默认按域名补，需要时再展开改 -->
+<div class="compose" id="acctDlg" hidden>
+  <div class="cwin narrow">
+    <div class="chead">
+      <b>添加邮箱账号</b>
+      <span class="grow"></span>
+      <button class="iconbtn" id="aClose" title="关闭">✕</button>
+    </div>
+    <div class="crow"><label>邮箱</label><input id="aEmail" placeholder="you@example.com"></div>
+    <div class="crow"><label>密码</label><input id="aSecret" type="password" placeholder="QQ/163 用授权码，Gmail 用应用专用密码"></div>
+    <div class="crow"><label>或授权</label>
+      <button class="ghost" id="aOauth">用微软账号登录（live.com / outlook）</button>
+      <span class="sub">不用填密码</span>
+    </div>
+    <div class="oauthbox" id="aOauthBox" hidden>
+      <div class="ocode" id="aOauthCode">----</div>
+      <div class="sub" id="aOauthMsg"></div>
+      <div class="sub">在打开的页面里输入上面的码；浏览器没自动打开就手动访问 <b id="aOauthUrl">microsoft.com/devicelogin</b></div>
+    </div>
+    <div class="crow"><label>显示名</label><input id="aName" placeholder="留空就等于邮箱地址"></div>
+    <div class="crow"><label>IMAP</label><input id="aImapHost" placeholder="留空自动按邮箱域名填"><input id="aImapPort" placeholder="993" style="max-width:90px"></div>
+    <div class="crow"><label>SMTP</label><input id="aSmtpHost" placeholder="留空自动按邮箱域名填"><input id="aSmtpPort" placeholder="465" style="max-width:90px"></div>
+    <div class="cfoot">
+      <span class="sub">密码只存本机数据库，不上传任何服务器。</span>
+      <span class="grow"></span>
+      <span class="sub" id="aStatus"></span>
+      <button class="primary" id="aSave">保存并收取</button>
+    </div>
+  </div>
+</div>
+
+<!-- 通用输入层：备注、标签这类只要一段文字的地方 -->
+<div class="compose" id="askDlg" hidden>
+  <div class="cwin narrow">
+    <div class="chead">
+      <b id="askTitle">填写</b>
+      <span class="grow"></span>
+      <button class="iconbtn" id="askClose" title="关闭">✕</button>
+    </div>
+    <textarea id="askText" spellcheck="false" placeholder="在这里写…"></textarea>
+    <div class="cfoot">
+      <span class="sub" id="askHint"></span>
+      <span class="grow"></span>
+      <button class="ghost" id="askCancel">取消</button>
+      <button class="primary" id="askOk">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- 通用选择层：移动到某个文件夹、翻译成哪种语言 -->
+<div class="compose" id="pickDlg" hidden>
+  <div class="cwin narrow">
+    <div class="chead">
+      <b id="pickTitle">选择</b>
+      <span class="grow"></span>
+      <button class="iconbtn" id="pickClose" title="关闭">✕</button>
+    </div>
+    <div class="picklist" id="pickList"></div>
+  </div>
+</div>
+
+<!-- 过滤规则：上面是已有规则，下面一条新建表单（够用就好，复杂的去改库） -->
+<div class="compose" id="rulesDlg" hidden>
+  <div class="cwin">
+    <div class="chead">
+      <b>过滤规则</b>
+      <span class="grow"></span>
+      <button class="iconbtn" id="rClose" title="关闭">✕</button>
+    </div>
+    <div class="rulelist" id="ruleList"></div>
+    <div class="ruleform">
+      <div class="crow"><label>名称</label><input id="rName" placeholder="比如「阿里云账单自动加标签」"></div>
+      <div class="crow"><label>条件</label>
+        <select id="rField"></select>
+        <select id="rOp"></select>
+        <input id="rValue" placeholder="比较的值">
+      </div>
+      <div class="crow"><label>动作</label>
+        <select id="rAct"></select>
+        <input id="rActValue" placeholder="值（加标签 / 移动才需要）">
+      </div>
+      <div class="cfoot">
+        <span class="sub" id="rStatus"></span>
+        <span class="grow"></span>
+        <button class="primary" id="rAdd">添加规则</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 设置：主题/收信/网络代理/链接安全/云附件 -->
+<div class="compose" id="setDlg" hidden>
+  <div class="cwin">
+    <div class="chead">
+      <b>设置</b>
+      <span class="grow"></span>
+      <button class="iconbtn" id="sClose" title="关闭">✕</button>
+    </div>
+    <div class="setbody">
+      <div class="sgroup">
+        <b>外观</b>
+        <div class="crow"><label>主题</label>
+          <select id="sTheme">
+            <option value="system">跟随系统</option>
+            <option value="light">明亮</option>
+            <option value="dark">暗黑</option>
+          </select>
+        </div>
+      </div>
+      <div class="sgroup">
+        <b>收信</b>
+        <div class="crow"><label>每次收取</label><input id="sLimit" placeholder="50"><span class="sub">封</span></div>
+        <div class="crow"><label>启动时自动收取</label><input type="checkbox" id="sSyncStart"></div>
+        <div class="crow"><label>关窗口时收到托盘</label><input type="checkbox" id="sCloseTray"></div>
+      </div>
+      <div class="sgroup">
+        <b>网络</b>
+        <div class="crow"><label>代理</label><input id="sProxy" placeholder="http://127.0.0.1:7890（留空走系统代理）"></div>
+      </div>
+      <div class="sgroup">
+        <b>链接安全</b>
+        <div class="crow"><label>读信时检测链接</label><input type="checkbox" id="sUrlSafe"></div>
+        <div class="crow"><label>VirusTotal</label><input id="sVt" placeholder="API key（可选，填了才查）"></div>
+        <div class="crow"><label>BOCE</label><input id="sBoce" placeholder="API key（可选，查被墙/备案）"></div>
+      </div>
+      <div class="sgroup">
+        <b>云附件（WebDAV）</b>
+        <div class="crow"><label>地址</label><input id="sDavUrl" placeholder="https://dav.example.com/dav"></div>
+        <div class="crow"><label>账号</label><input id="sDavUser" placeholder="没有账号就留空"></div>
+        <div class="crow"><label>密码</label><input id="sDavPass" type="password" placeholder="没有密码就留空"></div>
+        <div class="crow"><label>目录</label><input id="sDavFolder" placeholder="KikiMail"></div>
+        <div class="crow"><label>连一下</label>
+          <button class="ghost" id="sDavTest">测试连接</button>
+          <span class="sub" id="sDavStatus">不填也能用，只是没有云附件。</span>
+        </div>
+      </div>
+    </div>
+    <div class="cfoot">
+      <span class="sub" id="sStatus">所有设置只存在本机。</span>
+      <span class="grow"></span>
+      <button class="primary" id="sSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 云附件：WebDAV 上的文件，能上传、下载、删除 -->
+<div class="compose" id="davDlg" hidden>
+  <div class="cwin fit">
+    <div class="chead">
+      <b>云附件</b>
+      <span class="sub" id="davQuota"></span>
+      <span class="grow"></span>
+      <button class="ghost" id="davRefresh">刷新</button>
+      <button class="ghost" id="davUploadLocal">传本地文件</button>
+      <button class="iconbtn" id="davClose" title="关闭">✕</button>
+    </div>
+    <div class="setbody">
+      <div class="davlist" id="davList"><div class="sub">正在列目录…</div></div>
+    </div>
+    <div class="cfoot">
+      <span class="sub" id="davStatus">同名文件会被覆盖。</span>
+      <span class="grow"></span>
+      <button class="primary" id="davDone">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 验证码提示：收信时右下角弹一条，带复制按钮 -->
+<div class="codepop" id="codePop" hidden>
+  <div class="ctitle"><b>收到验证码</b><span class="grow"></span><button class="iconbtn" id="cpClose">✕</button></div>
+  <div class="cbig" id="cpCode">000000</div>
+  <div class="cmeta" id="cpMeta"></div>
+  <div class="cfoot2">
+    <button class="ghost" id="cpCopy">复制验证码</button>
+    <button class="ghost" id="cpOpen">看这封邮件</button>
+  </div>
+</div>
+
+<script type="module" src="assets/app.js"></script></body>
+</html>

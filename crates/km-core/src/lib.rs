@@ -1,0 +1,60 @@
+//! KikiMail 奇奇邮 · Rust 版核心层
+//!
+//! 分层：
+//! - `model`  ：结构体（跟 Python 版 db.py 的列一一对应）
+//! - `db`     ：SQLite（表结构照抄 Python 版）
+//! - `mime`   ：原始邮件 → 标题/发件人/正文/附件
+//! - `folders`：文件夹角色与中文显示名
+//! - `imap`   ：TLS 连服务器、列文件夹、取最近 N 封
+//! - `sync`   ：取 + 解析 + 落库（先取后写，Connection 不跨 await）
+//! - `smtp`   ：发信（lettre）
+//! - `translate` / `tts` / `render`：翻译、朗读、长截图与 PDF
+//! - `rules`  ：过滤规则；`codes`：验证码提取；`urlsafe`：链接安全检测
+//!
+//! 后续里程碑（见仓库根 README）：SMTP 发信 → Tauri 三栏界面 → 规则/聚合 →
+//! OAuth/WebDAV → 朗读/PDF/长截图/通知。
+
+pub mod codes;
+pub mod db;
+pub mod error;
+pub mod folders;
+pub mod imap;
+pub mod mime;
+pub mod model;
+pub mod oauth;
+pub mod render;
+pub mod rules;
+pub mod smtp;
+pub mod sync;
+pub mod translate;
+pub mod tts;
+pub mod urlsafe;
+pub mod webdav;
+
+pub use error::{Error, Result};
+/// 让上层（CLI / Tauri 命令层）不用自己再声明一遍 rusqlite
+pub use rusqlite;
+
+use std::path::PathBuf;
+
+/// 数据目录：`KIKIMAIL_RS_HOME` → `%APPDATA%\KikiMail-RS`
+///
+/// 刻意跟 Python 版（`%LOCALAPPDATA%\KikiMail`）分开，两版并存时互不干扰。
+pub fn home_dir() -> PathBuf {
+    if let Ok(v) = std::env::var("KIKIMAIL_RS_HOME") {
+        if !v.trim().is_empty() {
+            return PathBuf::from(v);
+        }
+    }
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("KikiMail-RS")
+}
+
+pub fn db_path() -> PathBuf {
+    home_dir().join("mail.db")
+}
+
+/// 打开（必要时新建）本版的库
+pub fn open_db() -> Result<rusqlite::Connection> {
+    db::open(&db_path())
+}

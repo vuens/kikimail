@@ -1,0 +1,101 @@
+# KikiMail 奇奇邮 · Rust 版
+
+把奇奇邮用 Rust 重写了一遍：**Tauri 2（HTML/CSS/JS 前端 + Rust 后端）**，核心层（账号、SQLite、MIME、IMAP、SMTP、WebDAV、OAuth…）是一个可单独测试的 Rust crate，不依赖任何 Python 运行时。
+
+跟现有的 Python/PyQt6 版**并存**：各自一份数据库、各自一个应用名，可以同时装在一台机器上互不干扰。
+
+## 为什么这么选
+
+| 方案 | 结论 |
+| --- | --- |
+| 纯 Rust 手写窗口（egui / iced / slint） | 能做，但邮件正文要按原版式渲染 HTML（营销邮件那套表格布局），自绘 UI 里嵌 HTML 引擎很别扭 |
+| Rust + WebView（Tauri 2） | 选它。正文交给系统自带的 WebView2（Chromium 内核）渲染，界面用 HTML/CSS 写，后端全是 Rust |
+| Electron | 同样思路，但要捆一个 Node + Chromium，装完几百 MB；Tauri 复用系统的 WebView2，成品单 exe 18 MB |
+
+所以「纯 Rust」指的是**没有其它语言运行时**：业务逻辑、网络、数据库、打包产物全是 Rust；界面那一层是 HTML/CSS/JS，跟所有桌面 Web 壳一样。
+
+## 功能
+
+**主界面**：三栏布局（侧栏 / 列表 / 读信），暗黑与明亮两套主题，主题切换即时生效。
+
+- 侧栏：常用收件箱、所有未读、所有红旗、所有草稿、备注邮件、待办邮件、最近查看、云附件；下面是账号树（文件夹可展开、带未读数）
+- 列表：按发件人聚合 / 按主题聚合 / 不聚合三种模式；聚合时点一行进「某人的所有邮件」二级列表，带返回、排序、批量操作条
+- 读信：正文 iframe 渲染（限宽 860px、图片默认加载）、翻译（Google gtx + MyMemory 兜底，命中本地缓存）、朗读（Windows SAPI）、导出 PDF / 长图、回复 / 转发 / 星标 / 更多（备注、待办、标签、延后、归档、移动、删除）
+- 附件：附件条直接打开 / 另存 / **传云**（传到 WebDAV）
+- 快捷键：Ctrl+N 写信、Ctrl+R 收信、Ctrl+F 搜索、Ctrl+, 设置
+
+**收信**：IMAP（明文 / STARTTLS / 隐式 TLS），支持增量拉取（按文件夹记录 UID 水位）、规则自动执行（命中就归档 / 移动 / 标已读 / 打标签）、验证码自动识别并在右下角弹气泡（一键复制、12 秒自动收起）。
+
+**发信**：lettre，465 走隐式 TLS、其它端口 STARTTLS，自动生成 Message-ID、纯文本 + HTML 双份正文、附件。
+
+**授权登录**：微软设备码流程（live.com / outlook / hotmail）。点一下给一串 8 位码，浏览器里输码同意即可，**不需要密码、不需要 client_secret、不需要本地回调服务器**；拿到的 refresh_token 存本地库，IMAP/SMTP 走 XOAUTH2。Gmail 走「应用专用密码」（Google 的 device flow 不开放 `mail.google.com` 这个受限 scope），界面上有获取说明。
+
+**云附件（WebDAV）**：设置里填地址 / 账号 / 密码 / 二级目录，点「测试连接」会顺手把目录建好；面板里能刷新、浏览、下载（另存为对话框）、删除（二次确认）、传本地文件。401/403/404/405/409 都翻成人话。
+
+**其他**：系统托盘（左键唤出、右键菜单、关闭到托盘）、窗口标题与托盘提示都带未读数、链接安全检测（本地启发式 + 可选 VirusTotal / BOCE，两级开关）、设置窗口（主题、单文件夹收信上限、启动收信、关闭到托盘、代理、链接检测、WebDAV）。
+
+## 目录
+
+```
+kikimail-rs/
+├── Cargo.toml                # workspace
+├── crates/
+│   ├── km-core/              # 核心层，纯 Rust，40 个单测
+│   │   └── src/
+│   │       ├── db.rs         # SQLite 读写（账号/文件夹/邮件/规则/设置/翻译缓存…）
+│   │       ├── imap.rs       # 收信（含 XOAUTH2）
+│   │       ├── smtp.rs       # 发信
+│   │       ├── mime.rs       # 解析、附件、正文转文本
+│   │       ├── sync.rs       # 增量同步 + 规则执行
+│   │       ├── webdav.rs     # 云附件客户端
+│   │       ├── oauth.rs      # 微软设备码 + token 刷新
+│   │       ├── translate.rs  # 翻译
+│   │       ├── render.rs     # 导出 PDF / 长图（调 Edge/Chrome 无头模式）
+│   │       ├── tts.rs        # 朗读
+│   │       ├── rules.rs      # 规则引擎
+│   │       ├── codes.rs      # 验证码提取
+│   │       └── urlsafe.rs    # 链接安全
+│   └── km-cli/               # 命令行：seed-demo 灌演示数据
+├── app/
+│   ├── index.html            # 界面骨架
+│   ├── assets/{app.js,style.css}
+│   └── src-tauri/            # Tauri 壳与 51 个命令
+└── tools/                    # 验收脚本（CDP 截图 / 取页面值）
+```
+
+## 构建
+
+需要 Rust 1.80+ 与 WebView2 运行时（Win10/11 自带）。
+
+```powershell
+cargo build --release -p kikimail-rs
+# 产物：target\release\kikimail-rs.exe（单文件，前端资源已嵌进去）
+```
+
+界面资源在 `app/` 下，**改完 HTML/CSS/JS 必须重新 build** 才会生效。
+
+灌演示数据（不动真实账号）：
+
+```powershell
+cargo run -q -p km-cli -- seed-demo
+```
+
+单测：
+
+```powershell
+cargo test -p km-core
+```
+
+## 数据放在哪
+
+- 数据库：`%APPDATA%\KikiMail-RS\mail.db`（SQLite，`SCHEMA_VERSION = 8`）
+- 附件：`%APPDATA%\KikiMail-RS\attachments\<account_id>\<uid>\<序号>-<文件名>`
+- 想换位置：设环境变量 `KIKIMAIL_RS_HOME` 指向别的目录
+- 跟 Python 版的 `%LOCALAPPDATA%\KikiMail` 完全分开，互不影响
+
+## 已知限制
+
+- 只在 Windows 上验过（Linux/macOS 理论上能编，但导出 PDF/长图依赖本机 Edge/Chrome、朗读依赖 SAPI，得另做适配）
+- 规则的编辑界面目前是单条件单动作（跟 Python 版一致）
+- Gmail 只能用应用专用密码
+- 导出长图按 CSS 像素估高（clamp 700–30000），超长邮件会被截断到上限

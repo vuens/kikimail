@@ -1,0 +1,17 @@
+[package]
+name = "km-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "KikiMail Rust 版的命令行入口：先用来验证核心层（账号 / 文件夹 / 同步 / 列表）"
+
+[[bin]]
+name = "km"
+path = "src/main.rs"
+
+[dependencies]
+km-core = { path = "../km-core" }
+anyhow.workspace = true
+tokio.workspace = true
+chrono.workspace = true
