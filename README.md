@@ -210,8 +210,9 @@ KikiMail.exe --remove-autostart    # 取消
 **自己打包 / 发布**：
 
 ```powershell
-pwsh -File build.ps1         # 自检 → PyInstaller 目录版 → release\KikiMail-<版本>-win64.zip
+pwsh -File build.ps1         # 自检 → PyInstaller 目录版 → 瘦身 → release\KikiMail-<版本>-win64.zip
 pwsh -File build.ps1 -OneFile  # 需要单文件 exe 时才加这个开关
+pwsh -File build.ps1 -DropSoftwareGL  # 再剔掉 19.7MB 的软件 OpenGL 兜底（虚拟机/无显卡驱动机器可能起不来，默认保留）
 ```
 
 ### 一键双端发布

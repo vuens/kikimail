@@ -9,13 +9,15 @@
     pwsh -File build.ps1
     pwsh -File build.ps1 -NoZip
     pwsh -File build.ps1 -OneFile      # 需要单文件 exe 时
+    pwsh -File build.ps1 -DropSoftwareGL   # 再剃掉 19.7MB 的软件 OpenGL 兜底（虚拟机/无显卡驱动机器会起不来）
 #>
 [CmdletBinding()]
 param(
     [string]$Version = "",
     [switch]$NoZip,
     [switch]$SkipTest,
-    [switch]$OneFile
+    [switch]$OneFile,
+    [switch]$DropSoftwareGL
 )
 
 $ErrorActionPreference = "Stop"
@@ -69,6 +71,37 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $here "README.md") -Destination $outDir -ErrorAction SilentlyContinue
     Copy-Item -LiteralPath (Join-Path $here "LICENSE") -Destination $outDir -ErrorAction SilentlyContinue
+
+    # ---- 瘦身：PyInstaller 会把 WebEngine 的调试资源和 188 个翻译一起收进来，占一半体积
+    $before = [math]::Round(((Get-ChildItem -LiteralPath $outDir -Recurse -File | Measure-Object Length -Sum).Sum) / 1MB, 1)
+    $qtRoot = Join-Path $outDir "_internal\PyQt6\Qt6"
+    $resDir = Join-Path $qtRoot "resources"
+    if (Test-Path -LiteralPath $resDir) {
+        # *.debug.pak（Chromium 符号资源，仅调试用）+ devtools 前端 + debug 快照，全是运行时不读的
+        Remove-Item -Path (Join-Path $resDir "*.debug.pak") -Force -ErrorAction SilentlyContinue
+        Remove-Item -Path (Join-Path $resDir "qtwebengine_devtools_resources.pak") -Force -ErrorAction SilentlyContinue
+        Remove-Item -Path (Join-Path $resDir "v8_context_snapshot.debug.bin") -Force -ErrorAction SilentlyContinue
+    }
+    $trDir = Join-Path $qtRoot "translations"
+    if (Test-Path -LiteralPath $trDir) {
+        # 只留中文翻译，其余 180 多个语种用不上
+        Get-ChildItem -LiteralPath $trDir -File | Where-Object { $_.Name -notmatch '_zh' } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        # Chromium 自带的界面语言包有 60 多种（43MB），只留简繁中文和英文
+        $locDir = Join-Path $trDir "qtwebengine_locales"
+        if (Test-Path -LiteralPath $locDir) {
+            Get-ChildItem -LiteralPath $locDir -File |
+                Where-Object { $_.Name -notmatch '^(zh-CN|zh-TW|en-US|en-GB)\.pak$' } |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+    }
+    $swGl = Join-Path $outDir "_internal\PyQt6\Qt6\bin\opengl32sw.dll"
+    if ($DropSoftwareGL -and (Test-Path -LiteralPath $swGl)) {
+        # 软件 OpenGL 兜底，只有显卡驱动缺失的机器（部分虚拟机/远程桌面）才用得上
+        Remove-Item -LiteralPath $swGl -Force
+    }
+    $after = [math]::Round(((Get-ChildItem -LiteralPath $outDir -Recurse -File | Measure-Object Length -Sum).Sum) / 1MB, 1)
+    Write-Host ("==> 瘦身 $($before - $after) MB：$before → $after MB")
 
     $size = [math]::Round(((Get-ChildItem -LiteralPath $outDir -Recurse -File |
         Measure-Object Length -Sum).Sum) / 1MB, 1)
