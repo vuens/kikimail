@@ -105,6 +105,9 @@ if HAVE_WEBENGINE:
             super().__init__(parent)
             self.p = palette
             self.allow_remote = False
+            # None = 正文配色跟主题走；True = 强制浅色正文；False = 强制暗色正文
+            # （就是网易邮箱大师那个「读信正文浅色模式」，只动正文、不动界面）
+            self.body_light = None
             self._last = None  # (row, html, text, translation, lang)
             self._last_mixed = False
 
@@ -150,6 +153,14 @@ if HAVE_WEBENGINE:
                 self.show_mail(row, html, text, translation=tr, translation_lang=lang,
                                mixed=self._last_mixed)
 
+        def body_palette(self) -> dict:
+            """正文用哪套配色：默认跟主题，开了「正文亮色/暗色」就强制另一套。"""
+            if self.body_light is None:
+                return self.p
+            from . import theme as _theme
+
+            return _theme.resolve("light" if self.body_light else "dark", "classic")
+
         def show_mail(self, row: dict | None, body_html: str = "", body_text: str = "",
                       loading: bool = False, translation: str = "", translation_lang: str = "",
                       mixed: bool = False):
@@ -161,16 +172,17 @@ if HAVE_WEBENGINE:
             if loading:
                 self._render(self._notice("正在下载正文…"))
                 return
+            bp = self.body_palette()
+            dark_body = (bp.get("name") or "") == "dark"
             head = self._translation_panel(translation, translation_lang) if translation else ""
             # 翻译面板是程序按主题画的，只有正文交给 darkmail 改色；改完再拼到面板后面
             if body_html and body_html.strip():
-                body = body_html if mixed else darkmail.darken_html(body_html, self.p)
-                html = head + wrap_web(body, self.p, mixed=True)
+                body = body_html if (mixed or not dark_body) else darkmail.darken_html(body_html, bp)
+                html = head + wrap_web(body, bp, mixed=True)
             elif body_text:
-                body = darkmail.darken_html(
-                    f"<div style='white-space:pre-wrap;'>{html_escape(body_text)}</div>",
-                    self.p)
-                html = head + wrap_web(body, self.p, mixed=True)
+                plain = f"<div style='white-space:pre-wrap;'>{html_escape(body_text)}</div>"
+                body = darkmail.darken_html(plain, bp) if dark_body else plain
+                html = head + wrap_web(body, bp, mixed=True)
             elif head:
                 html = head
             else:
@@ -192,12 +204,16 @@ if HAVE_WEBENGINE:
         # -------------------------------------------------- 内部
         def _render(self, html: str):
             self.blocker.block_remote = not self.allow_remote
+            bp = self.body_palette()
+            # 整页底色跟着正文配色走：强制亮色时是白底，否则用主题的阅读底色
+            self.page_.setBackgroundColor(
+                QColor(bp.get("reader_bg") or bp["panel"]))
             if not self.allow_remote:
-                # 占位框跟着主题走，别在暗色下糊一块浅灰
+                # 占位框跟着正文配色走，别在暗色下糊一块浅灰
                 html = html.replace(
                     "</style>",
-                    f"img{{min-width:6px;min-height:6px;background:{self.p['panel_alt']};"
-                    f"border:1px dashed {self.p['border_strong']};box-sizing:border-box}}</style>", 1)
+                    f"img{{min-width:6px;min-height:6px;background:{bp['panel_alt']};"
+                    f"border:1px dashed {bp['border_strong']};box-sizing:border-box}}</style>", 1)
             data = html.encode("utf-8")
             if len(data) > 1_800_000:
                 # setHtml 有 2MB 限制，大邮件改用 setContent

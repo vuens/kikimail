@@ -360,6 +360,17 @@ class Store:
                               (disp, detect_role(name), int(row["id"])))
             c.execute("PRAGMA user_version=7")
 
+        # 一次性：正文图片改成默认加载。老库里这个开关早被写成 "0"（旧默认是关），
+        # 光改代码默认值对老账户不生效——这里统一翻成开，用户之后想关自己关。
+        if c.execute("PRAGMA user_version").fetchone()[0] < 8:
+            row = c.execute("SELECT value FROM settings WHERE key='auto_load_images'").fetchone()
+            if row is None or (row[0] or "") == "0":
+                c.execute(
+                    "INSERT INTO settings (key, value) VALUES ('auto_load_images','1') "
+                    "ON CONFLICT(key) DO UPDATE SET value='1'"
+                )
+            c.execute("PRAGMA user_version=8")
+
     # ------------------------------------------------------------ 连接
     def conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)

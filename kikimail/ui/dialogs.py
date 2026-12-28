@@ -785,8 +785,8 @@ class AccountDialog(QDialog):
         head_recv.setObjectName("section")
         recv_lay.addWidget(head_recv)
 
-        self.auto_images = QCheckBox("自动加载邮件正文图片（远程图片会暴露「已读」行为）")
-        self.auto_images.setChecked(self.store.get_setting("auto_load_images", "0") == "1")
+        self.auto_images = QCheckBox("自动加载邮件正文图片（默认开；关掉后远程图片会被拦，可点「显示图片」手动放行）")
+        self.auto_images.setChecked(self.store.get_setting("auto_load_images", "1") == "1")
         recv_lay.addWidget(self.auto_images)
         self.auto_attach = QCheckBox("自动加载邮件附件（打开邮件就拉到本地缓存）")
         self.auto_attach.setChecked(self.store.get_setting("auto_load_attachments", "0") == "1")

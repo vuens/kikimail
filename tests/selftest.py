@@ -2174,7 +2174,8 @@ def test_1254():
     check("v6 把子项改成一级名字", rows.get("[Gmail]/已发邮件", ("", ""))[0] == "已发邮件", str(rows))
     check("v7 星标拿到 starred 角色", rows.get("[Gmail]/已加星标", ("", ""))[1] == "starred", str(rows))
     check("v7 购物被清掉", "[Gmail]/购物" not in rows, str(rows))
-    check("版本推进到 7", store2.conn().execute("PRAGMA user_version").fetchone()[0] == 7)
+    check("版本推进到 8（v8 = 正文图片默认加载）",
+          store2.conn().execute("PRAGMA user_version").fetchone()[0] == 8)
 
 
 def test_1255():

@@ -10,7 +10,9 @@ import time
 from html import escape
 
 from PyQt6.QtCore import QEvent, QModelIndex, QRect, QSize, Qt, QTimer
-from PyQt6.QtGui import (QAction, QActionGroup, QColor, QFont, QGuiApplication, QKeySequence, QPalette)
+from PyQt6.QtGui import (
+    QAction, QActionGroup, QColor, QFont, QFontMetrics, QGuiApplication, QKeySequence, QPalette,
+)
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
     QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton,
@@ -33,7 +35,8 @@ from .dialogs import (
     RulePacksDialog, RulesDialog, ShortcutsDialog,
 )
 from .widgets import (
-    BADGE_ROLE, AccountTree, BigBranchStyle, MailReader, MessageListView, SenderCard, TitleBar,
+    BADGE_ROLE, SEP_ROW_H, AccountTree, BigBranchStyle, FlowLayout, MailReader, MessageListView,
+    SenderCard, TitleBar,
     app_icon, badge_icon, dot_icon, grip_icon, line_icon,
 )
 from .webreader import HAVE_WEBENGINE, WebMailReader
@@ -180,6 +183,9 @@ class MainWindow(QMainWindow):
         self._translation_lang: str = ""
         self._codes: list = []
         self._speak = None              # 朗读进程 (Popen, 临时文件)
+        # 读信正文亮/暗：「light」= 强制白底黑字，「dark」= 强制暗色正文，None = 跟主题走
+        _bodymode = store.get_setting("reader_body_mode", "")
+        self.body_mode = _bodymode if _bodymode in ("light", "dark") else None
         self.tasks: set = set()
         self._key_actions: list = []   # [(QAction, 内置快捷键)]，供快捷键自定义窗口用
         self._search_timer = QTimer(self)
@@ -343,7 +349,8 @@ class MainWindow(QMainWindow):
         self.tree.setIndentation(22)
         self.tree.setRootIsDecorated(True)
         self.tree.setAnimated(True)
-        self.tree.setUniformRowHeights(True)
+        # 不能开 uniformRowHeights：三块之间的分隔行只有 7px，普通行 34px，必须各行各算
+        self.tree.setUniformRowHeights(False)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # ★ + 未读
@@ -420,10 +427,10 @@ class MainWindow(QMainWindow):
         lay.addWidget(bar)
 
         self.list_title = QLabel("聚合收件箱")
-        self.list_title.setObjectName("h1")
+        self.list_title.setObjectName("listTitle")
         title_box = QWidget()
         tlay = QHBoxLayout(title_box)
-        tlay.setContentsMargins(16, 2, 16, 6)
+        tlay.setContentsMargins(16, 4, 16, 2)
         tlay.addWidget(self.list_title)
         tlay.addStretch(1)
         self.list_sub = QLabel("")
@@ -435,8 +442,8 @@ class MainWindow(QMainWindow):
         self.listbar = QWidget()
         self.listbar.setObjectName("listbar")
         lbar = QHBoxLayout(self.listbar)
-        lbar.setContentsMargins(14, 0, 14, 6)
-        lbar.setSpacing(4)
+        lbar.setContentsMargins(14, 2, 14, 4)
+        lbar.setSpacing(3)
 
         self.btn_folder = QToolButton()
         self.btn_folder.setObjectName("listChip")
@@ -508,6 +515,7 @@ class MainWindow(QMainWindow):
             folder_id=self.current_folder_id, account_id=self.current_account_id, view=self.current_view))
         lbar.addWidget(self.btn_all_read)
         lay.addWidget(self.listbar)
+        self.listbar.installEventFilter(self)
 
         self.category_label: str = ""
         self.filters: dict[str, bool] = {}
@@ -557,7 +565,7 @@ class MainWindow(QMainWindow):
         self.meta_label.setWordWrap(True)
         head_lay.addWidget(self.meta_label)
 
-        actions = QHBoxLayout()
+        actions = FlowLayout(h_spacing=6, v_spacing=4)
         actions.setSpacing(6)
         self.btn_images = QPushButton("显示图片")
         self.btn_images.setObjectName("ghost")
@@ -578,16 +586,42 @@ class MainWindow(QMainWindow):
             "把正文译成中文（正文是中文就译成英文）：译文直接盖在原文的位置上，"
             "版式不动、只换字，再点「原文」切回来")
         self.btn_translate.clicked.connect(self.translate_current)
-        # 行内只留最常用的几个；标为未读 / 稍后处理 / 归档 / 删除 / 备注 / 朗读 / 导出
-        # 全收进「更多」，否则一行九个按钮挤成一团，最容易点错
-        for b in (self.btn_images, self.btn_translate, self.btn_reply, self.btn_forward, self.btn_star):
+        # 朗读 / 长截图 / 导出 PDF 原来埋在「更多」里，找起来费劲，直接摆到这一行
+        self.btn_speak = QPushButton("朗读")
+        self.btn_speak.setObjectName("ghost")
+        self.btn_speak.setToolTip("用系统语音把本封读出来（正文 + 主题 + 发件人）；再点一次停止")
+        self.btn_speak.clicked.connect(self.toggle_speak)
+        self.btn_shot = QPushButton("长截图")
+        self.btn_shot.setObjectName("ghost")
+        self.btn_shot.setToolTip("把整封邮件（含正文全文）存成一张长图 PNG")
+        self.btn_shot.clicked.connect(self.save_long_screenshot)
+        self.btn_pdf = QPushButton("PDF")
+        self.btn_pdf.setObjectName("ghost")
+        self.btn_pdf.setToolTip("把这封邮件导出成 PDF（暗色主题下也按白底排版）")
+        self.btn_pdf.clicked.connect(self.export_current_pdf)
+        # 只有带附件的邮件才出现：一次把附件全传到自己的 WebDAV，链接自动进剪贴板
+        self.btn_cloud = QPushButton("云附件")
+        self.btn_cloud.setObjectName("ghost")
+        self.btn_cloud.setToolTip("把这封邮件的附件全传到你的 WebDAV，传完把链接复制好")
+        self.btn_cloud.clicked.connect(self.upload_all_cloud)
+        self.btn_cloud.hide()
+        # 读信正文亮/暗：照网易邮箱大师那颗小太阳，只换正文配色，不动界面主题
+        self.btn_body = QPushButton("正文亮色")
+        self.btn_body.setObjectName("ghost")
+        self.btn_body.setToolTip(
+            "只改读信区的正文配色：暗色界面里也能把邮件看成白底黑字（或反过来），"
+            "整个软件的亮暗主题不变")
+        self.btn_body.clicked.connect(self.toggle_body_light)
+        # 行内只留最常用的几个；标为未读 / 稍后处理 / 归档 / 删除 / 备注 / 解压
+        # 全收进「更多」，否则一行按钮挤成一团，最容易点错
+        for b in (self.btn_images, self.btn_translate, self.btn_speak, self.btn_shot, self.btn_pdf,
+                  self.btn_cloud, self.btn_reply, self.btn_forward, self.btn_star, self.btn_body):
             actions.addWidget(b)
         self.btn_more = QPushButton("更多 ▾")
         self.btn_more.setObjectName("ghost")
-        self.btn_more.setToolTip("备注、朗读、长截图、导出 PDF、解压附件、标为未读、稍后处理、删除")
+        self.btn_more.setToolTip("备注、解压附件、标为未读、稍后处理、归档、删除")
         self.btn_more.clicked.connect(lambda: self._show_reader_more(self.btn_more))
         actions.addWidget(self.btn_more)
-        actions.addStretch(1)
         head_lay.addLayout(actions)
 
         # 备注条：有备注就显示内容（点一下就能改），没有就显示「＋ 添加备注」
@@ -614,6 +648,8 @@ class MainWindow(QMainWindow):
         # 正文优先用 Chromium 排版（邮件原样显示）；没装 WebEngine 才退回 QTextBrowser
         self.reader = WebMailReader(self.p) if HAVE_WEBENGINE else MailReader(self.p)
         self.reader.internal_link.connect(self._on_thread_link)
+        # 正文强制亮色/暗色：None 表示跟主题（默认就是跟主题）
+        self.reader.body_light = (None if self.body_mode is None else self.body_mode == "light")
         lay.addWidget(self.reader, 1)
 
         quick = QWidget()
@@ -1029,6 +1065,10 @@ class MainWindow(QMainWindow):
         if getattr(self, "_card", None) is not None:
             self._card.apply_palette(palette)
         self.reader.apply_palette(palette)
+        if getattr(self, "btn_body", None) is not None:
+            self.reader.body_light = (None if self.body_mode is None
+                                      else self.body_mode == "light")
+            self._update_body_btn()
         if hasattr(self, "tree"):
             self.tree.badge_color = palette["accent"]
             self.tree.sep_color = palette["border"]
@@ -1146,7 +1186,7 @@ class MainWindow(QMainWindow):
         sep = QTreeWidgetItem(["", ""])
         sep.setData(0, Qt.ItemDataRole.UserRole, ("sep", 0))
         sep.setFlags(Qt.ItemFlag.NoItemFlags)
-        sep.setSizeHint(0, QSize(0, 11))
+        sep.setSizeHint(0, QSize(0, SEP_ROW_H))
         self.tree.addTopLevelItem(sep)
         self.tree.setFirstColumnSpanned(self.tree.indexOfTopLevelItem(sep), QModelIndex(), True)
         return sep
@@ -1158,15 +1198,7 @@ class MainWindow(QMainWindow):
         stats = self.store.folder_stats()
         accounts = self.store.accounts()
 
-        section = QTreeWidgetItem(["快捷视图", ""])
-        section.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        section.setForeground(0, QColor(self.p["text_sub"]))
-        sf = QFont(section.font(0))
-        sf.setPointSizeF(sf.pointSizeF() - 0.5)
-        sf.setBold(True)
-        section.setFont(0, sf)
-        self.tree.addTopLevelItem(section)
-
+        # 「快捷视图」那行标题去掉了：侧栏直接从「常用收件箱」开始，省一行也少一层缩进
         pinned_ids = set(self.store.pinned_account_ids())
         group: QTreeWidgetItem | None = None
         for key, label, glyph in VIEWS:
@@ -1192,7 +1224,7 @@ class MainWindow(QMainWindow):
                 group.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 group.setSizeHint(0, QSize(0, 34))
                 group.setToolTip(0, "跨账户的快捷视图都在这里面：点左边箭头展开")
-                gf = QFont(section.font(0))
+                gf = QFont(self.tree.font())
                 gf.setBold(True)
                 group.setFont(0, gf)
                 self.tree.addTopLevelItem(group)
@@ -2047,6 +2079,14 @@ class MainWindow(QMainWindow):
             btn.blockSignals(True)
             btn.setChecked((label or "") == self.category_label)
             btn.blockSignals(False)
+        more = getattr(self, "_cat_more", None)
+        if more is not None:
+            rest = getattr(self, "_cat_rest", [])
+            for act in more.menu().actions():
+                act.setChecked(act.text() == self.category_label)
+            # 选的是收进「更多」里的标签，就让这枚按钮直接显示它，免得看不出筛的是啥
+            more.setText(self.category_label if self.category_label in rest
+                         else f"更多 {len(rest)}")
         self.reload_messages()
 
     def _new_category(self):
@@ -2065,15 +2105,60 @@ class MainWindow(QMainWindow):
         self._set_category(text)
 
     def _refresh_category_tabs(self):
-        """页签：全部 + 库里用过的标签，照网易邮箱大师那一排分类。"""
+        """页签：全部 + 库里用过的标签。
+
+        不砍数量——先按当前宽度能摆几个就摆几个，摆不下的收进「更多」下拉，
+        窗口拉宽了下拉里的又会自己回到行上。
+        """
+        self._cat_all = ["", *self.store.label_list()]
+        self._cat_sig_width = self.listbar.width()
+        self._rebuild_cat_tabs()
+
+    def _chip_width(self, name: str) -> int:
+        btn = self._cat_buttons.get(name)
+        if btn is not None:
+            return btn.sizeHint().width() + 2
+        # 还没建过的标签先量一下：用字体度量 + QSS 里的左右内边距
+        fm = QFontMetrics(self.font())
+        return fm.horizontalAdvance(name or "全部") + 22
+
+    def _cat_budget(self) -> int:
+        """分类那一排能用多宽：整条减去左边的文件夹、＋/⚙、右边的筛选与未读。"""
+        lbar = self.listbar.layout()
+        fixed = 0
+        for w in (self.btn_folder, self.btn_cat_add, self.btn_cat_rule,
+                  self.btn_filter, self.filter_badge, self.unread_label, self.btn_all_read):
+            if w is None or w.isHidden():
+                continue
+            fixed += w.sizeHint().width() + lbar.spacing()
+        box = self.listbar.contentsMargins()
+        total = self.listbar.width() - fixed - box.left() - box.right()
+        return max(120, total - 10)
+
+    def _rebuild_cat_tabs(self):
         while self.cat_lay.count():
             item = self.cat_lay.takeAt(0)
             w = item.widget()
             if w is not None:
                 w.deleteLater()
         self._cat_buttons = {}
-        names = ["", *self.store.label_list()]
+        self._cat_more = None
+        self._cat_rest = []
+        names = getattr(self, "_cat_all", ["", *self.store.label_list()])
+        budget = self._cat_budget()
+        over = []
+        used = 0
         for name in names:
+            if over:
+                over.append(name)
+                continue
+            w = self._chip_width(name)
+            # 还要给「更多」留个位置
+            reserve = 74 if len(names) > len(self._cat_buttons) + 1 else 0
+            if used + w + reserve > budget and name != "":
+                over.append(name)
+                continue
+            used += w
             btn = QToolButton()
             btn.setObjectName("catChip")
             btn.setText(name or "全部")
@@ -2083,6 +2168,46 @@ class MainWindow(QMainWindow):
             btn.clicked.connect(lambda _=False, n=name: self._set_category(n))
             self.cat_lay.addWidget(btn)
             self._cat_buttons[name] = btn
+            used = max(used, self._cat_buttons[name].sizeHint().width() + 2)
+        if over:
+            more = QToolButton()
+            more.setObjectName("listChip")
+            more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            more.setCursor(Qt.CursorShape.PointingHandCursor)
+            menu = QMenu(more)
+            for name in over:
+                act = menu.addAction(name)
+                act.setCheckable(True)
+                act.setChecked(name == self.category_label)
+                act.triggered.connect(lambda _=False, n=name: self._set_category(n))
+            more.setMenu(menu)
+            more.setText(self.category_label if self.category_label in over
+                         else f"更多 {len(over)}")
+            self.cat_lay.addWidget(more)
+            self._cat_more = more
+            self._cat_rest = over
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        """窗口变宽变窄时重新摆一下分类页签（摆不下的挪进「更多」）。"""
+        if obj is getattr(self, "listbar", None) and ev.type() == QEvent.Type.Resize:
+            if getattr(self, "_cat_busy", False):
+                return super().eventFilter(obj, ev)
+            self._cat_busy = True
+            QTimer.singleShot(0, self._rebalance_cat_tabs)
+        return super().eventFilter(obj, ev)
+
+    def _rebalance_cat_tabs(self):
+        try:
+            names = getattr(self, "_cat_all", None)
+            if names is None:
+                return
+            budget = self._cat_budget()
+            if abs(budget - getattr(self, "_cat_last_budget", -1)) < 12:
+                return
+            self._cat_last_budget = budget
+            self._rebuild_cat_tabs()
+        finally:
+            self._cat_busy = False
 
     def _fill_folder_menu(self):
         """文件夹下拉：当前邮箱的各个文件夹（没选中邮箱时给「所有邮件」这类汇总视图）。"""
@@ -2127,15 +2252,16 @@ class MainWindow(QMainWindow):
         self.reload_messages()
 
     def _folder_button_text(self) -> str:
+        """按钮只写文件夹名，箭头交给 QSS 的 menu-indicator 画（文字里的 ▾ 会歪）。"""
         if self.current_folder_id:
             folder = self.store.folder(self.current_folder_id)
             if folder is not None:
                 name = folder["display"] or folder["name"]
-                return f"{name} ▾"
+                return name
         for key, label, _fn in VIEWS:
             if key == self.current_view:
-                return f"{label} ▾"
-        return "文件夹 ▾"
+                return label
+        return "文件夹"
 
     def _scope_title(self) -> str:
         base = self._scope_title_base()
@@ -2210,6 +2336,7 @@ class MainWindow(QMainWindow):
             self.meta_label.setText("")
             self._set_reader_enabled(False)
             self.attach_box.hide()
+            self.btn_cloud.hide()
         self._update_counts()
 
     def _refresh_listbar(self, rows: list[dict]):
@@ -2962,11 +3089,6 @@ class MainWindow(QMainWindow):
         row = self.current_row
         menu = QMenu(self)
         menu.addAction(self._action("添加 / 编辑备注…", self.edit_note_current))
-        speaking = self._speak is not None
-        menu.addAction(self._action("停止朗读" if speaking else "朗读本封", self.toggle_speak))
-        menu.addSeparator()
-        menu.addAction(self._action("保存长截图…", self.save_long_screenshot))
-        menu.addAction(self._action("导出 PDF…", self.export_current_pdf))
         if row and self._attachment_names(row):
             menu.addAction(self._action("解压附件到…", lambda: self.pick_attachment_to_extract(anchor)))
         menu.addSeparator()
@@ -3016,7 +3138,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "朗读不可用", f"系统朗读组件启动失败：{exc}")
             return
         self._speak = (proc, path)
-        self.set_status("正在朗读…（「更多 → 停止朗读」可随时中断）")
+        self._update_speak_btn()
+        self.set_status("正在朗读…（点「停止朗读」可随时中断）")
 
     def stop_speak(self):
         if self._speak is None:
@@ -3024,7 +3147,44 @@ class MainWindow(QMainWindow):
         proc, path = self._speak
         tts.stop(proc, path)
         self._speak = None
+        self._update_speak_btn()
         self.set_status("已停止朗读")
+
+    def _body_is_light(self) -> bool:
+        """当前正文到底是浅色还是暗色：强制值优先，否则看界面主题。"""
+        if self.body_mode == "light":
+            return True
+        if self.body_mode == "dark":
+            return False
+        return (self.p.get("name") or "light") != "dark"
+
+    def _update_body_btn(self):
+        btn = getattr(self, "btn_body", None)
+        if btn is None:
+            return
+        # 按钮上写的是「点了会变成什么」，跟大师那颗小太阳一个意思
+        btn.setText("正文暗色" if self._body_is_light() else "正文亮色")
+        btn.setToolTip(
+            "只改读信区的正文配色：现在是%s，点一下换%s；整个软件的亮暗主题不变"
+            % ("白底黑字" if self._body_is_light() else "暗色",
+               "暗色" if self._body_is_light() else "白底黑字"))
+
+    def toggle_body_light(self):
+        """读信正文在亮/暗之间切：只重画正文，不动界面、不动列表。"""
+        want_light = not self._body_is_light()
+        self.body_mode = "light" if want_light else "dark"
+        self.store.set_setting("reader_body_mode", self.body_mode)
+        self.reader.body_light = want_light
+        self._update_body_btn()
+        self._rerender_reader()
+        self.set_status("读信正文已切成" + ("白底黑字" if want_light else "暗色") + "（只影响正文）")
+
+    def _update_speak_btn(self):
+        """「朗读」按钮的字跟着状态走，正在读就变成「停止朗读」。"""
+        btn = getattr(self, "btn_speak", None)
+        if btn is None:
+            return
+        btn.setText("停止朗读" if self._speak is not None else "朗读")
 
     # ------------------------------------------------------------ 长截图 / PDF
     def _export_document(self, palette: dict):
@@ -3486,6 +3646,13 @@ class MainWindow(QMainWindow):
                     colors[acc_id] = acc["color"] or self.p["accent"]
         return colors
 
+    def _reader_palette(self) -> dict:
+        """读信区用的配色：开了「正文亮色/暗色」就连聚合页里程序自画的页头一起换，
+        否则会出现白底上写着白字。"""
+        if self.body_mode is None:
+            return self.p
+        return theme.resolve(self.body_mode, self.variant)
+
     def _render_thread(self, ids: list, expanded: int | None = None) -> int:
         """聚合阅读页：新的在上，第一封展开，其余折叠成一行，点一行换那封展开。"""
         rows = self._thread_rows(ids)
@@ -3493,8 +3660,9 @@ class MainWindow(QMainWindow):
             return 0
         if expanded is not None:
             self._thread_expanded = int(expanded)
+        rp = self._reader_palette()
         title, html = threadview.build_thread_html(
-            self.p, rows, self._thread_expanded,
+            rp, rows, self._thread_expanded,
             colors=self._thread_colors(rows), loading_id=self._thread_loading,
         )
         self.reader.allow_remote = self.auto_images()
@@ -3664,6 +3832,7 @@ class MainWindow(QMainWindow):
             if w is not None:
                 w.deleteLater()
         names = self._attachment_names(row)
+        self.btn_cloud.setVisible(bool(names))
         if not names:
             self.attach_box.hide()
             return
@@ -3960,8 +4129,13 @@ class MainWindow(QMainWindow):
                         f"（移到「已删除」{moved} 封，彻底删除 {purged} 封）")
 
     def auto_images(self) -> bool:
-        """收信设置里的「自动加载正文图片」，默认关（远程图片会暴露已读）。"""
-        return self.store.get_setting("auto_load_images", "0") == "1"
+        """收信设置里的「自动加载正文图片」。
+
+        默认开：以前默认关，结果很多邮件明明有图却看不到、也找不到「显示图片」按钮，
+        干脆按大多数邮件客户端的样子，一打开就把远程图片取下来；不想取图（怕暴露已读）
+        可以在「邮箱设置 → 收信」里关掉。
+        """
+        return self.store.get_setting("auto_load_images", "1") == "1"
 
     def auto_attachments(self) -> bool:
         return self.store.get_setting("auto_load_attachments", "0") == "1"
@@ -4366,7 +4540,9 @@ class MainWindow(QMainWindow):
         self.status_label.setText(text)
 
     def _set_reader_enabled(self, enabled: bool):
-        for btn in (self.btn_reply, self.btn_forward, self.btn_star, self.btn_translate, self.btn_more):
+        for btn in (self.btn_reply, self.btn_forward, self.btn_star, self.btn_translate,
+                    self.btn_speak, self.btn_shot, self.btn_pdf, self.btn_cloud,
+                    self.btn_body, self.btn_more):
             btn.setEnabled(enabled)
         self.quick_edit.setEnabled(enabled)
         self.btn_quick.setEnabled(enabled)

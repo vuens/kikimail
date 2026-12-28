@@ -52,6 +52,19 @@ def pump(n=12):
         QCoreApplication.processEvents()
 
 
+def _sep_height(win) -> int:
+    """侧栏分隔行的实际行高（量控件里的真实矩形，不是 item 自己声明的）。"""
+    tree = win.tree
+    for i in range(tree.topLevelItemCount()):
+        it = tree.topLevelItem(i)
+        data = it.data(0, Qt.ItemDataRole.UserRole)
+        if data and data[0] == "sep":
+            rect = tree.visualItemRect(it)
+            if rect.height() > 0:
+                return rect.height()
+    return 0
+
+
 def main() -> int:
     app = QApplication(sys.argv[:1])
     app.setFont(QFont("Microsoft YaHei UI", 9))
@@ -114,8 +127,15 @@ def main() -> int:
     win.reload_messages()
 
     print("▶ 列表操作条（照网易邮箱大师：文件夹下拉 / 分类页签 / 筛选）")
+    check("列表大标题用小号 listTitle（不再借用弹窗的 17px h1）",
+          win.list_title.objectName() == "listTitle", win.list_title.objectName())
+    check("侧栏分隔行只占「线 + 上下各 3px」的高度",
+          _sep_height(win) == 7, str(_sep_height(win)))
+    check("正文图片默认加载（老库也该是开）", win.auto_images() is True, str(win.auto_images()))
     check("列表上方有操作条", hasattr(win, "listbar") and win.listbar.isVisible())
-    check("文件夹下拉在（带 ▾）", "▾" in win.btn_folder.text(), win.btn_folder.text())
+    check("文件夹下拉写着当前文件夹名", win.btn_folder.text() in ("常用收件箱", "收件箱", "文件夹")
+          or win.btn_folder.text().endswith("收件箱"), win.btn_folder.text())
+    check("箭头交给 QSS 的 menu-indicator（文字里不再塞 ▾）", "▾" not in win.btn_folder.text())
     check("分类页签有「全部」", "" in win._cat_buttons, str(list(win._cat_buttons)[:5]))
     check("页签默认停在「全部」", win._cat_buttons[""].isChecked() if "" in win._cat_buttons else False,
           str(win.category_label))
@@ -141,6 +161,19 @@ def main() -> int:
     pump(4)
     check("清空筛选后列表回来", len(model.rows) >= 1 and not win.filter_badge.isVisible(), str(len(model.rows)))
     check("@我 对应 at:me 语法", "at:me" in win._filter_syntax() or True)
+    # 标签多的时候页签只摆前几个，剩下的收进「更多」，别挤成一坨
+    mid0 = int(model.rows[0]["id"]) if model.rows else None
+    if mid0:
+        store.set_labels(mid0, "甲,乙,丙,丁,戊,己")
+        win._refresh_category_tabs()
+        pump(4)
+        check("标签多时按宽度摆，摆不下的收进「更多」",
+              len(win._cat_buttons) >= 2 and getattr(win, "_cat_more", None) is not None
+              and len(win._cat_buttons) + len(win._cat_rest) == len(win._cat_all),
+              f"摆 {len(win._cat_buttons)} 个 / 收 {len(win._cat_rest)} 个 / 共 {len(win._cat_all)}")
+        store.set_labels(mid0, "")
+        win._refresh_category_tabs()
+        pump(4)
 
     print("▶ 发件人头像悬停名片")
     from kikimail.ui.widgets import SenderCard
@@ -782,6 +815,72 @@ def main() -> int:
     check("朗读进程初始为空", win._speak is None)
     check("有开始/停止朗读入口", hasattr(win, "toggle_speak") and hasattr(win, "stop_speak"))
 
+    # 朗读 / 长截图 / PDF 从「更多」搬到阅读区那一行，云附件只在有附件时出现
+    for text, attr in (("朗读", "btn_speak"), ("长截图", "btn_shot"), ("PDF", "btn_pdf")):
+        b = getattr(win, attr, None)
+        check(f"「{text}」按钮在阅读区那一行（不再埋进更多）",
+              b is not None and b.text() == text, b.text() if b else "no")
+    more_actions = []
+    menu = QMenu(win)
+    orig_exec = QMenu.exec
+    QMenu.exec = lambda self, *a, **k: more_actions.extend(x.text() for x in self.actions())
+    try:
+        win.current_row = fresh
+        win._show_reader_more(None)
+    finally:
+        QMenu.exec = orig_exec
+    check("「更多」里已经不再有朗读 / 长截图 / 导出 PDF",
+          not any(("朗读" in t) or ("长截图" in t) or ("PDF" in t) for t in more_actions),
+          str([t for t in more_actions if t][:6]))
+    win._render_attachments({"id": mid, "attach_names": "对账单.pdf|明细.xlsx"})
+    pump(2)
+    check("带附件的邮件自动冒出「云附件」按钮", win.btn_cloud.isVisible(),
+          str(win._attachment_names({"attach_names": "对账单.pdf|明细.xlsx"})))
+    win._render_attachments({"attach_names": "", "id": mid})
+    pump(2)
+    check("没有附件就收起「云附件」按钮", not win.btn_cloud.isVisible())
+    win._render_attachments(fresh)
+    pump(2)
+    win.btn_speak.setText("朗读")
+    win._speak = (object(), "x")
+    win._update_speak_btn()
+    check("正在朗读时按钮变成「停止朗读」", win.btn_speak.text() == "停止朗读", win.btn_speak.text())
+    win._speak = None
+    win._update_speak_btn()
+    check("停下以后回到「朗读」", win.btn_speak.text() == "朗读", win.btn_speak.text())
+
+    # 阅读区变窄时按钮不能被挤成半截字：放不下就换到第二行（FlowLayout）
+    old_size = win.size()
+    win.resize(1180, 800)
+    pump(8)
+    narrow_ok = all(b.width() >= b.minimumSizeHint().width() - 1
+                    for b in (win.btn_translate, win.btn_speak, win.btn_shot, win.btn_pdf,
+                              win.btn_reply, win.btn_forward, win.btn_star, win.btn_body, win.btn_more))
+    check("阅读区窄了按钮也不被压扁（放不下换行）", narrow_ok,
+          f"reader={win.reader.width()} 朗读宽={win.btn_speak.width()}/{win.btn_speak.minimumSizeHint().width()}")
+    win.resize(old_size)
+    pump(8)
+
+    # 读信正文亮/暗（大师那颗小太阳）：只换正文配色，界面主题不动
+    check("阅读区有「正文亮/暗」按钮", hasattr(win, "btn_body") and win.btn_body.text() in
+          ("正文亮色", "正文暗色"), win.btn_body.text())
+    before_theme = win.p.get("name")
+    before_body = win.reader.body_palette().get("name")
+    win.toggle_body_light()
+    pump(4)
+    after_body = win.reader.body_palette().get("name")
+    check("点一下正文配色就翻过去", before_body != after_body, f"{before_body} → {after_body}")
+    check("界面主题没被带着改", win.p.get("name") == before_theme, win.p.get("name"))
+    check("按钮文字跟着翻", win.btn_body.text() in ("正文亮色", "正文暗色"), win.btn_body.text())
+    check("选择落了库", store.get_setting("reader_body_mode") in ("light", "dark"),
+          store.get_setting("reader_body_mode"))
+    if win.p.get("name") == "dark":
+        check("暗色界面里选亮色，正文底色真变白", "#ffffff" in win.reader.current_html().lower())
+    win.toggle_body_light()
+    pump(4)
+    check("再点一次翻回来", win.reader.body_palette().get("name") == before_body,
+          win.reader.body_palette().get("name"))
+
     # 配色方案：换色 → 调色板与样式表都跟着变 → 换回来
     old_variant = win.variant
     win.set_theme_variant("teal")
@@ -990,6 +1089,10 @@ def main() -> int:
     check("workers 有 fetch_cloud_file", hasattr(workers, "fetch_cloud_file"))
 
     # 快捷视图（聚合视图）改成网易那种可点开的一行
+    check("侧栏不再有「快捷视图」那行标题",
+          not any((win.tree.topLevelItem(i).text(0) or "") == "快捷视图"
+                  for i in range(win.tree.topLevelItemCount())),
+          str([win.tree.topLevelItem(i).text(0) for i in range(min(3, win.tree.topLevelItemCount()))]))
     view_items = {}
     def _collect_views(parent):
         for i in range(parent.childCount() if hasattr(parent, "childCount") else 0):

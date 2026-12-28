@@ -211,8 +211,47 @@ def _tick_path(p: dict) -> str:
     return str(path).replace("\\", "/")
 
 
+def _chevron_path(p: dict) -> str:
+    """下拉箭头的图（一个朝下的小折线）。
+
+    QToolButton 自带的 menu-indicator 在带文字的按钮上总是贴着右下角，看着是歪的；
+    干脆自己画一枚细折线，用 QSS 摆到垂直居中的位置。
+    """
+    from PyQt6.QtCore import QPointF, Qt as _Qt
+    from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
+
+    from ..config import app_home
+
+    color = (p.get("text_mid") or "#888888").lstrip("#")
+    name = f"chevron-{color}.png"
+    folder = app_home() / "ui"
+    path = folder / name
+    if path.exists():
+        return str(path).replace("\\", "/")
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        img = QImage(24, 24, QImage.Format.Format_ARGB32)
+        img.fill(QColor(0, 0, 0, 0))
+        painter = QPainter(img)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = QPen(QColor(p.get("text_mid") or "#888888"), 3.0)
+        pen.setCapStyle(_Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(_Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        curve = QPainterPath(QPointF(6.5, 9.5))
+        curve.lineTo(QPointF(12.0, 15.0))
+        curve.lineTo(QPointF(17.5, 9.5))
+        painter.drawPath(curve)
+        painter.end()
+        img.save(str(path), "PNG")
+    except Exception:
+        return ""
+    return str(path).replace("\\", "/")
+
+
 def stylesheet(p: dict) -> str:
     tick = _tick_path(p)
+    chev = _chevron_path(p)
     return f"""
     QWidget {{
         font-family: "{FONT_FAMILY}", "Segoe UI", sans-serif;
@@ -235,8 +274,9 @@ def stylesheet(p: dict) -> str:
         outline: 0;
         padding: 4px 6px 8px 6px;
     }}
+    /* 行高交给 AccountBadgeDelegate：普通行 34px，三块之间的分隔行只有 7px，
+       写死在这里会把分隔行也顶成 34px（上下各留 16px 白）。 */
     QTreeWidget::item {{
-        height: 34px;
         border-radius: 8px;
         padding-left: 4px;
     }}
@@ -311,6 +351,8 @@ def stylesheet(p: dict) -> str:
     QPushButton#ghost:hover {{ background: {p['hover']}; border-color: {p['border']}; }}
     QPushButton#ghost:checked {{ background: {p['accent_soft']}; color: {p['accent']}; }}
     QLabel#h1 {{ font-size: 17px; font-weight: 700; }}
+    /* 列表上方那句「收件箱 · 某某@gmail.com」：比原来的大标题小一号，别压过列表本身 */
+    QLabel#listTitle {{ font-size: 14px; font-weight: 700; color: {p['text']}; }}
     QLabel#sub {{ color: {p['text_sub']}; }}
     /* 列表上方的操作条：文件夹下拉 + 分类页签 + 筛选（照网易邮箱大师的排布） */
     QWidget#listbar {{ background: transparent; }}
@@ -318,7 +360,7 @@ def stylesheet(p: dict) -> str:
         background: transparent;
         border: 1px solid transparent;
         border-radius: 7px;
-        padding: 4px 10px;
+        padding: 3px 8px;
         color: {p['text_mid']};
     }}
     QToolButton#listChip:hover, QToolButton#catChip:hover {{
@@ -327,13 +369,24 @@ def stylesheet(p: dict) -> str:
     QToolButton#listChip {{
         background: {p['panel_alt']}; border: 1px solid {p['border']}; color: {p['text']};
         font-weight: 600;
+        padding: 3px 22px 3px 9px;
+    }}
+    /* 箭头自己摆到垂直居中，别让 Qt 塞到右下角去 */
+    QToolButton#listChip::menu-indicator {{
+        image: url({chev});
+        width: 10px;
+        height: 10px;
+        subcontrol-origin: padding;
+        subcontrol-position: center right;
+        right: 6px;
+        top: 0px;
     }}
     QToolButton#catChip:checked {{
         background: {p['accent_soft']}; color: {p['accent']}; font-weight: 600;
     }}
     QToolButton#catAdd {{
         background: transparent; border: none; color: {p['text_sub']};
-        padding: 2px 6px; border-radius: 11px;
+        padding: 2px 5px; border-radius: 10px;
     }}
     QToolButton#catAdd:hover {{ background: {p['hover']}; color: {p['text']}; }}
     QLabel#filterOn {{

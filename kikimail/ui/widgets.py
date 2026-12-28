@@ -13,8 +13,9 @@ from PyQt6.QtGui import (
     QPainterPath, QPen, QPixmap, QPolygonF,
 )
 from PyQt6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QListView, QMenu, QProxyStyle, QPushButton, QStyle,
-    QStyledItemDelegate, QTextBrowser, QToolButton, QTreeWidget, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QLayout, QListView, QMenu, QProxyStyle, QPushButton,
+    QSizePolicy, QStyle, QStyledItemDelegate, QTextBrowser, QToolButton, QTreeWidget,
+    QVBoxLayout, QWidget,
 )
 
 from ..mailparse import fmt_date
@@ -214,9 +215,108 @@ def grip_icon(color: str, size: int = 14) -> QIcon:
 # 账户行未读数：存在 item 的这个 role 里，由 AccountBadgeDelegate 画成名字右上角的小字
 BADGE_ROLE = int(Qt.ItemDataRole.UserRole) + 7
 
+# 侧栏三块之间那条分隔线的行高：1px 线 + 上下各 3px 留白
+SEP_ROW_H = 7
+# 侧栏普通行高（跟原来样式表里的 34px 一致）
+SIDE_ROW_H = 34
+
+
+class FlowLayout(QLayout):
+    """按可用宽度自动换行的横向布局。
+
+    读信页那一行按钮（翻译/朗读/长截图/PDF/云附件/回复/转发/星标/正文亮暗/更多）
+    在窄一点的窗口里塞不进一行：塞进去 Qt 会把每个按钮压到比最小宽度还窄，
+    文字被压得只看得到半截。这里让它们放不下就换到第二行，按钮本身尺寸不动。
+    """
+
+    def __init__(self, parent=None, h_spacing=6, v_spacing=4, margin=0):
+        super().__init__(parent)
+        self._items = []
+        self._h = h_spacing
+        self._v = v_spacing
+        self._margin = margin
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def addItem(self, item):  # noqa: N802
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):  # noqa: N802
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):  # noqa: N802
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):  # noqa: N802
+        return True
+
+    def heightForWidth(self, width):  # noqa: N802
+        return self._do_layout(QRect(0, 0, width, 0), apply=False)
+
+    def setGeometry(self, rect):  # noqa: N802
+        super().setGeometry(rect)
+        self._do_layout(rect, apply=True)
+
+    def sizeHint(self):  # noqa: N802
+        # 宽取所有控件一行排开的宽度，高按一行算；真正的高度由 heightForWidth 给
+        w = sum(self._item_size(it).width() for it in self._visible_items())
+        w += self._h * max(0, len(self._visible_items()) - 1)
+        return QSize(w, self._item_size(self._visible_items()[0]).height() if self._items else 0)
+
+    def minimumSize(self):  # noqa: N802
+        size = QSize()
+        for it in self._items:
+            size = size.expandedTo(self._item_size(it))
+        m = self.contentsMargins()
+        return size + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _visible_items(self):
+        return [it for it in self._items if not it.isEmpty()]
+
+    @staticmethod
+    def _item_size(item):
+        s = item.sizeHint()
+        return s if not s.isEmpty() else QSize(24, 24)
+
+    def _do_layout(self, rect, apply):
+        m = self.contentsMargins()
+        eff = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x = eff.x()
+        y = eff.y()
+        line_h = 0
+        limit = eff.right()
+        for it in self._visible_items():
+            size = self._item_size(it)
+            if x + size.width() > limit and line_h > 0:
+                x = eff.x()
+                y = y + line_h + self._v
+                line_h = 0
+            if apply:
+                it.setGeometry(QRect(x, y, size.width(), size.height()))
+            x += size.width() + self._h
+            line_h = max(line_h, size.height())
+        return y + line_h + m.bottom() - rect.y()
+
 
 class AccountBadgeDelegate(QStyledItemDelegate):
     """账户行的未读数不占右侧格子，画成邮箱地址右上角的小号数字。"""
+
+    def sizeHint(self, option, index):  # noqa: N802
+        """行高由这里定：普通行 34px，三块之间的分隔行只有「线 + 上下各 3px」。
+
+        样式表里不能再写 QTreeWidget::item 的 height，否则分隔行会被一起顶成 34px。
+        """
+        # 行高按三列里的最大值算，而 sep 标记只存在第 0 列；不看第 0 列就会算出 34px
+        data = index.siblingAtColumn(0).data(Qt.ItemDataRole.UserRole)
+        if data and data[0] == "sep":
+            return QSize(option.rect.width(), SEP_ROW_H)
+        sz = super().sizeHint(option, index)
+        return QSize(sz.width(), SIDE_ROW_H)
 
     def paint(self, painter, option, index):  # noqa: N802
         data = index.data(Qt.ItemDataRole.UserRole)
@@ -1029,6 +1129,8 @@ class MailReader(QTextBrowser):
         super().__init__(parent)
         self.p = palette
         self.allow_remote = False
+        # None = 跟主题；True = 强制浅色正文；False = 强制暗色正文（只在没装 WebEngine 时才走到这里）
+        self.body_light = None
         self.setOpenExternalLinks(True)
         self.setOpenLinks(False)
         self.setFrameShape(QTextBrowser.Shape.NoFrame)
@@ -1092,8 +1194,16 @@ class MailReader(QTextBrowser):
             f"<div style='color:{self.p['text_sub']}; font-size:12px; margin:0 0 6px 0;'>原文</div>"
         )
 
+    def body_palette(self) -> dict:
+        """正文配色：默认跟主题，开了「正文亮色/暗色」就强制另一套。"""
+        if self.body_light is None:
+            return self.p
+        from . import theme as _theme
+
+        return _theme.resolve("light" if self.body_light else "dark", "classic")
+
     def _wrap(self, html: str) -> str:
-        return wrap_body(html, self.p)
+        return wrap_body(html, self.body_palette())
 
 class WindowButton(QToolButton):
     """标题栏右上角的最小化 / 最大化 / 还原 / 关闭。
