@@ -235,6 +235,11 @@ pwsh -File publish-both.ps1 -DryRun
 
 凭据只从环境变量读（`GITHUB_TOKEN`、`GITEE_USER`/`GITEE_TOKEN`），Gitee 的 git 令牌交给 Windows 凭据管理器，命令行里不出现令牌；`-DeployDir` 不填就不部署，所以脚本本身不含任何本机路径。
 
+两个 Gitee 侧的硬限制（踩过）：
+
+- **单文件 100 MB**：脚本的 `Send-GiteeAsset` 超过 90 MB 就自动切 `xxx.zip.001/.002` 分卷上传，下载后按顺序 `cat` / 逐个追加合并即可解压。
+- **每仓库附件合计 1 GB**：`v1.4.42`–`v1.4.60` 这些 Release 的附件加起来会顶到上限，满了以后任何附件都回 `400「文件大小已超出仓库附件配额：1 GB」`。这时先删旧 Release 的附件（`DELETE /repos/{owner}/{repo}/releases/{id}/attach_files/{attach_id}?access_token=…`），或直接用 `-SkipGiteeLatest` 只传带版本号的包、省掉 latest 同名副本。
+
 ## 安卓版
 
 `KikiMail-1.2.0.apk`，最低 Android 8.0（API 26），只申请 `INTERNET` 权限。

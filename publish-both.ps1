@@ -22,6 +22,7 @@ param(
     [switch]$SkipBuild,
     [switch]$SkipDeploy,
     [switch]$SkipRelease,
+    [switch]$SkipGiteeLatest,
     [switch]$DryRun
 )
 
@@ -310,8 +311,11 @@ if (-not $SkipRelease) {
         if (-not $grel.id) {
             Write-Host "    ! 拿不到 Release id，跳过附件上传" -ForegroundColor Yellow
         }
+        # Gitee 每个仓库的附件事儿有 1 GB 配额，满了会一直 400「仓库附件配额」；
+        # 这里记住一次，后面就别再白试（腾空间见 README「双端发布」一节）。
+        $giteeQuotaFull = $false
         foreach ($f in $assets) {
-            if (-not $grel.id) { break }
+            if (-not $grel.id -or $giteeQuotaFull) { break }
             if ($grel.assets | Where-Object { $_.name -eq $f.Name }) { Info "附件已存在：$($f.Name)"; continue }
             $uploaded = $false
             foreach ($attempt in 1..3) {
@@ -320,15 +324,26 @@ if (-not $SkipRelease) {
                     $uploaded = $true
                     break
                 } catch {
+                    if ($_.ErrorDetails.Message -match '配额') {
+                        $giteeQuotaFull = $true
+                        Write-Host "    ! Gitee 仓库附件配额（1 GB）已满，先清理旧 Release 附件再传" -ForegroundColor Yellow
+                        break
+                    }
                     # Gitee 附件接口偶发 400/500，等两秒重试
                     if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
                     else { Write-Host "    ! Gitee 附件失败 $($f.Name)：$($_.Exception.Message)" -ForegroundColor Yellow }
                 }
             }
-            if (-not $uploaded) { Write-Host "    ! $($f.Name) 没传成功，请手动补传" -ForegroundColor Yellow }
+            if (-not $uploaded -and -not $giteeQuotaFull) {
+                Write-Host "    ! $($f.Name) 没传成功，请手动补传" -ForegroundColor Yellow
+            }
         }
+        if ($SkipGiteeLatest) {
+            Info "按 -SkipGiteeLatest 跳过 Gitee 的 latest 副本（配额紧时用）"
+        }
+        if (-not $SkipGiteeLatest) {
         foreach ($f in $latestAssets) {
-            if (-not $grel.id) { break }
+            if (-not $grel.id -or $giteeQuotaFull) { break }
             if ($grel.assets | Where-Object { $_.name -eq $f.Name }) { Info "附件已存在：$($f.Name)（latest）"; continue }
             $uploaded = $false
             foreach ($attempt in 1..3) {
@@ -337,11 +352,17 @@ if (-not $SkipRelease) {
                     $uploaded = $true
                     break
                 } catch {
+                    if ($_.ErrorDetails.Message -match '配额') {
+                        $giteeQuotaFull = $true
+                        Write-Host "    ! Gitee 仓库附件配额（1 GB）已满，latest 副本这版先不传" -ForegroundColor Yellow
+                        break
+                    }
                     if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
                     else { Write-Host "    ! Gitee 附件失败 $($f.Name)：$($_.Exception.Message)" -ForegroundColor Yellow }
                 }
             }
-            if (-not $uploaded) { Write-Host "    ! $($f.Name) 没传成功，请手动补传" -ForegroundColor Yellow }
+            if (-not $uploaded -and -not $giteeQuotaFull) { Write-Host "    ! $($f.Name) 没传成功，请手动补传" -ForegroundColor Yellow }
+        }
         }
     }
 }
