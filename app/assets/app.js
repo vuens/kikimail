@@ -1603,6 +1603,9 @@ function stepRow(delta) {
 function toggleTheme() {
   state.dark = !state.dark;
   applyTheme();
+  // 正文的深浅是后端按 dark 重写成一套 HTML 的，切主题后当前这封要重新拉一遍，
+  // 否则暗色下正文还是白底（普通版切主题正文也跟着变）
+  if (state.current?.id) openMail(state.current.id).catch(() => {});
 }
 
 
