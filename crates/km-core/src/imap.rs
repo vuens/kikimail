@@ -110,6 +110,30 @@ async fn connect(cfg: &ImapConfig) -> Result<TlsStream> {
         .map_err(|e| Error::Imap(format!("TLS 握手失败：{e}（证书/网络问题）")))?)
 }
 
+/// 新建文件夹（IMAP CREATE）。名字用服务器那边的原样写法（Gmail 的自定义标签就是名字本身）。
+pub async fn create_folder(cfg: &ImapConfig, name: &str) -> Result<()> {
+    let stream = connect(cfg).await?;
+    let mut session = login(cfg, stream).await?;
+    let r = session
+        .create(name)
+        .await
+        .map_err(|e| Error::Imap(format!("建文件夹失败：{e}")));
+    let _ = session.logout().await;
+    r
+}
+
+/// 删文件夹（IMAP DELETE）。服务器那边整目录都没了，本地这边也要跟着清。
+pub async fn delete_folder(cfg: &ImapConfig, name: &str) -> Result<()> {
+    let stream = connect(cfg).await?;
+    let mut session = login(cfg, stream).await?;
+    let r = session
+        .delete(name)
+        .await
+        .map_err(|e| Error::Imap(format!("删文件夹失败：{e}")));
+    let _ = session.logout().await;
+    r
+}
+
 /// 列文件夹
 pub async fn list_folders(cfg: &ImapConfig) -> Result<Vec<RemoteFolder>> {
     let stream = connect(cfg).await?;
@@ -135,6 +159,41 @@ pub async fn list_folders(cfg: &ImapConfig) -> Result<Vec<RemoteFolder>> {
     }
     let _ = session.logout().await;
     Ok(out)
+}
+
+/// 把本地已经删掉的邮件真正从服务器删掉：UID STORE +FLAGS(\Deleted) 再 EXPUNGE。
+///
+/// 只对调用方给的 uid 列表动手，一次连一次断；返回真正处理过的条数。
+pub async fn push_deletes(cfg: &ImapConfig, mailbox: &str, uids: &[u32]) -> Result<usize> {
+    if uids.is_empty() {
+        return Ok(0);
+    }
+    let stream = connect(cfg).await?;
+    let mut session = login(cfg, stream).await?;
+    let mut done = 0usize;
+    let r = async {
+        session
+            .select(mailbox)
+            .await
+            .map_err(|e| Error::Imap(format!("SELECT {mailbox} 失败：{e}")))?;
+        for uid in uids {
+            // 一封一封来：UID STORE 的集合写法在各家实现上差别挺大，单发最稳
+            let set = format!("{uid}");
+            if session
+                .uid_store(&set, "+FLAGS.SILENT (\\Deleted)")
+                .await
+                .is_ok()
+            {
+                done += 1;
+            }
+        }
+        let _ = session.expunge().await;
+        Ok::<(), Error>(())
+    }
+    .await;
+    let _ = session.logout().await;
+    r?;
+    Ok(done)
 }
 
 /// 取某个文件夹里最新的 `count` 封（按服务器顺序，也就是从旧到新里的最后 count 封）

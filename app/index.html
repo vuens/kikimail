@@ -7,12 +7,30 @@
   <link rel="stylesheet" href="assets/style.css">
 </head>
 <body class="light">
+<!-- 整个窗口就是一个大圆角卡片：上面是顶部条（中间胶囊菜单、右边窗控），下面是三栏 -->
+<div class="shell">
+<nav class="menubar" id="menubar" data-tauri-drag-region>
+  <div class="mtabs" id="mtabs">
+    <div class="mitem" data-menu="file">文件</div>
+    <div class="mitem" data-menu="mail">邮件</div>
+    <div class="mitem" data-menu="rules">规则</div>
+    <div class="mitem" data-menu="tools">工具</div>
+    <div class="mitem" data-menu="view">视图</div>
+    <div class="mitem" data-menu="help">帮助</div>
+  </div>
+  <div class="mstatus" id="mStatus" data-tauri-drag-region></div>
+  <div class="wctrl">
+    <button id="wMin" title="最小化">–</button>
+    <button id="wMax" title="最大化 / 还原">▢</button>
+    <button id="wClose" class="quit" title="关闭">✕</button>
+  </div>
+</nav>
 <div class="app">
 
   <aside class="side">
     <div class="brand">
-      <span class="logo">K</span>
-      <div class="brandtext"><b>KikiMail</b><small id="ver">RS 1.2.0</small></div>
+      <span class="logo">K<i>RS</i></span>
+      <div class="brandtext"><b>KikiMail</b><small id="ver">RS 1.3.2</small></div>
     </div>
     <button class="primary wide" id="btnCompose">＋ 写邮件</button>
 
@@ -23,16 +41,27 @@
       <button class="qrow" data-scope="drafts_all">所有草稿 <em id="qDrafts"></em></button>
       <button class="qrow" data-scope="notes_all">备注邮件</button>
       <button class="qrow" data-scope="todos_all">待办邮件</button>
+      <button class="qrow" data-scope="snoozed_all">稍后处理</button>
+      <button class="qrow" data-scope="attach_all">带附件</button>
+      <button class="qrow" data-scope="all_all">所有邮件</button>
+      <button class="qrow" data-scope="junk_all">垃圾邮件</button>
+      <button class="qrow" data-scope="trash_all">已删除邮件</button>
       <button class="qrow" data-scope="recent_all">最近查看</button>
       <button class="qrow" id="btnDav">云附件</button>
     </div>
 
+    <div class="labels" id="labelBar"></div>
+
     <div class="sep" role="separator"></div>
+    <div class="treebar">
+      <button class="linkbtn" id="btnAllMail">所有邮箱 <span id="allMailCaret">▾</span></button>
+      <span class="grow"></span>
+      <button class="linkbtn" id="btnExpandAll">展开全部账号</button>
+    </div>
     <div class="tree" id="tree"></div>
 
     <div class="sidefoot">
       <button class="ghost" id="btnAccount">＋ 账户</button>
-      <button class="ghost" id="btnRules">过滤规则</button>
       <button class="ghost" id="btnSettings">设置</button>
     </div>
   </aside>
@@ -57,6 +86,9 @@
     <div class="listbar" id="listbar">
       <button class="chip" id="chipFolder">收件箱 <i class="caret"></i></button>
       <span class="cats" id="cats"></span>
+      <button class="iconbtn" id="btnCatAdd" title="新建分类（就是一个标签，只在本机）">＋</button>
+      <button class="iconbtn" id="btnCatRule" title="设置自动分类规则…">⚙</button>
+      <button class="chip on" id="chipActive" hidden><span id="chipActiveText"></span> ✕</button>
       <span class="grow"></span>
       <button class="chip" id="chipFilter">筛选 <i class="caret"></i></button>
       <span class="sub" id="listUnread"></span>
@@ -82,6 +114,14 @@
     </div>
   </section>
 </div>
+<!-- 底部状态栏：左边是刚才干了什么，右边是库里的总量 + 版本（跟普通版一条）
+     放在 .app 外面，才能整窗通栏 -->
+<div class="statusbar">
+  <span class="sb-left" id="sbLeft">就绪</span>
+  <span class="grow"></span>
+  <span class="sb-right" id="sbRight"></span>
+</div>
+</div><!-- /shell -->
 
 <!-- 写信窗口：盖在整个界面上的一层，不占三栏的位置 -->
 <div class="compose" id="compose" hidden>
@@ -150,6 +190,40 @@
   </div>
 </div>
 
+<!-- 编辑账户：显示名、颜色、签名、同步天数 -->
+<div class="compose" id="accEditDlg" hidden>
+  <div class="cwin narrow">
+    <div class="chead">
+      <b id="eTitle">编辑账户</b>
+      <span class="grow"></span>
+      <button class="iconbtn" id="eClose" title="关闭">✕</button>
+    </div>
+    <div class="crow"><label>显示名</label><input id="eName" placeholder="留空就等于邮箱地址"></div>
+    <div class="crow"><label>颜色</label><input id="eColor" type="color" style="max-width:70px;padding:2px"></div>
+    <div class="crow"><label>收取范围</label><input id="eDays" placeholder="30" style="max-width:80px"><span class="sub">天（新账户默认 30）</span></div>
+    <div class="crow" style="align-items:flex-start"><label>签名</label></div>
+    <textarea id="eSign" spellcheck="false" placeholder="写邮件时自动加到正文后面；留空就不加"></textarea>
+    <div class="sgroup">
+      <b>自动转发</b>
+      <div class="crow"><label>收到新邮件就转发</label><input type="checkbox" id="eFwdOn"></div>
+      <div class="crow"><label>转发到</label><input id="eFwdTo" placeholder="多个地址用逗号分开"></div>
+    </div>
+    <div class="sgroup">
+      <b>自动回复</b>
+      <div class="crow"><label>开启自动回复</label><input type="checkbox" id="eArOn"><span class="sub">同一发件人 24 小时只回一次</span></div>
+      <div class="crow"><label>回复主题</label><input id="eArSubject" placeholder="留空＝自动回复：原主题"></div>
+    </div>
+    <div class="crow" style="align-items:flex-start"><label>回复正文</label></div>
+    <textarea id="eArBody" spellcheck="false" placeholder="留空就不回；正文只发纯文本"></textarea>
+    <div class="cfoot">
+      <span class="sub" id="eStatus">改完点保存，下次写信就生效。</span>
+      <span class="grow"></span>
+      <button class="ghost" id="eCancel">取消</button>
+      <button class="primary" id="eSave">保存</button>
+    </div>
+  </div>
+</div>
+
 <!-- 通用输入层：备注、标签这类只要一段文字的地方 -->
 <div class="compose" id="askDlg" hidden>
   <div class="cwin narrow">
@@ -209,6 +283,134 @@
   </div>
 </div>
 
+<!-- 规则包：内容来自仓库 rules/*.json，能一键更新、能整包停用 -->
+<div class="compose" id="packDlg" hidden>
+  <div class="cwin">
+    <div class="chead">
+      <b>规则包</b>
+      <span class="grow"></span>
+      <button class="ghost" id="pkSync">检查更新</button>
+      <button class="iconbtn" id="pkClose" title="关闭">✕</button>
+    </div>
+    <div class="setbody">
+      <div class="crow"><label>自动更新</label><input type="checkbox" id="pkAuto"><span class="sub">启动时看一眼，默认 3 天一次</span></div>
+      <div class="pklist" id="pkList"><div class="sub">正在读规则包…</div></div>
+    </div>
+    <div class="cfoot">
+      <span class="sub" id="pkStatus">规则包里的规则改动会在下次更新时被覆盖，要自定就整包停用后自己建。</span>
+      <span class="grow"></span>
+      <button class="primary" id="pkDone">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 通讯录：本机存的联系人，双击就给这个人写信 -->
+<div class="compose" id="ctDlg" hidden>
+  <div class="cwin narrow">
+    <div class="chead">
+      <b>通讯录</b>
+      <input id="ctSearch" placeholder="按名字 / 邮箱过滤">
+      <span class="grow"></span>
+      <button class="iconbtn" id="ctClose" title="关闭">✕</button>
+    </div>
+    <div class="setbody">
+      <div class="pklist" id="ctList"><div class="sub">正在读通讯录…</div></div>
+    </div>
+    <div class="cfoot">
+      <span class="sub" id="ctStatus">双击一行就给这个人写邮件。</span>
+      <span class="grow"></span>
+      <button class="primary" id="ctDone">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 备份与恢复：本地 zip，恢复要先改名留底，重启生效 -->
+<div class="compose" id="bkDlg" hidden>
+  <div class="cwin narrow">
+    <div class="chead">
+      <b>备份与恢复</b>
+      <span class="grow"></span>
+      <button class="iconbtn" id="bkClose" title="关闭">✕</button>
+    </div>
+    <div class="setbody">
+      <div class="sgroup">
+        <b>手动</b>
+        <div class="crow"><label>备份到文件</label>
+          <button class="ghost" id="bkNow">选位置并备份…</button>
+          <span class="sub">库 + 附件打成一个 zip</span>
+        </div>
+        <div class="crow"><label>从文件恢复</label>
+          <button class="ghost" id="bkRestore">选备份包…</button>
+          <span class="sub">会覆盖当前库（旧库改名留底），重启生效</span>
+        </div>
+      </div>
+      <div class="sgroup">
+        <b>自动备份（传到云附件）</b>
+        <div class="crow"><label>开启自动备份</label><input type="checkbox" id="bkAutoOn"></div>
+        <div class="crow"><label>间隔</label><input id="bkAutoEvery" placeholder="24" style="max-width:80px"><span class="sub">小时</span></div>
+        <div class="crow"><label>云端保留</label><input id="bkAutoKeep" placeholder="5" style="max-width:80px"><span class="sub">份（多的自动删掉）</span></div>
+        <div class="crow"><label>立刻传一次</label>
+          <button class="ghost" id="bkAutoNow">现在备份到云</button>
+          <span class="sub" id="bkLastInfo">还没传过</span>
+        </div>
+      </div>
+    </div>
+    <div class="cfoot">
+      <span class="sub" id="bkStatus">备份只装库和附件，不含账号密码。</span>
+      <span class="grow"></span>
+      <button class="ghost" id="bkSave">保存设置</button>
+      <button class="primary" id="bkDone">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 授权登录设置：自己申请的 OAuth 客户端 ID（内置那个不在界面上明文显示） -->
+<div class="compose" id="authDlg" hidden>
+  <div class="cwin narrow" style="width:560px">
+    <div class="chead">
+      <b>授权登录设置</b>
+      <span class="grow"></span>
+      <button class="iconbtn" id="auClose" title="关闭">✕</button>
+    </div>
+    <div class="setbody">
+      <div class="sgroup">
+        <b>微软（live.com / outlook / hotmail）</b>
+        <div class="crow"><label>客户端 ID</label>
+          <input id="auMs" placeholder="留空就用内置的（内置值不在这里显示）">
+        </div>
+        <div class="sub" id="auMsState">当前：内置</div>
+      </div>
+      <div class="sgroup">
+        <b>Google（gmail.com）</b>
+        <div class="sub">Gmail 走应用专用密码登录：在 Google 账号里开两步验证，生成 16 位「应用专用密码」，添加账户时填进密码框。<br>Google 的设备码授权不开放邮箱权限，所以这里不做。</div>
+        <div class="crow"><span class="grow"></span>
+          <button class="ghost" id="auGmailHelp">打开 Google 应用专用密码页</button>
+        </div>
+      </div>
+    </div>
+    <div class="cfoot">
+      <span class="sub" id="auStatus">填了别人的客户端 ID，授权页显示的就成了他的应用名。</span>
+      <span class="grow"></span>
+      <button class="primary" id="auSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 启动锁：设了 PIN 就先挡一下 -->
+<div class="compose" id="lockDlg" hidden>
+  <div class="cwin narrow lockwin">
+    <div class="chead"><b>奇奇邮 · RS版</b></div>
+    <div class="setbody">
+      <div class="crow"><label>PIN</label><input id="lockPin" type="password" placeholder="输入 PIN"></div>
+      <div class="sub" id="lockHint">输入 PIN 继续</div>
+    </div>
+    <div class="cfoot">
+      <span class="grow"></span>
+      <button class="primary" id="lockOk">解锁</button>
+    </div>
+  </div>
+</div>
+
 <!-- 设置：主题/收信/网络代理/链接安全/云附件 -->
 <div class="compose" id="setDlg" hidden>
   <div class="cwin">
@@ -227,13 +429,71 @@
             <option value="dark">暗黑</option>
           </select>
         </div>
+        <div class="crow"><label>配色</label>
+          <select id="sVariant">
+            <option value="classic">经典蓝</option>
+            <option value="violet">紫罗兰</option>
+            <option value="teal">松石绿</option>
+            <option value="amber">琥珀橙</option>
+            <option value="rose">玫瑰红</option>
+          </select>
+          <span class="sub">只换强调色，深浅跟着上面的主题走</span>
+        </div>
       </div>
       <div class="sgroup">
         <b>收信</b>
         <div class="crow"><label>每次收取</label><input id="sLimit" placeholder="50"><span class="sub">封</span></div>
         <div class="crow"><label>启动时自动收取</label><input type="checkbox" id="sSyncStart"></div>
-        <div class="crow"><label>新邮件弹桌面通知</label><input type="checkbox" id="sNotifyNew"></div>
+        <div class="crow"><label>自动收信间隔</label><input id="sSyncEvery" placeholder="0" style="max-width:90px"><span class="sub">分钟（0＝不自动收）</span></div>
+        <div class="crow"><label>暂停自动收信</label><input type="checkbox" id="sSyncPause"><span class="sub">手动点「收取」不受影响</span></div>
         <div class="crow"><label>关窗口时收到托盘</label><input type="checkbox" id="sCloseTray"></div>
+        <div class="crow"><label>记住窗口大小和位置</label><input type="checkbox" id="sRememberWin"></div>
+        <div class="crow"><label>开机自动启动</label><input type="checkbox" id="sAutoStart"></div>
+      </div>
+      <div class="sgroup">
+        <b>通知与提醒</b>
+        <div class="crow"><label>新邮件弹桌面通知</label><input type="checkbox" id="sNotifyNew"></div>
+        <div class="crow"><label>只通知「常用收件箱」</label><input type="checkbox" id="sNotifyInbox"></div>
+        <div class="crow"><label>新邮件提示音</label><input type="checkbox" id="sNotifySound"></div>
+        <div class="crow"><label>待办到点提醒</label><input type="checkbox" id="sTodoRemind"></div>
+        <div class="crow"><label>免打扰</label>
+          <input id="sQuietFrom" placeholder="22:00" style="max-width:100px">
+          <span class="sub">到</span>
+          <input id="sQuietTo" placeholder="07:00" style="max-width:100px">
+          <span class="sub">留空就不启用</span>
+        </div>
+      </div>
+      <div class="sgroup">
+        <b>过滤名单</b>
+        <div class="crow"><label>黑名单</label><input id="sBlack" placeholder="a@b.com, @spam.com"><span class="sub">命中就挪进垃圾邮件，不删</span></div>
+        <div class="crow"><label>白名单</label><input id="sWhite" placeholder="vip@b.com, @mycorp.com"><span class="sub">在黑名单里但命中这里就放行</span></div>
+      </div>
+      <div class="sgroup">
+        <b>阅读</b>
+        <div class="crow"><label>自动加载邮件里的图片</label><input type="checkbox" id="sShowImages"></div>
+        <div class="crow"><label>邮件字号</label><input id="sFontSize" placeholder="14" style="max-width:70px"><span class="sub">px</span></div>
+      </div>
+      <div class="sgroup">
+        <b>写信</b>
+        <div class="crow"><label>按钮：撤销发送</label><input id="sUndo" placeholder="5" style="max-width:70px"><span class="sub">秒（0＝点了就发）</span></div>
+        <div class="crow"><label>发送成功后弹提示</label><input type="checkbox" id="sSendToast"></div>
+        <div class="crow"><label>回复时自动引原文</label><input type="checkbox" id="sReplyQuote"></div>
+      </div>
+      <div class="sgroup">
+        <b>安全</b>
+        <div class="crow"><label>启动锁（PIN）</label>
+          <input id="sPinNew" type="password" placeholder="设一个 4 位以上的 PIN" style="max-width:180px">
+          <button class="ghost" id="sPinSet">设置</button>
+        </div>
+        <div class="crow"><label>取消启动锁</label>
+          <input id="sPinOld" type="password" placeholder="填现在的 PIN" style="max-width:180px">
+          <button class="ghost" id="sPinOff">取消</button>
+        </div>
+      </div>
+      <div class="sgroup">
+        <b>快捷键</b>
+        <div class="sub">点一下输入框，直接按想用的组合键就记下来了（Backspace 恢复默认）。</div>
+        <div id="sKeys"></div>
       </div>
       <div class="sgroup">
         <b>网络</b>
@@ -255,6 +515,7 @@
           <button class="ghost" id="sDavTest">测试连接</button>
           <span class="sub" id="sDavStatus">不填也能用，只是没有云附件。</span>
         </div>
+        <div class="crow"><label>传完把链接写进邮件备注</label><input type="checkbox" id="sCloudNote"></div>
       </div>
     </div>
     <div class="cfoot">
@@ -283,6 +544,104 @@
       <span class="sub" id="davStatus">同名文件会被覆盖。</span>
       <span class="grow"></span>
       <button class="primary" id="davDone">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 附件中心：全库附件一张表，能搜、能开、能另存、能跳回那封邮件 -->
+<div class="compose" id="attDlg" hidden>
+  <div class="cwin fit">
+    <div class="chead">
+      <b>附件中心</b>
+      <input id="attSearch" placeholder="按附件名 / 主题 / 发件人过滤">
+      <span class="grow"></span>
+      <button class="ghost" id="attRefresh">刷新</button>
+      <button class="iconbtn" id="attClose" title="关闭">✕</button>
+    </div>
+    <div class="setbody">
+      <div class="attlist" id="attList"><div class="sub">正在读附件…</div></div>
+    </div>
+    <div class="cfoot">
+      <span class="sub" id="attStatus">附件都在本机，双击行直接打开。</span>
+      <span class="grow"></span>
+      <button class="primary" id="attDone">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 标签管理：改名、删标签，数量跟着走 -->
+<div class="compose" id="labDlg" hidden>
+  <div class="cwin narrow">
+    <div class="chead">
+      <b>标签管理</b>
+      <span class="grow"></span>
+      <button class="iconbtn" id="labClose" title="关闭">✕</button>
+    </div>
+    <div class="setbody">
+      <div class="lablist" id="labList"><div class="sub">正在读标签…</div></div>
+    </div>
+    <div class="cfoot">
+      <span class="sub" id="labStatus">右键邮件 →「标签…」就能给邮件贴标签。</span>
+      <span class="grow"></span>
+      <button class="ghost" id="labNew">新建标签…</button>
+      <button class="primary" id="labDone">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 把一封邮件转成过滤规则：条件取自这封信，动作自己挑 -->
+<div class="compose" id="ruleDlg" hidden>
+  <div class="cwin narrow">
+    <div class="chead">
+      <b>把邮件转成过滤规则</b>
+      <span class="grow"></span>
+      <button class="iconbtn" id="ruClose" title="关闭">✕</button>
+    </div>
+    <div class="setbody">
+      <div class="crow"><label>规则名</label><input id="ruName" placeholder="例如：GitHub 通知归档"></div>
+      <div class="crow"><label>条件</label>
+        <select id="ruField">
+          <option value="from">发件人</option>
+          <option value="subject">主题</option>
+          <option value="to">收件人</option>
+        </select>
+        <input id="ruValue" placeholder="包含这段文字就命中">
+      </div>
+      <div class="crow"><label>动作</label>
+        <select id="ruAct">
+          <option value="label">加标签</option>
+          <option value="move">移动到文件夹</option>
+          <option value="mark_read">标为已读</option>
+          <option value="star">加星标</option>
+          <option value="delete">删除</option>
+        </select>
+        <input id="ruActValue" placeholder="加标签时填标签名，移动时填文件夹名">
+      </div>
+      <div class="sub" id="ruStatus">保存后先拿现有邮件试一遍，命中的会立刻照做。</div>
+    </div>
+    <div class="cfoot">
+      <span class="grow"></span>
+      <button class="ghost" id="ruCancel">取消</button>
+      <button class="primary" id="ruSave">保存并应用</button>
+    </div>
+  </div>
+</div>
+
+<!-- 关于 / 快捷键与搜索语法 -->
+<div class="compose" id="helpDlg" hidden>
+  <div class="cwin">
+    <div class="chead">
+      <b id="helpTitle">关于</b>
+      <span class="grow"></span>
+      <button class="iconbtn" id="helpClose" title="关闭">✕</button>
+    </div>
+    <div class="setbody">
+      <div class="helpbody" id="helpBody"></div>
+    </div>
+    <div class="cfoot">
+      <span class="sub" id="helpStatus"></span>
+      <span class="grow"></span>
+      <button class="primary" id="helpDone">关闭</button>
     </div>
   </div>
 </div>

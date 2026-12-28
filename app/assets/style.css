@@ -2,6 +2,16 @@
    配色令牌直接照 Python 版 ui/theme.py 搬过来（同一套明暗两色），
    这里只是换成 CSS 变量，方便以后一改全改。 */
 
+/* 配色方案：跟普通版一样只换强调色，底子还是那两套（明亮 / 暗黑） */
+body[data-variant="violet"] { --accent: #7c5cff; --accent-dark: #6344e0; --accent-soft: #efeaff; }
+body[data-variant="teal"] { --accent: #0f9d8a; --accent-dark: #0b7d6e; --accent-soft: #e3f7f3; }
+body[data-variant="amber"] { --accent: #e08b1f; --accent-dark: #bd7214; --accent-soft: #fdf1e0; }
+body[data-variant="rose"] { --accent: #e0447a; --accent-dark: #bf3263; --accent-soft: #fdeaf1; }
+body.dark[data-variant="violet"] { --accent: #9a80ff; --accent-dark: #b39dff; --accent-soft: #2e2749; }
+body.dark[data-variant="teal"] { --accent: #2bc0a8; --accent-dark: #57d3bf; --accent-soft: #163a35; }
+body.dark[data-variant="amber"] { --accent: #f0a63c; --accent-dark: #f7bc69; --accent-soft: #3b2c17; }
+body.dark[data-variant="rose"] { --accent: #f06a98; --accent-dark: #f78fb2; --accent-soft: #3d1d2a; }
+
 :root {
   --bg: #eef2f8;
   --panel: #ffffff;
@@ -175,9 +185,9 @@ input::placeholder { color: var(--text-sub); }
   place-items: center;
 }
 
-.brandtext { display: flex; flex-direction: column; line-height: 1.2; }
+.brandtext { display: flex; flex-direction: column; line-height: 1.35; }
 .brandtext b { font-size: 14px; }
-.brandtext small { color: var(--text-sub); font-size: 11px; }
+.brandtext small { color: var(--text-sub); font-size: 11px; white-space: nowrap; }
 
 .primary {
   background: var(--accent);
@@ -217,6 +227,41 @@ input::placeholder { color: var(--text-sub); }
   font-size: 11px;
   color: var(--accent);
 }
+
+/* 账号树上面的小条：「展开全部账号」这条链接按钮 */
+.treebar { display: flex; justify-content: flex-end; padding: 0 8px 2px; }
+.linkbtn {
+  background: none;
+  border: 0;
+  color: var(--text-dim);
+  font-size: 11px;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+.linkbtn:hover { color: var(--accent); background: var(--hover); }
+
+/* 标签栏：跟快捷视图同一套行样式，字号小一号，最多铺几行 */
+.labels {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 22vh;
+  overflow: auto;
+  margin: 2px 0 0;
+}
+.lrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  color: var(--text-mid);
+  text-align: left;
+  font-size: 12px;
+}
+.lrow:hover { background: var(--hover); color: var(--text); }
+.lrow.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.lrow em { margin-left: auto; font-style: normal; font-size: 11px; color: var(--accent); }
 
 /* 分隔线：上下各留 3px，就这一条细线 */
 .sep {
@@ -439,6 +484,24 @@ input::placeholder { color: var(--text-sub); }
   border-top: 1px solid var(--border);
 }
 .rfoot input { flex: 1; }
+
+/* 底部状态栏：整窗通栏一条，左边一句状态，右边总量和版本 */
+.statusbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 24px;
+  padding: 0 12px;
+  border-top: 1px solid var(--border);
+  background: var(--panel-alt);
+  color: var(--text-sub);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+.statusbar .sb-left { text-overflow: ellipsis; overflow: hidden; }
+.statusbar .sb-right { color: var(--text-dim); }
 
 /* 标题行 ⋯ 摊开的批量操作条 */
 .groupbar {
@@ -670,6 +733,29 @@ input::placeholder { color: var(--text-sub); }
 .rulelist .rbtn.off { color: var(--text-sub); }
 .ruleform { padding: 12px 14px 0; }
 
+/* 规则包列表：跟规则列表同一套行样式，只是高度大一点 */
+.pklist { max-height: 58vh; overflow: auto; padding: 0 14px; }
+.pklist .rrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.pklist .rrow:last-child { border-bottom: 0; }
+.pklist .rname { font-weight: 600; }
+.pklist .rtext { color: var(--text-sub); font-size: 12px; overflow: hidden; }
+.pklist .grow { flex: 1; min-width: 0; }
+.pklist .rbtn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  color: var(--accent);
+  background: transparent;
+  border: 1px solid transparent;
+}
+.pklist .rbtn:hover { background: var(--accent-soft); }
+.pklist .rbtn.off { color: var(--text-sub); }
+
 /* ---------------------------------------------------------- M5：设置 / 验证码 */
 .setbody { overflow: auto; padding: 4px 14px 10px; }
 .sgroup { padding: 10px 0 6px; border-bottom: 1px solid var(--border); }
@@ -733,7 +819,6 @@ input::placeholder { color: var(--text-sub); }
 .davrow .sz, .davrow .dt { color: var(--text-sub); font-size:12px; text-align:right; }
 .davrow button { padding: 3px 8px; font-size:12px; }
 .davrow button.danger { color:#d64545; }
-
 /* 云附件/规则这类内容不多的浮动窗口：别撑到 680 高 */
 .cwin.fit { height: auto; max-height: 82vh; }
 .cwin.fit .setbody { max-height: 56vh; overflow: auto; }
@@ -791,3 +876,185 @@ input::placeholder { color: var(--text-sub); }
 .acc.dragging { opacity: .45; }
 .acc.dropbefore { box-shadow: inset 0 2px 0 var(--accent); }
 .acc.dropafter { box-shadow: inset 0 -2px 0 var(--accent); }
+
+/* 侧栏 Logo 上的 RS 角标：和 exe/托盘图标一个意思，一眼看出这是 RS版 */
+.logo { position: relative; }
+.logo i {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  padding: 1px 3px;
+  border-radius: 4px;
+  background: #121a2a;
+  color: #fff;
+  font-style: normal;
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: .2px;
+}
+
+/* ------------------------------------------------------- 窗口外壳 + 顶部条 */
+/* 无系统标题栏：整个窗口就是一个大圆角卡片，圆角由这里画（窗口本身透明） */
+body { background: transparent; }
+.shell {
+  position: relative;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+/* 顶部条：中间居中一排胶囊菜单，右侧是最小化/最大化/关闭 */
+.menubar {
+  position: relative;
+  flex: 0 0 46px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.mtabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--panel-alt);
+}
+.menubar .mitem {
+  padding: 5px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  color: var(--text-mid);
+  cursor: default;
+  transition: background .12s, color .12s;
+}
+.menubar .mitem:hover { color: var(--text); }
+.menubar .mitem.on, .menubar .mitem.active { background: var(--hover); color: var(--text); }
+.menubar .mstatus {
+  flex: 1;
+  padding-right: 12px;
+  text-align: right;
+  color: var(--text-sub);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wctrl { display: flex; gap: 2px; }
+.wctrl button {
+  width: 34px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-mid);
+  font-size: 12px;
+  line-height: 1;
+}
+.wctrl button:hover { background: var(--hover); color: var(--text); }
+.wctrl button.quit:hover { background: #d64545; color: #fff; }
+
+.app { flex: 1; min-height: 0; height: auto; }
+/* 最大化时不能留圆角（否则四角露出透明，像被啃掉） */
+.shell.max { border-radius: 0; border-color: transparent; }
+
+.mdrop {
+  position: fixed;
+  z-index: 70;
+  min-width: 214px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 4px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, .28);
+}
+.mdrop button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+}
+.mdrop button:hover { background: var(--hover); }
+.mdrop button[disabled] { opacity: .45; }
+.mdrop .k { color: var(--text-sub); font-size: 11px; }
+.mdrop .msep { height: 1px; background: var(--border); margin: 4px 6px; }
+.mdrop .mcheck::before { content: '✓'; width: 12px; margin-right: 6px; color: var(--accent); }
+.mdrop .mcheck.off::before { content: ''; }
+
+/* 列表多选：Ctrl / Shift 点 */
+.row.pick { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--hover); }
+.pickbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  margin: 6px 0 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel-alt);
+  flex-wrap: wrap;
+}
+.pickbar b { font-size: 12px; }
+
+/* 附件中心 / 标签管理 / 帮助 里的行 */
+.attlist, .lablist, .helpbody {
+  max-height: 62vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-alt);
+}
+.attrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.attrow:last-child { border-bottom: 0; }
+.attrow .an { font-weight: 600; }
+.attrow .as { color: var(--text-sub); font-size: 11.5px; }
+.attrow .grow { flex: 1; min-width: 0; }
+.attrow .at { color: var(--text-mid); font-size: 11.5px; max-width: 42%; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.labrow {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; border-bottom: 1px solid var(--border);
+}
+.labrow:last-child { border-bottom: 0; }
+.labrow .ln { font-weight: 600; }
+.labrow .lc { color: var(--text-sub); font-size: 11.5px; }
+.labrow .grow { flex: 1; }
+.helpbody { padding: 10px 12px; font-size: 12.5px; line-height: 1.75; }
+.helpbody h4 { margin: 12px 0 4px; font-size: 12.5px; }
+.helpbody h4:first-child { margin-top: 0; }
+.helpbody code {
+  background: var(--hover); border-radius: 4px; padding: 0 4px;
+  font-family: var(--font); font-size: 11.5px;
+}
+.helpbody .row2 { display: flex; justify-content: space-between; gap: 18px; }
+.helpbody .row2 .k { color: var(--text-sub); }
+
+/* 写信窗口的「撤销发送」：按钮大小不变，换危险色，提示还剩几秒 */
+.primary.danger {
+  background: var(--danger, #d64545);
+  border-color: var(--danger, #d64545);
+  color: #fff;
+}
+

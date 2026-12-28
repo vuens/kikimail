@@ -13,11 +13,30 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// 微软公共客户端 ID（与 Python 版保持一致，桌面端用公共客户端不需要 secret）
+/// 微软公共客户端 ID（与普通版保持一致，桌面端用公共客户端不需要 secret）
 pub const MS_CLIENT_ID: &str = "6c1b339b-55e2-47a2-89ec-81450d59bda9";
 const MS_DEVICE_URL: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/devicecode";
 const MS_TOKEN_URL: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
 const MS_SCOPE: &str = "offline_access openid email profile https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send";
+
+/// 用户自己在设置里填的微软客户端 ID（留空就用内置那个）。
+/// 界面不把内置值明文显示出来，留空＝内置，填了就整份生效。
+static MS_OVERRIDE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn set_ms_client_id(id: &str) {
+    let v = id.trim();
+    if let Ok(mut g) = MS_OVERRIDE.lock() {
+        *g = if v.is_empty() { None } else { Some(v.to_string()) };
+    }
+}
+
+pub fn ms_client_id() -> String {
+    MS_OVERRIDE
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_else(|| MS_CLIENT_ID.to_string())
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DeviceCode {
@@ -107,7 +126,7 @@ pub fn device_start() -> Result<DeviceCode, String> {
     }
     let (status, body) = post_form(
         MS_DEVICE_URL,
-        vec![("client_id".into(), MS_CLIENT_ID.into()), ("scope".into(), MS_SCOPE.into())],
+        vec![("client_id".into(), ms_client_id()), ("scope".into(), MS_SCOPE.into())],
     )?;
     if status != 200 {
         return Err(format!("申请设备码失败：{}", parse_error(&body)));
@@ -134,7 +153,7 @@ pub fn device_poll(device_code: &str) -> Poll {
     let res = post_form(
         MS_TOKEN_URL,
         vec![
-            ("client_id".into(), MS_CLIENT_ID.into()),
+            ("client_id".into(), ms_client_id()),
             ("grant_type".into(), "urn:ietf:params:oauth:grant-type:device_code".into()),
             ("device_code".into(), device_code.into()),
         ],
@@ -173,7 +192,7 @@ pub fn token_from_refresh(refresh_token: &str) -> Result<TokenSet, String> {
     let (status, body) = post_form(
         MS_TOKEN_URL,
         vec![
-            ("client_id".into(), MS_CLIENT_ID.into()),
+            ("client_id".into(), ms_client_id()),
             ("grant_type".into(), "refresh_token".into()),
             ("refresh_token".into(), refresh_token.into()),
             ("scope".into(), MS_SCOPE.into()),

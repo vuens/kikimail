@@ -9,7 +9,10 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::{Error, Result};
-use crate::model::{Account, AttachmentRow, Folder, MessageRow, NewAccount, ParsedMail, RemoteFolder};
+use crate::model::{
+    Account, AttachItem, AttachmentRow, Folder, LabelCount, MessageRow, NewAccount, ParsedMail,
+    RemoteFolder, TodoItem,
+};
 
 /// 和 Python 版的 user_version 对齐（v8 = 正文图片默认加载那一版）
 pub const SCHEMA_VERSION: i64 = 8;
@@ -516,6 +519,39 @@ pub fn message_body(conn: &Connection, id: i64) -> Result<(String, String)> {
 /// 支持 `from:` `subject:` `has:attachment` `is:unread` `is:flagged`
 /// 剩下不带前缀的词按「主题 / 摘要 / 发件人」四处模糊匹配，多个词是 AND 的关系。
 /// 值一律走参数绑定，不拼 SQL 字符串。
+/// 搜索里的日期：2026-01-05 / 2026/1/5 / 2026（只写年份就按这一年 1 月 1 日算）
+/// `end=true` 取当天 23:59:59，用来做「after:」的边界。
+fn day_ts(s: &str, end: bool) -> Option<i64> {
+    let s = s.trim();
+    let mut d = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+        .or_else(|_| chrono::NaiveDate::parse_from_str(s, "%Y/%m/%d"))
+        .or_else(|_| chrono::NaiveDate::parse_from_str(&format!("{s}-01-01"), "%Y-%m-%d"))
+        .ok()?;
+    if end {
+        // 只写年份/月份时，把边界推到那一段的最后一天
+        let last = if s.len() == 4 {
+            chrono::NaiveDate::from_ymd_opt(d.year(), 12, 31)
+        } else if s.split(['-', '/']).count() == 2 {
+            let (y, m) = (d.year(), d.month());
+            let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+            chrono::NaiveDate::from_ymd_opt(ny, nm, 1).map(|x| x.pred_opt().unwrap_or(x))
+        } else {
+            Some(d)
+        };
+        if let Some(x) = last {
+            d = x;
+        }
+    }
+    use chrono::{Datelike, TimeZone};
+    let hour = if end { 23 } else { 0 };
+    let min = if end { 59 } else { 0 };
+    let sec = if end { 59 } else { 0 };
+    chrono::Utc
+        .with_ymd_and_hms(d.year(), d.month(), d.day(), hour, min, sec)
+        .single()
+        .map(|x| x.timestamp())
+}
+
 pub fn search_messages(
     conn: &Connection,
     folder_id: Option<i64>,
@@ -536,11 +572,15 @@ pub fn search_messages(
 
     for tok in query.split_whitespace() {
         let low = tok.to_lowercase();
+        // 值两侧的引号（`label:"账单"` 这种写法）一律去掉，中文标签不会因为引号查不到
+        let unq = |s: &str| s.trim_matches(|c| c == '"' || c == '“' || c == '”' || c == '\'').to_string();
         if let Some(v) = low.strip_prefix("from:") {
+            let v = unq(v);
             sql.push_str(" AND (lower(from_addr) LIKE ? OR lower(from_name) LIKE ?)");
             args.push(rusqlite::types::Value::Text(format!("%{v}%")));
             args.push(rusqlite::types::Value::Text(format!("%{v}%")));
         } else if let Some(v) = low.strip_prefix("subject:") {
+            let v = unq(v);
             sql.push_str(" AND lower(subject) LIKE ?");
             args.push(rusqlite::types::Value::Text(format!("%{v}%")));
         } else if low == "has:attachment" || low == "has:att" {
@@ -551,6 +591,36 @@ pub fn search_messages(
             sql.push_str(" AND seen != 0");
         } else if low == "is:flagged" || low == "is:starred" {
             sql.push_str(" AND flagged = 1");
+        } else if let Some(v) = low.strip_prefix("to:") {
+            let v = unq(v);
+            sql.push_str(" AND lower(to_addrs) LIKE ?");
+            args.push(rusqlite::types::Value::Text(format!("%{v}%")));
+        } else if let Some(v) = low.strip_prefix("label:") {
+            let v = unq(v);
+            sql.push_str(" AND lower(COALESCE(labels,'')) LIKE ?");
+            args.push(rusqlite::types::Value::Text(format!("%{v}%")));
+        } else if let Some(v) = low.strip_prefix("body:") {
+            let v = unq(v);
+            sql.push_str(
+                " AND (lower(COALESCE(body_text,'')) LIKE ?
+                       OR lower(COALESCE(body_html,'')) LIKE ?)",
+            );
+            let p = rusqlite::types::Value::Text(format!("%{v}%"));
+            args.push(p.clone());
+            args.push(p);
+        } else if let Some(v) = low.strip_prefix("before:") {
+            if let Some(ts) = day_ts(v, false) {
+                sql.push_str(&format!(" AND date_ts < {ts}"));
+            }
+        } else if let Some(v) = low.strip_prefix("after:") {
+            if let Some(ts) = day_ts(v, true) {
+                sql.push_str(&format!(" AND date_ts > {ts}"));
+            }
+        } else if let Some(v) = low.strip_prefix("larger:") {
+            // larger:500 ＝ 大于 500KB
+            if let Ok(kb) = v.trim_end_matches("kb").trim_end_matches('k').parse::<i64>() {
+                sql.push_str(&format!(" AND size > {}", kb * 1024));
+            }
         } else {
             sql.push_str(
                 " AND (lower(subject) LIKE ? OR lower(snippet) LIKE ?
@@ -630,7 +700,14 @@ pub fn view_messages(conn: &Connection, view: &str, limit: i64) -> Result<Vec<Me
     let cond = match view {
         "unread_all" => "m.seen = 0 AND f.role NOT IN ('trash','junk','sent','drafts')",
         "flagged_all" => "m.flagged = 1 AND f.role NOT IN ('trash','junk','sent','drafts')",
+        "todo_all" => "m.todo = 1 AND f.role NOT IN ('trash','junk','sent','drafts')",
+        "snoozed_all" | "snooze_all" => "m.snooze_until > 0 AND f.role NOT IN ('trash','junk','sent','drafts')",
+        "attach_all" => "m.has_attachment = 1 AND f.role NOT IN ('trash','junk','sent','drafts')",
+        "noted_all" => "COALESCE(m.note,'') <> '' AND f.role NOT IN ('trash','junk','sent','drafts')",
+        "recent_all" => "COALESCE(m.viewed_at,0) > 0 AND f.role NOT IN ('trash','junk','sent','drafts')",
         "inbox_all" => "f.role = 'inbox'",
+        "all_all" => "f.role NOT IN ('trash','junk','sent','drafts')",
+        "junk_all" => "f.role = 'junk'",
         "sent_all" => "f.role = 'sent'",
         "drafts_all" => "f.role = 'drafts'",
         "trash_all" => "f.role = 'trash'",
@@ -782,6 +859,85 @@ pub fn is_tombstoned(conn: &Connection, account_id: i64, folder_name: &str, uid:
         |r| r.get(0),
     )?;
     Ok(n > 0)
+}
+
+/// 这个账户这个文件夹里本地删过、但还没推到服务器的 uid（按时间从旧到新）
+pub fn tombstones(conn: &Connection, account_id: i64, folder_name: &str) -> Result<Vec<u32>> {
+    let mut stmt = conn.prepare(
+        "SELECT uid FROM deleted_uids WHERE account_id=?1 AND folder_name=?2 ORDER BY ts ASC",
+    )?;
+    let rows = stmt.query_map(params![account_id, folder_name], |r| r.get::<_, u32>(0))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+/// 推成功之后把墓碑撤掉（服务器那边已经没了，再留着只会一直重推）
+pub fn clear_tombstones(
+    conn: &Connection,
+    account_id: i64,
+    folder_name: &str,
+    uids: &[u32],
+) -> Result<()> {
+    for uid in uids {
+        conn.execute(
+            "DELETE FROM deleted_uids WHERE account_id=?1 AND folder_name=?2 AND uid=?3",
+            params![account_id, folder_name, uid],
+        )?;
+    }
+    Ok(())
+}
+
+/* --------------------------------------------------------------- 通讯录 */
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Contact {
+    pub email: String,
+    pub name: String,
+    pub ts: i64,
+}
+
+pub fn contacts(conn: &Connection, like: Option<&str>) -> Result<Vec<Contact>> {
+    let pattern = format!("%{}%", like.unwrap_or("").trim());
+    let mut stmt = conn.prepare(
+        "SELECT email, COALESCE(name,''), COALESCE(ts,0) FROM contacts
+          WHERE ?1='%%' OR email LIKE ?1 OR COALESCE(name,'') LIKE ?1
+          ORDER BY ts DESC LIMIT 500",
+    )?;
+    let rows = stmt.query_map(params![pattern], |r| {
+        Ok(Contact { email: r.get(0)?, name: r.get(1)?, ts: r.get(2)? })
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+/// 加一条；已经在里面就只更新名字。返回 true 表示这次是新加的
+pub fn add_contact(conn: &Connection, email: &str, name: &str) -> Result<bool> {
+    let email = email.trim().to_lowercase();
+    if email.is_empty() || !email.contains('@') {
+        return Err(Error::Config("这个地址不像邮箱".into()));
+    }
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(1) FROM contacts WHERE email=?1",
+        params![email],
+        |r| r.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO contacts(email, name, ts) VALUES(?1, ?2, ?3)
+         ON CONFLICT(email) DO UPDATE SET name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE contacts.name END",
+        params![email, name.trim(), chrono::Utc::now().timestamp()],
+    )?;
+    Ok(exists == 0)
+}
+
+pub fn delete_contact(conn: &Connection, email: &str) -> Result<()> {
+    conn.execute("DELETE FROM contacts WHERE email=?1", params![email.trim().to_lowercase()])?;
+    Ok(())
 }
 
 /* ------------------------------------------------------- 翻译缓存（translations） */
@@ -941,6 +1097,43 @@ pub fn move_messages(conn: &Connection, ids: &[i64], folder_id: i64) -> Result<u
 }
 
 /// 找/建一个按角色定位的文件夹
+/// 单个文件夹（按 id）
+pub fn folder_by_id(conn: &Connection, id: i64) -> Result<Option<Folder>> {
+    let out = conn
+        .query_row(
+            "SELECT id, account_id, name, COALESCE(display,''), COALESCE(role,'custom'),
+                    COALESCE(unread,0), COALESCE(total,0)
+               FROM folders WHERE id=?1",
+            params![id],
+            |r| {
+                Ok(Folder {
+                    id: r.get(0)?,
+                    account_id: r.get(1)?,
+                    name: r.get(2)?,
+                    display: r.get(3)?,
+                    role: r.get(4)?,
+                    unread: r.get(5)?,
+                    total: r.get(6)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(out)
+}
+
+/// 删掉本地这个文件夹（以及里面的邮件和附件）。服务器那边由调用方先删。
+pub fn remove_folder(conn: &Connection, folder_id: i64) -> Result<usize> {
+    let n: i64 =
+        conn.query_row("SELECT COUNT(*) FROM messages WHERE folder_id=?1", params![folder_id], |r| r.get(0))?;
+    conn.execute(
+        "DELETE FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE folder_id=?1)",
+        params![folder_id],
+    )?;
+    conn.execute("DELETE FROM messages WHERE folder_id=?1", params![folder_id])?;
+    conn.execute("DELETE FROM folders WHERE id=?1", params![folder_id])?;
+    Ok(n as usize)
+}
+
 pub fn ensure_folder(
     conn: &Connection,
     account_id: i64,
@@ -995,6 +1188,164 @@ pub struct RuleRow {
     /// JSON：`[{"kind":"label","value":"账单"}]`
     pub actions: String,
     pub source: String,
+}
+
+/// 改账户资料：显示名、颜色、签名、同步天数（密码/服务器参数不动，那些走添加流程）
+pub fn update_account(
+    conn: &Connection,
+    id: i64,
+    display_name: &str,
+    color: &str,
+    signature: &str,
+    sync_days: i32,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE accounts SET display_name=?2, color=?3, signature=?4, sync_days=?5 WHERE id=?1",
+        params![id, display_name, color, signature, sync_days],
+    )?;
+    Ok(())
+}
+
+/// 删账户：这个账号的邮件、附件、文件夹、墓碑一起清掉（库里的东西不留孤儿）
+pub fn delete_account(conn: &Connection, id: i64) -> Result<usize> {
+    let keep: i64 =
+        conn.query_row("SELECT COUNT(*) FROM messages WHERE account_id=?1", params![id], |r| r.get(0))?;
+    conn.execute(
+        "DELETE FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE account_id=?1)",
+        params![id],
+    )?;
+    conn.execute("DELETE FROM messages WHERE account_id=?1", params![id])?;
+    conn.execute("DELETE FROM folders WHERE account_id=?1", params![id])?;
+    conn.execute("DELETE FROM deleted_uids WHERE account_id=?1", params![id])?;
+    conn.execute("DELETE FROM accounts WHERE id=?1", params![id])?;
+    Ok(keep as usize)
+}
+
+/// 附件中心：全库附件按邮件时间倒序，可按文件名/主题/发件人过滤
+pub fn attachments_all(conn: &Connection, q: &str, limit: i64) -> Result<Vec<AttachItem>> {
+    let like = format!("%{}%", q.trim());
+    let mut stmt = conn.prepare(
+        "SELECT a.id, a.message_id, COALESCE(a.name,''), COALESCE(a.ctype,''), COALESCE(a.size,0),
+                COALESCE(a.path,''), COALESCE(m.subject,''), COALESCE(m.from_name,''),
+                COALESCE(m.from_addr,''), COALESCE(m.date_ts,0), COALESCE(m.account_id,0),
+                COALESCE(m.folder_id,0)
+           FROM attachments a JOIN messages m ON m.id = a.message_id
+          WHERE (?1 = '%%' OR a.name LIKE ?1 OR m.subject LIKE ?1 OR m.from_name LIKE ?1 OR m.from_addr LIKE ?1)
+          ORDER BY m.date_ts DESC, a.id DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![like, limit], |r| {
+        Ok(AttachItem {
+            id: r.get(0)?,
+            message_id: r.get(1)?,
+            name: r.get(2)?,
+            ctype: r.get(3)?,
+            size: r.get(4)?,
+            path: r.get(5)?,
+            subject: r.get(6)?,
+            from_name: r.get(7)?,
+            from_addr: r.get(8)?,
+            date_ts: r.get(9)?,
+            account_id: r.get(10)?,
+            folder_id: r.get(11)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+/// 标签统计：labels 是逗号分隔串，这里拉全表在内存里数
+pub fn labels_summary(conn: &Connection) -> Result<Vec<LabelCount>> {
+    let mut stmt = conn.prepare("SELECT COALESCE(labels,'') FROM messages WHERE COALESCE(labels,'') <> ''")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut map: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    for row in rows {
+        for part in row?.split(',') {
+            let name = part.trim();
+            if !name.is_empty() {
+                *map.entry(name.to_string()).or_insert(0) += 1;
+            }
+        }
+    }
+    Ok(map
+        .into_iter()
+        .map(|(label, count)| LabelCount { label, count })
+        .collect())
+}
+
+/// 改标签名：把所有邮件 labels 里的 old 换成 new（new 为空就是删这个标签）
+pub fn rename_label(conn: &Connection, old: &str, new: &str) -> Result<usize> {
+    let old = old.trim();
+    if old.is_empty() {
+        return Ok(0);
+    }
+    let mut stmt = conn.prepare("SELECT id, COALESCE(labels,'') FROM messages WHERE labels LIKE ?1")?;
+    let rows: Vec<(i64, String)> = stmt
+        .query_map(params![format!("%{}%", old)], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    let new = new.trim();
+    let mut changed = 0usize;
+    for (id, labels) in rows {
+        let mut items: Vec<String> = labels
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let before = items.clone();
+        items.retain(|s| s != old);
+        if !new.is_empty() && !items.iter().any(|s| s == new) {
+            items.push(new.to_string());
+        }
+        if items != before {
+            conn.execute(
+                "UPDATE messages SET labels=?1 WHERE id=?2",
+                params![items.join(","), id],
+            )?;
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
+pub fn delete_label(conn: &Connection, name: &str) -> Result<usize> {
+    rename_label(conn, name, "")
+}
+
+/// 到点的待办（within 秒内到期的那种），提醒用；within=0 表示所有未到期的
+pub fn due_todos(conn: &Connection, within: i64, limit: i64) -> Result<Vec<TodoItem>> {
+    let now = chrono::Utc::now().timestamp();
+    let edge = if within > 0 { now + within } else { i64::MAX };
+    let mut stmt = conn.prepare(
+        "SELECT id, COALESCE(subject,''), COALESCE(from_name,''), COALESCE(from_addr,''),
+                COALESCE(date_ts,0), COALESCE(todo_due,0)
+           FROM messages
+          WHERE COALESCE(todo,0) = 1 AND COALESCE(todo_done,0) = 0
+            AND COALESCE(todo_due,0) > 0 AND COALESCE(todo_due,0) <= ?1
+          ORDER BY todo_due ASC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![edge, limit], |r| {
+        Ok(TodoItem {
+            id: r.get(0)?,
+            subject: r.get(1)?,
+            from_name: r.get(2)?,
+            from_addr: r.get(3)?,
+            date_ts: r.get(4)?,
+            todo_due: r.get(5)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+/// 清空「最近查看」记录
+pub fn clear_viewed(conn: &Connection) -> Result<usize> {
+    Ok(conn.execute("UPDATE messages SET viewed_ts=0 WHERE COALESCE(viewed_ts,0) <> 0", [])?)
 }
 
 pub fn rules(conn: &Connection) -> Result<Vec<RuleRow>> {

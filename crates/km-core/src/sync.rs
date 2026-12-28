@@ -62,6 +62,8 @@ pub async fn sync_folder(
     let mails = imap::fetch_newest(&cfg, folder_name, limit).await?;
     // 规则只在写库（同步）阶段用，读之前先取出来，后面每封都拿同一份
     let rule_list = db::rules(conn).unwrap_or_default();
+    // 三件自动事只对收件箱做：垃圾箱/已发送里新出现的信不该触发自动回复
+    let is_inbox = crate::folders::role_for(folder_name, "") == "inbox";
     let mut report = SyncReport {
         account: account.email.clone(),
         folder: folder_name.to_string(),
@@ -118,6 +120,20 @@ pub async fn sync_folder(
             if let Ok(hits) = crate::rules::apply(conn, mid, &rule_list) {
                 for name in hits {
                     report.rules_hit.push(format!("{name} → uid {}", m.uid));
+                }
+            }
+        }
+        // 然后是三件自动事：黑白名单 / 自动转发 / 自动回复（开关关着就什么都不做）
+        if is_inbox {
+            if let Ok(o) = crate::autoact::post_process(conn, account, &parsed, mid) {
+                if o.junk {
+                    report.rules_hit.push(format!("黑名单 → uid {} 进垃圾邮件", m.uid));
+                }
+                if o.forwarded {
+                    report.rules_hit.push(format!("自动转发 → uid {}", m.uid));
+                }
+                if o.replied {
+                    report.rules_hit.push(format!("自动回复 → uid {}", m.uid));
                 }
             }
         }

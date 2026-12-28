@@ -14,10 +14,21 @@ const state = {
   scope: { kind: 'folder', id: null },   // folder / view
   q: '',                       // 搜索框里的原文，非空时列表走 search 而不是 messages
   group: null,                 // { ids:[], title:'', oldFirst:false }
+  filter: null,                // 聚合筛选 { kind:'from'|'subject', value, label }
   current: null,
   extra: null,                 // 当前这封的备注/标签/待办
   speaking: null,              // 正在朗读的邮件 id
   dark: window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false,
+  // 多选（Ctrl / Shift 点行）：批量已读、删除、移动都靠它
+  picked: new Set(),
+  pickAnchor: null,
+  // 读信区的手动亮/暗（null＝跟全局主题走）
+  readerDark: null,
+  // 邮件里的远程图片默认不加载，点「显示图片」才拉
+  showImages: false,
+  imgCount: 0,
+  // 已经弹过提醒的待办 id，避免每 30 秒重复弹
+  todoNotified: new Set(),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -224,6 +235,13 @@ function groupRows(rows) {
 }
 
 /* ------------------------------------------------------------------ 侧栏 */
+/* 本机隐藏的文件夹（存在 settings.hidden_folders，逗号分隔的 folder id）。
+   只是界面不显示，邮件和服务器上的目录都还在。 */
+function hiddenFolders() {
+  const raw = String(state.settings?.hidden_folders ?? '');
+  return new Set(raw.split(',').map((s) => s.trim()).filter(Boolean).map(Number));
+}
+
 function renderSidebar() {
   const tree = $('tree');
   const groups = new Map();
@@ -231,10 +249,16 @@ function renderSidebar() {
     if (!groups.has(f.account_id)) groups.set(f.account_id, []);
     groups.get(f.account_id).push(f);
   }
+  const hidden = hiddenFolders();
+  // 手风琴：同一时间只展开一个账号（普通版是这个行为，点账号名只展开，不切视图）
+  if (state.openAcc === undefined || state.openAcc === null) {
+    state.openAcc = state.accounts.length ? Number(state.accounts[0].id) : null;
+  }
   const parts = [];
   for (const acc of state.accounts) {
-    const folders = (groups.get(acc.id) ?? []).filter((f) => f.role !== 'all');
-    const open = true;
+    if (state.hideAccounts) break;      // 点了「所有邮箱」把它收起来，只留上面那行标题
+    const folders = (groups.get(acc.id) ?? []).filter((f) => f.role !== 'all' && !hidden.has(Number(f.id)));
+    const open = state.openAll ? true : Number(state.openAcc) === Number(acc.id);
     parts.push(`
       <button class="acc" data-acc="${acc.id}">
         <span class="dot" style="background:${esc(acc.color || '#1f6feb')}"></span>
@@ -243,19 +267,52 @@ function renderSidebar() {
       </button>`);
     if (open) {
       for (const f of folders) {
+        // 服务器上的子文件夹是 "父/子" 这种名字，按层数缩进显示（跟普通版一样）；
+        // Gmail 的 [Gmail]/xxx 是命名空间容器，不算一层，否则系统文件夹会被埋一截
+        const nm = String(f.name || '').replace(/^\[Gmail\]\//i, '');
+        const depth = nm.split('/').length - 1;
+        const pad = depth > 0 ? ` style="padding-left:${10 + depth * 14}px"` : '';
         parts.push(`
-          <button class="folder" data-folder="${f.id}">
+          <button class="folder" data-folder="${f.id}"${pad}>
             <span>${esc(f.display || f.name)}</span>
             ${f.unread ? `<span class="n">${f.unread}</span>` : ''}
           </button>`);
       }
+      parts.push(`<button class="folder" data-newfolder="${acc.id}" style="opacity:.7">
+        <span>＋ 新建文件夹…</span></button>`);
     }
   }
   tree.innerHTML = parts.join('') || '<div class="empty">还没有账号</div>';
 
+  // 账号名：点一下只展开/收起（手风琴），右键才是账户菜单
+  tree.querySelectorAll('[data-acc]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const id = Number(el.dataset.acc);
+      state.openAll = false;
+      state.openAcc = Number(state.openAcc) === id ? null : id;
+      renderSidebar();
+    });
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      openAccountMenu(e, Number(el.dataset.acc));
+    });
+  });
+  const expBtn = $('btnExpandAll');
+  if (expBtn) expBtn.textContent = state.openAll ? '收起其他账号' : '展开全部账号';
+  const caret = $('allMailCaret');
+  if (caret) caret.textContent = state.hideAccounts ? '▸' : '▾';
+
+  tree.querySelectorAll('[data-newfolder]').forEach((el) => {
+    el.addEventListener('click', () => newFolder(Number(el.dataset.newfolder)));
+  });
+
   tree.querySelectorAll('[data-folder]').forEach((el) => {
     el.classList.toggle('on', state.scope.kind === 'folder' && Number(el.dataset.folder) === Number(state.scope.id));
     el.addEventListener('click', () => selectFolder(Number(el.dataset.folder)));
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      openFolderMenu(e, Number(el.dataset.folder));
+    });
   });
 
   // 账号名可以拖着排顺序：拖到某条的上/下半区决定插在它前还是后，
@@ -314,7 +371,7 @@ function rowHtml(r, opts = {}) {
   const badge = count > 1 ? `<span class="badge">${count}</span>` : '';
   const acct = opts.showAccount ? `<span class="acct">${esc(r.account_email || '')}</span>` : '';
   return `
-    <div class="row${unread ? ' unread' : ''}${opts.on ? ' on' : ''}" data-id="${r.id}">
+    <div class="row${unread ? ' unread' : ''}${opts.on ? ' on' : ''}${opts.pick ? ' pick' : ''}" data-id="${r.id}">
       <div class="avatar" style="background:${color}">${esc(initial)}</div>
       <div class="lines">
         <div class="l1">
@@ -346,6 +403,7 @@ function renderList() {
   const list = $('list');
   list.innerHTML = rows.map((r) => rowHtml(r, {
     on: state.current && Number(state.current.id) === Number(r.id),
+    pick: state.picked.has(Number(r.id)),
     showAccount: state.scope.kind === 'view',
   })).join('') || '<div class="empty">这里没有邮件</div>';
 
@@ -363,17 +421,117 @@ function renderList() {
   $('btnMore').hidden = !state.group;
   $('listbar').style.display = state.group ? 'none' : '';
   $('btnOrder').textContent = state.group?.oldFirst ? '新到旧' : '旧到新';
+  renderPickBar();
 
   list.querySelectorAll('.row').forEach((el) => {
-    el.addEventListener('click', () => {
+    el.addEventListener('click', (ev) => {
       const row = rows.find((x) => Number(x.id) === Number(el.dataset.id));
-      if (row) selectRow(row);
+      if (!row) return;
+      // Ctrl / Cmd 点＝加/减选，Shift 点＝从锚点到这一点整段选
+      if (ev.ctrlKey || ev.metaKey) {
+        const id = Number(row.id);
+        if (state.picked.has(id)) state.picked.delete(id); else state.picked.add(id);
+        state.pickAnchor = id;
+        renderList();
+        return;
+      }
+      if (ev.shiftKey && state.pickAnchor) {
+        const ids = rows.map((x) => Number(x.id));
+        const a = ids.indexOf(Number(state.pickAnchor));
+        const b = ids.indexOf(Number(row.id));
+        if (a >= 0 && b >= 0) {
+          for (const id of ids.slice(Math.min(a, b), Math.max(a, b) + 1)) state.picked.add(id);
+          renderList();
+          return;
+        }
+      }
+      if (state.picked.size) { state.picked.clear(); }
+      selectRow(row);
     });
     // 右键：不动当前阅读区，只弹这一行的菜单
     el.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       const row = rows.find((x) => Number(x.id) === Number(el.dataset.id));
+      // 右键点在多选集合里的一行：菜单按整批走
+      if (row && state.picked.has(Number(row.id)) && state.picked.size > 1) {
+        openContextMenu(e, { ...row, ids: [...state.picked] });
+        return;
+      }
       if (row) openContextMenu(e, row);
+    });
+  });
+}
+
+/* 多选时列表头上方那条：已选几封 + 批量动作 */
+function renderPickBar() {
+  const old = document.getElementById('km-pickbar');
+  const n = state.picked.size;
+  if (!n) { if (old) old.remove(); return; }
+  if (old) { old.querySelector('b').textContent = `已选 ${n} 封`; return; }
+  const bar = document.createElement('div');
+  bar.id = 'km-pickbar';
+  bar.className = 'pickbar';
+  const lab = document.createElement('b');
+  lab.textContent = `已选 ${n} 封`;
+  bar.appendChild(lab);
+  const ids = () => [...state.picked].map(Number);
+  const acts = [
+    ['标为已读', async () => { await markMany(ids(), true); state.picked.clear(); renderList(); }],
+    ['标为未读', async () => { await markMany(ids(), false); state.picked.clear(); renderList(); }],
+    ['加星标', async () => {
+      await api('set_flagged', { ids: ids(), flagged: true });
+      ids().forEach((id) => { const r = state.allRows.find((x) => Number(x.id) === id); if (r) r.flagged = 1; });
+      state.picked.clear(); renderList();
+    }],
+    ['移动到…', async () => { const keep = ids(); state.picked.clear(); renderList(); await moveTo(keep); }],
+    ['归档', async () => {
+      await api('archive_messages', { ids: ids() });
+      state.picked.clear(); state.current = null;
+      await loadTree(); await loadRows();
+    }],
+    ['删除…', async () => {
+      if (!window.confirm(`删除选中的 ${n} 封邮件？本地直接删掉，之后再收取也不会拉回来。`)) return;
+      await api('delete_messages', { ids: ids() });
+      state.picked.clear(); state.current = null;
+      await loadTree(); await loadRows();
+    }],
+    ['取消选择', () => { state.picked.clear(); renderList(); }],
+  ];
+  for (const [label, fn] of acts) {
+    const b = document.createElement('button');
+    b.className = 'ghost';
+    b.textContent = label;
+    b.addEventListener('click', () => { fn().catch((e) => { $('listSub').textContent = `${label}失败：${e}`; }); });
+    bar.appendChild(b);
+  }
+  document.querySelector('.listhead').after(bar);
+}
+
+/* 标签栏：把库里的标签排成一列，点了就只看这个标签的邮件 */
+async function renderLabelBar() {
+  const bar = $('labelBar');
+  if (!bar) return;
+  let items = [];
+  try {
+    items = (await api('labels_list')) ?? [];
+  } catch { items = []; }
+  if (!items.length) { bar.innerHTML = ''; bar.hidden = true; return; }
+  bar.hidden = false;
+  bar.innerHTML = items.map((l) => `
+    <button class="lrow" data-label="${esc(l.label ?? l.name)}">
+      <span>${esc(l.label ?? l.name)}</span><em>${l.count ?? 0}</em>
+    </button>`).join('');
+  bar.querySelectorAll('[data-label]').forEach((el) => {
+    el.classList.toggle('on', state.scope.kind === 'label' && state.scope.id === el.dataset.label);
+    el.addEventListener('click', () => {
+      clearQuick();
+      bar.querySelectorAll('.lrow').forEach((x) => x.classList.remove('on'));
+      el.classList.add('on');
+      closeGroup(true);
+      state.filter = null;
+      state.scope = { kind: 'label', id: el.dataset.label };
+      state.current = null;
+      loadRows();
     });
   });
 }
@@ -389,7 +547,10 @@ function scopeTitle() {
   const labels = {
     inbox_all: '常用收件箱', unread_all: '所有未读', flagged_all: '所有红旗', drafts_all: '所有草稿',
     notes_all: '备注邮件', todos_all: '待办邮件', recent_all: '最近查看',
+    snoozed_all: '稍后处理', attach_all: '带附件的邮件', all_all: '所有邮件',
+    junk_all: '垃圾邮件', trash_all: '已删除邮件',
   };
+  if (state.scope.kind === 'label') return `标签：${state.scope.id}`;
   return labels[state.scope.id] ?? '邮件';
 }
 
@@ -408,17 +569,24 @@ async function loadTree() {
   state.accounts = t?.accounts ?? [];
   state.folders = t?.folders ?? [];
   renderSidebar();
+  renderLabelBar().catch(() => {});
+  refreshStatus().catch(() => {});
   const inbox = state.folders.find((f) => f.role === 'inbox') ?? state.folders[0];
   if (inbox && !state.scope.id) state.scope = { kind: 'folder', id: Number(inbox.id) };
 }
 
 async function loadRows() {
   if (!state.scope.id) { state.allRows = []; renderList(); return; }
-  const q = state.q.trim();
+  const fq = state.filter ? `${state.filter.kind}:${state.filter.value}` : '';
+  const q = [fq, state.q.trim()].filter(Boolean).join(' ');
+  renderFilterChip();
   if (state.scope.kind === 'folder') {
     const args = { folderId: Number(state.scope.id), limit: 500 };
     // 有搜索词就不带 folderId：全库搜（跨账号跨文件夹），跟邮箱大师一样
     state.allRows = (q ? await api('search', { q, limit: 500 }) : await api('messages', args)) ?? [];
+  } else if (state.scope.kind === 'label') {
+    // 标签视图：标签存在 messages.labels 里（逗号分隔），用搜索语法查
+    state.allRows = (await api('search', { q: `label:${state.scope.id}`, limit: 500 })) ?? [];
   } else {
     // 侧栏的固定视图（未读/红旗/草稿/备注/待办…）走 view / view_extra 命令，跨账号跨文件夹查
     const kind = String(state.scope.id);
@@ -428,6 +596,8 @@ async function loadRows() {
   }
   const accOf = new Map(state.accounts.map((a) => [Number(a.id), a.email]));
   state.allRows.forEach((r) => { r.account_email = accOf.get(Number(r.account_id)) ?? ''; });
+  refreshStatus().catch(() => {});
+  renderFilterChip();
   renderList();
   // 注意别用 selectRow：聚合模式下它会顺手打开二级列表，
   // 搜索/切文件夹时用户要的是「先看到列表」，不是被推进去。
@@ -442,10 +612,41 @@ async function loadRows() {
 function selectFolder(id) {
   closeGroup(true);
   clearQuick();                       // 从视图切到文件夹，左侧「所有未读」这类高亮要一起收掉
+  state.filter = null;                // 换文件夹＝换场景，筛选条一起收掉
   state.scope = { kind: 'folder', id };
   state.current = null;
   renderSidebar();
   loadRows();
+}
+
+/* --------------------------------------------- 聚合筛选（只看某个发件人 / 关键词）
+   普通版那套「筛选」条：选中条件后列表只剩命中的信，顶上一个可取消的 chip。 */
+function setFilter(kind, value, label) {
+  const v = String(value ?? '').trim();
+  if (!v) return;
+  state.filter = { kind, value: v, label: label || v };
+  closeGroup(true);
+  state.current = null;
+  loadRows();
+}
+
+function clearFilter() {
+  if (!state.filter) return;
+  state.filter = null;
+  state.current = null;
+  loadRows();
+}
+
+function renderFilterChip() {
+  const chip = $('chipActive');
+  if (!chip) return;
+  if (!state.filter) { chip.hidden = true; return; }
+  chip.hidden = false;
+  $('chipActiveText').textContent = `筛选：${state.filter.label}`;
+  if (!chip.dataset.bound) {
+    chip.dataset.bound = '1';
+    chip.addEventListener('click', () => clearFilter());
+  }
 }
 
 function clearQuick() {
@@ -488,8 +689,11 @@ function closeGroup(silent = false) {
 const LANGS = [['zh-CN', '中文'], ['en', '英文'], ['ja', '日文'], ['ko', '韩文'], ['ru', '俄文']];
 
 async function openMail(id) {
-  // dark 交给后端：暗色主题下先把邮件自带的浅色底去掉，不然白底白字看不清
-  const m = await api('mail', { id: Number(id), dark: !!state.dark });
+  // dark 交给后端：暗色主题下先把邮件自带的浅色底去掉，不然白底白字看不清。
+  // state.readerDark 是读信区单独的手动开关（正文上方的「亮色阅读 / 暗色阅读」），
+  // 不影响侧栏和列表的主题。
+  const dark = state.readerDark ?? state.dark;
+  const m = await api('mail', { id: Number(id), dark });
   if (!m) return;
   const extra = await api('mail_extra', { id: Number(m.id) }).catch(() => null);
   state.extra = extra;
@@ -515,6 +719,20 @@ async function openMail(id) {
   if (extra?.todo) bits.push('待办');
   $('meta').textContent = bits.filter(Boolean).join(' · ');
 
+  // 远程图片默认挡掉（不加载＝不发请求、不被追踪），点「显示图片」才真的去拉。
+  // 注意这一步必须在拼按钮之前做：按钮上的「显示图片（N）」要用到这里数出来的 N。
+  let html = m.body_html || '';
+  state.imgCount = 0;
+  if (html.trim()) {
+    if (state.showImages) {
+      state.imgCount = countImages(html);
+    } else {
+      const r = stripRemoteImages(html);
+      html = r.html;
+      state.imgCount = r.count;
+    }
+  }
+
   const atts = m.has_attachment ? (await api('attachments', { messageId: Number(m.id) })) ?? [] : [];
   const speaking = state.speaking === Number(m.id);
   const buttons = [
@@ -526,6 +744,20 @@ async function openMail(id) {
     ['转发', () => forwardMail(m)],
     [m.flagged ? '★ 已星标' : '☆ 星标', () => toggleFlag(m)],
     ...(m.has_attachment ? [[`附件 ${atts.length || ''}`.trim(), () => showAttachBar(atts, m)]] : []),
+    // 邮件里的远程图片默认挡着（不加载＝不发请求、不被追踪），点一下才显示
+    ...(state.imgCount > 0
+      ? [[`显示图片（${state.imgCount}）`, async () => {
+        state.showImages = true;
+        await openMail(m.id);
+        $('listSub').textContent = '图片已加载';
+      }]]
+      : []),
+    // 读信区自己的亮/暗，不影响整个程序的主题
+    [dark ? '亮色阅读' : '暗色阅读', async () => {
+      state.readerDark = !dark;
+      await openMail(m.id);
+      $('listSub').textContent = state.readerDark ? '正文按暗色显示' : '正文按亮色显示';
+    }],
     ['更多 ▾', () => openMore(m)],
   ];
   const actions = $('actions');
@@ -551,14 +783,13 @@ async function openMail(id) {
   const body = $('rbody');
   const oldTrans = document.getElementById('km-trans');
   if (oldTrans) oldTrans.remove();
-  const html = m.body_html || '';
   if (html.trim()) {
     const frame = document.createElement('iframe');
     frame.setAttribute('sandbox', '');           // 邮件里的脚本一律不跑
     // 暗色下邮件自带的「浅灰小字 / 白卡片」会糊成一片看不清：跟普通版一样，
     // 只做两件事——文字统一成阅读色（链接单独用强调色），浅色底去掉。
     // 绝不整页反色：品牌色、logo、图表都保持原样。
-    const darkCss = state.dark ? `
+    const darkCss = dark ? `
       html, body{background:transparent !important}
       .km-body, .km-body *:not(a):not(a *){color:#e6eaf2 !important}
       .km-body a, .km-body a *{color:#6aa9ff !important}
@@ -572,7 +803,7 @@ async function openMail(id) {
         background: transparent !important}
     ` : '';
     frame.srcdoc = `<base target="_blank"><style>
-      body{font:14px/1.7 "Microsoft YaHei UI",sans-serif;color:${state.dark ? '#e6eaf2' : '#222'};margin:0;background:transparent}
+      body{font:${Math.max(11, Math.min(22, Number(state.settings?.font_size ?? 14) || 14))}px/1.7 "Microsoft YaHei UI",sans-serif;color:${dark ? '#e6eaf2' : '#222'};margin:0;background:transparent}
       /* 超宽屏上正文别拉成一整行，读起来累：限宽后居中 */
       .km-wrap{max-width:860px;margin:0 auto}
       img{max-width:100%}
@@ -581,7 +812,7 @@ async function openMail(id) {
     body.innerHTML = '';
     body.appendChild(frame);
   } else {
-    body.innerHTML = `<pre style="white-space:pre-wrap;font:13px/1.7 var(--font)">${esc(m.body_text || '（这封没有正文）')}</pre>`;
+    body.innerHTML = `<pre style="white-space:pre-wrap;font:${Math.max(11, Math.min(22, Number(state.settings?.font_size ?? 14) || 14))}px/1.7 var(--font)">${esc(m.body_text || '（这封没有正文）')}</pre>`;
   }
 }
 
@@ -727,13 +958,62 @@ function openMore(m) {
       await openMail(m.id);
       $('listSub').textContent = extra.todo ? '已移出待办' : '已加入待办';
     }],
+    ['待办定时间…', async () => {
+      const hint = '写「2小时」「3天」「明天 09:00」或「2026-01-05 14:30」都行';
+      const v = await ask('什么时候提醒我', '', hint);
+      if (v === undefined) return;
+      const ts = parseWhen(String(v));
+      if (!ts) { $('listSub').textContent = '时间没看懂，换个写法试试'; return; }
+      await api('set_todo', { id: Number(m.id), todo: true, due: ts });
+      await openMail(m.id);
+      $('listSub').textContent = `已加入待办，${new Date(ts * 1000).toLocaleString('zh-CN')} 提醒`;
+    }],
     ['稍后处理 1 小时', async () => {
       const until = Math.floor(Date.now() / 1000) + 3600;
       await api('set_snooze', { id: Number(m.id), until });
       $('listSub').textContent = '一小时后提醒（到点回到收件箱）';
     }],
+    ['稍后处理定时间…', async () => {
+      const v = await ask('什么时候再看', '', '写「3小时」「明天 08:00」都行');
+      if (v === undefined) return;
+      const ts = parseWhen(String(v));
+      if (!ts) { $('listSub').textContent = '时间没看懂，换个写法试试'; return; }
+      await api('set_snooze', { id: Number(m.id), until: ts });
+      $('listSub').textContent = `已稍后到 ${new Date(ts * 1000).toLocaleString('zh-CN')}`;
+    }],
     ['检测链接', () => scanLinks(m)],
   ]);
+}
+
+/* 「2小时 / 3天 / 明天 09:00 / 2026-01-05 14:30」→ 秒级时间戳；看不懂就返回 0 */
+function parseWhen(text) {
+  const s = String(text ?? '').trim();
+  if (!s) return 0;
+  const now = Date.now();
+  let m = s.match(/^(\d+)\s*(分钟|分|min|m)$/i);
+  if (m) return Math.floor((now + Number(m[1]) * 60000) / 1000);
+  m = s.match(/^(\d+)\s*(小时|时|h|hour)$/i);
+  if (m) return Math.floor((now + Number(m[1]) * 3600000) / 1000);
+  m = s.match(/^(\d+)\s*(天|d|day)$/i);
+  if (m) return Math.floor((now + Number(m[1]) * 86400000) / 1000);
+  // 「明天 09:00」「今天 18:00」
+  m = s.match(/^(今天|明天|后天)\s*(\d{1,2})[:：](\d{2})$/);
+  if (m) {
+    const d = new Date();
+    d.setSeconds(0, 0);
+    d.setHours(Number(m[2]), Number(m[3]), 0, 0);
+    if (m[1] === '明天') d.setDate(d.getDate() + 1);
+    if (m[1] === '后天') d.setDate(d.getDate() + 2);
+    return Math.floor(d.getTime() / 1000);
+  }
+  // 2026-01-05 14:30 / 2026/1/5 8:00
+  m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\s+(\d{1,2})[:：](\d{2}))?$/);
+  if (m) {
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]),
+      Number(m[4] ?? 9), Number(m[5] ?? 0), 0, 0);
+    return Math.floor(d.getTime() / 1000);
+  }
+  return 0;
 }
 
 /* 移动到某个文件夹：先选账号里的文件夹 */
@@ -842,7 +1122,15 @@ function showVerdicts(rows) {
 /* ------------------------------------------------------------------ 设置 */
 const SET_KEYS = {
   theme: 'sTheme', sync_limit: 'sLimit', sync_on_start: 'sSyncStart',
-  close_to_tray: 'sCloseTray', proxy_url: 'sProxy', urlsafe_enabled: 'sUrlSafe',
+  sync_every: 'sSyncEvery', sync_paused: 'sSyncPause',
+  close_to_tray: 'sCloseTray', remember_win: 'sRememberWin', autostart: 'sAutoStart',
+  notify_new_mail: 'sNotifyNew', notify_only_inbox: 'sNotifyInbox',
+  notify_sound: 'sNotifySound', todo_remind: 'sTodoRemind',
+  quiet_from: 'sQuietFrom', quiet_to: 'sQuietTo',
+  show_images: 'sShowImages', font_size: 'sFontSize',
+  undo_seconds: 'sUndo', send_sound: 'sSendToast', reply_quote: 'sReplyQuote',
+  proxy_url: 'sProxy', urlsafe_enabled: 'sUrlSafe',
+  black_senders: 'sBlack', white_senders: 'sWhite',
   vt_key: 'sVt', boce_key: 'sBoce',
   webdav_url: 'sDavUrl', webdav_user: 'sDavUser', webdav_pass: 'sDavPass', webdav_folder: 'sDavFolder',
 };
@@ -855,19 +1143,38 @@ async function openSettings() {
     $('sStatus').textContent = `读设置失败：${e}`;
   }
   state.settings = s;
+  renderKeySettings();
   $('sTheme').value = s.theme ?? 'system';
+  $('sVariant').value = s.theme_variant ?? 'classic';
   $('sLimit').value = s.sync_limit ?? '50';
   $('sSyncStart').checked = s.sync_on_start === '1';
+  $('sSyncEvery').value = s.sync_every ?? '0';
+  $('sSyncPause').checked = s.sync_paused === '1';
   $('sCloseTray').checked = s.close_to_tray === '1';
+  $('sRememberWin').checked = s.remember_win !== '0';
+  $('sAutoStart').checked = s.autostart === '1';
   $('sNotifyNew').checked = s.notify_new_mail !== '0';
+  $('sNotifyInbox').checked = s.notify_only_inbox === '1';
+  $('sNotifySound').checked = s.notify_sound !== '0';
+  $('sTodoRemind').checked = s.todo_remind !== '0';
+  $('sQuietFrom').value = s.quiet_from ?? '';
+  $('sQuietTo').value = s.quiet_to ?? '';
+  $('sShowImages').checked = s.show_images === '1';
+  $('sFontSize').value = s.font_size ?? '14';
+  $('sUndo').value = s.undo_seconds ?? '5';
+  $('sSendToast').checked = s.send_sound !== '0';
+  $('sReplyQuote').checked = s.reply_quote !== '0';
   $('sProxy').value = s.proxy_url ?? '';
   $('sUrlSafe').checked = s.urlsafe_enabled !== '0';
+  $('sBlack').value = s.black_senders ?? '';
+  $('sWhite').value = s.white_senders ?? '';
   $('sVt').value = s.vt_key ?? '';
   $('sBoce').value = s.boce_key ?? '';
   $('sDavUrl').value = s.webdav_url ?? '';
   $('sDavUser').value = s.webdav_user ?? '';
   $('sDavPass').value = s.webdav_pass ?? '';
   $('sDavFolder').value = s.webdav_folder ?? 'KikiMail';
+  $('sCloudNote').checked = (s.cloud_note ?? '1') === '1';
   $('sStatus').textContent = '所有设置只存在本机。';
   $('setDlg').hidden = false;
 }
@@ -879,29 +1186,123 @@ function closeSettings() {
 async function saveSettings() {
   const values = {
     theme: $('sTheme').value,
+    theme_variant: $('sVariant').value,
     sync_limit: $('sLimit').value.trim() || '50',
     sync_on_start: $('sSyncStart').checked ? '1' : '0',
+    sync_every: ($('sSyncEvery').value.trim() || '0').replace(/[^\d]/g, '') || '0',
+    sync_paused: $('sSyncPause').checked ? '1' : '0',
     close_to_tray: $('sCloseTray').checked ? '1' : '0',
+    remember_win: $('sRememberWin').checked ? '1' : '0',
+    autostart: $('sAutoStart').checked ? '1' : '0',
     notify_new_mail: $('sNotifyNew').checked ? '1' : '0',
+    notify_only_inbox: $('sNotifyInbox').checked ? '1' : '0',
+    notify_sound: $('sNotifySound').checked ? '1' : '0',
+    todo_remind: $('sTodoRemind').checked ? '1' : '0',
+    quiet_from: $('sQuietFrom').value.trim(),
+    quiet_to: $('sQuietTo').value.trim(),
+    show_images: $('sShowImages').checked ? '1' : '0',
+    font_size: ($('sFontSize').value.trim() || '14').replace(/[^\d]/g, '') || '14',
+    undo_seconds: ($('sUndo').value.trim() || '5').replace(/[^\d]/g, '') || '0',
+    send_sound: $('sSendToast').checked ? '1' : '0',
+    reply_quote: $('sReplyQuote').checked ? '1' : '0',
     proxy_url: $('sProxy').value.trim(),
     urlsafe_enabled: $('sUrlSafe').checked ? '1' : '0',
+    black_senders: $('sBlack').value.trim(),
+    white_senders: $('sWhite').value.trim(),
     vt_key: $('sVt').value.trim(),
     boce_key: $('sBoce').value.trim(),
     webdav_url: $('sDavUrl').value.trim(),
     webdav_user: $('sDavUser').value.trim(),
     webdav_pass: $('sDavPass').value,
     webdav_folder: $('sDavFolder').value.trim() || 'KikiMail',
+    cloud_note: $('sCloudNote').checked ? '1' : '0',
+    keys_json: JSON.stringify(collectKeys()),
   };
+  // 时间格式先在界面这一层挡一下，后端只认 「HH:MM」
+  for (const k of ['quiet_from', 'quiet_to']) {
+    const v = values[k];
+    if (v && !/^\d{1,2}[:：]\d{2}$/.test(v)) {
+      $('sStatus').textContent = '免打扰时间要写成 22:00 这样的格式';
+      $('sStatus').style.color = '#d64545';
+      return;
+    }
+  }
   $('sStatus').textContent = '正在保存…';
   try {
     await api('set_settings', { values });
     state.settings = { ...(state.settings ?? {}), ...values };
     applyThemeFromSettings();
+    state.showImages = values.show_images === '1';
+    // 开机自启：写/删注册表 Run 项
+    await applyAutostart(values.autostart === '1');
+    // 自动收信的节拍器按新设置重排
+    scheduleAutoSync();
     $('sStatus').textContent = '已保存';
+    $('sStatus').style.color = '';
     setTimeout(closeSettings, 500);
   } catch (e) {
     $('sStatus').textContent = `保存失败：${e}`;
+    $('sStatus').style.color = '#d64545';
   }
+}
+
+/* 开机自启：交给后端写注册表（HKCU\...\Run） */
+async function applyAutostart(on) {
+  try {
+    await api('set_autostart', { on });
+  } catch (e) {
+    $('sStatus').textContent = `开机自启没设上：${e}`;
+  }
+}
+
+/* 自动收信节拍器：间隔改成 0 或勾了「暂停」就不再自己收 */
+function scheduleAutoSync() {
+  clearInterval(state.syncTimer);
+  state.syncTimer = null;
+  const s = state.settings ?? {};
+  if (s.sync_paused === '1') return;
+  const mins = Number(s.sync_every ?? 0);
+  if (!mins || mins < 1) return;
+  state.syncTimer = setInterval(() => { syncAllFolders().catch(() => {}); }, Math.min(mins, 240) * 60000);
+}
+
+/* 窗口大小/位置：记住就存进设置，下次启动按这个开 */
+async function saveWindowState() {
+  if ((state.settings?.remember_win ?? '1') === '0') return;
+  try {
+    const w = window.__TAURI__?.window?.getCurrentWindow?.();
+    if (!w) return;
+    const size = await w.outerSize?.();
+    const pos = await w.outerPosition?.();
+    if (!size || !pos) return;
+    await api('set_settings', {
+      values: {
+        win_w: String(size.width ?? size),
+        win_h: String(size.height ?? 0),
+        win_x: String(pos.x ?? 0),
+        win_y: String(pos.y ?? 0),
+      },
+    });
+  } catch { /* 拿不到窗口信息就算了 */ }
+}
+
+async function restoreWindowState() {
+  if ((state.settings?.remember_win ?? '1') === '0') return;
+  const s = state.settings ?? {};
+  const w = state.settings?.win_w;
+  const h = state.settings?.win_h;
+  if (!w || !h) return;
+  try {
+    const win = window.__TAURI__?.window?.getCurrentWindow?.();
+    if (!win) return;
+    const { LogicalSize, LogicalPosition } = window.__TAURI__.window;
+    if (Number(w) > 600 && Number(h) > 400) {
+      await win.setSize?.(new LogicalSize(Number(w), Number(h)));
+    }
+    if (s.win_x !== undefined && s.win_y !== undefined) {
+      await win.setPosition?.(new LogicalPosition(Number(s.win_x), Number(s.win_y)));
+    }
+  } catch { /* 窗口 API 不可用就算了 */ }
 }
 
 function applyThemeFromSettings() {
@@ -1063,21 +1464,129 @@ function refreshTitle() {
 }
 
 /* ------------------------------------------------------------- 快捷键 */
+/* 可改的快捷键：id / 说明 / 默认键 / 动作。存 settings.keys_json（JSON 字符串）。
+   单键动作（J K M S Del Enter）保持固定，跟普通版的「常用项都可改」口径一致。 */
+const KEYACTIONS = [
+  { id: 'compose', label: '写邮件', def: 'Ctrl+N', run: () => openCompose() },
+  { id: 'sync', label: '收取当前文件夹', def: 'Ctrl+R', run: () => $('btnSync').click() },
+  { id: 'sync_all', label: '全部收取', def: 'Ctrl+Shift+R', run: () => syncAllFolders() },
+  { id: 'search', label: '搜索', def: 'Ctrl+F', run: () => { $('search').focus(); $('search').select(); } },
+  { id: 'refresh', label: '刷新列表', def: 'F5', run: () => { loadTree().then(() => loadRows()); } },
+  { id: 'settings', label: '系统设置', def: 'Ctrl+,', run: () => openSettings() },
+  { id: 'reply', label: '快速回复发件人', def: 'Ctrl+Enter', run: () => $('quickReply').focus() },
+  { id: 'theme', label: '切亮 / 暗', def: 'Ctrl+Shift+D', run: () => toggleTheme() },
+  { id: 'lock', label: '立即锁定', def: 'Ctrl+L', run: () => openLock() },
+  { id: 'help', label: '快捷键与搜索语法', def: 'F1', run: () => openHelp('keys') },
+  { id: 'quit', label: '退出程序', def: 'Ctrl+Q', run: () => quitApp() },
+];
+
+function keyCombo(e) {
+  const named = {
+    Enter: 'Enter', Escape: 'Esc', ' ': 'Space', ArrowUp: 'Up', ArrowDown: 'Down',
+    ArrowLeft: 'Left', ArrowRight: 'Right', Delete: 'Del', Backspace: 'Backspace', Tab: 'Tab',
+  };
+  const parts = [];
+  if (e.ctrlKey || e.metaKey) parts.push('Ctrl');
+  if (e.altKey) parts.push('Alt');
+  if (e.shiftKey) parts.push('Shift');
+  let k = e.key || '';
+  if (!k || ['Control', 'Shift', 'Alt', 'Meta'].includes(k)) return parts.join('+');
+  k = named[k] ?? (k.length === 1 ? k.toUpperCase() : k);
+  parts.push(k);
+  return parts.join('+');
+}
+
+function customKeys() {
+  try {
+    return JSON.parse(state.settings?.keys_json || '{}') ?? {};
+  } catch {
+    return {};
+  }
+}
+
+function keyMap() {
+  const custom = customKeys();
+  const map = new Map();
+  for (const a of KEYACTIONS) map.set(String(custom[a.id] || a.def).toLowerCase(), a);
+  return map;
+}
+
+/* 设置页里的那一列输入框：点住按组合键就记下来，Backspace 恢复默认 */
+function renderKeySettings() {
+  const box = $('sKeys');
+  if (!box) return;
+  const custom = customKeys();
+  box.innerHTML = KEYACTIONS.map((a) => `<div class="crow"><label>${esc(a.label)}</label>
+    <input class="keybox" data-key="${a.id}" readonly value="${esc(custom[a.id] || a.def)}" style="max-width:160px">
+    <span class="sub">默认 ${esc(a.def)}</span></div>`).join('');
+  box.querySelectorAll('.keybox').forEach((el) => {
+    el.addEventListener('keydown', (ev) => {
+      ev.preventDefault();
+      if (ev.key === 'Backspace') {
+        const a = KEYACTIONS.find((x) => x.id === el.dataset.key);
+        el.value = a ? a.def : '';
+        return;
+      }
+      const c = keyCombo(ev);
+      if (c && /[^+]$/.test(c) && !/^(Ctrl|Shift|Alt)$/.test(c)) el.value = c;
+    });
+  });
+}
+
+function collectKeys() {
+  const out = {};
+  document.querySelectorAll('#sKeys .keybox').forEach((el) => {
+    const v = String(el.value || '').trim();
+    const a = KEYACTIONS.find((x) => x.id === el.dataset.key);
+    if (a && v && v !== a.def) out[a.id] = v;
+  });
+  return out;
+}
+
 function bindShortcuts() {
   document.addEventListener('keydown', (e) => {
     const inInput = ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName);
     const ctrl = e.ctrlKey || e.metaKey;
 
-    if (ctrl && e.key.toLowerCase() === 'n') { e.preventDefault(); openCompose(); return; }
-    if (ctrl && e.key.toLowerCase() === 'r') { e.preventDefault(); $('btnSync').click(); return; }
-    if (ctrl && e.key.toLowerCase() === 'f') { e.preventDefault(); $('search').focus(); $('search').select(); return; }
-    if (ctrl && e.key.toLowerCase() === 'd') { e.preventDefault(); $('btnCompose') && toggleTheme(); return; }
-    if (ctrl && e.key === ',') { e.preventDefault(); openSettings(); return; }
-    if (ctrl && e.key.toLowerCase() === 'q') { e.preventDefault(); $('quickReply').focus(); return; }
+    // 先查用户改过的键位表；输入框里只让带 Ctrl / Alt 的组合生效
+    const combo = keyCombo(e);
+    const act = combo && keyMap().get(combo.toLowerCase());
+    if (act && (!inInput || ctrl || e.altKey)) {
+      e.preventDefault();
+      act.run();
+      return;
+    }
     if (inInput) return;
 
     if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); stepRow(1); return; }
     if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); stepRow(-1); return; }
+    // 已读 / 星标 / 删除：直接作用在当前这封（或多选的那几封）上
+    if (e.key.toLowerCase() === 'm') { e.preventDefault(); const ids = curIds(); if (ids.length) markMany(ids, e.shiftKey ? false : true); return; }
+    if (e.key.toLowerCase() === 's' && !e.shiftKey) {
+      e.preventDefault();
+      const ids = curIds();
+      if (!ids.length) return;
+      const on = !(state.current?.flagged);
+      api('set_flagged', { ids, flagged: on }).then(() => {
+        ids.forEach((id) => { const r = state.allRows.find((x) => Number(x.id) === id); if (r) r.flagged = on ? 1 : 0; });
+        if (state.current) state.current.flagged = on ? 1 : 0;
+        renderList();
+        toast(on ? '已加星标' : '已取消星标');
+      }).catch((err) => toast(`星标失败：${err}`));
+      return;
+    }
+    if (e.key === 'Delete') {
+      e.preventDefault();
+      const ids = curIds();
+      if (!ids.length) return;
+      if (!window.confirm(`删除选中的 ${ids.length} 封邮件？`)) return;
+      api('delete_messages', { ids }).then(async () => {
+        state.current = null; state.picked.clear();
+        await loadTree(); await loadRows();
+        toast(`已删除 ${ids.length} 封`);
+      }).catch((err) => toast(`删除失败：${err}`));
+      return;
+    }
     if (e.key === 'Enter') { e.preventDefault(); const r = currentRows()[0]; if (r) selectRow(r); }
   });
 }
@@ -1186,11 +1695,99 @@ function openContextMenu(ev, row) {
       $('listSub').textContent = `已删除 ${done} 封`;
     } catch (e) { $('listSub').textContent = `删除失败：${e}`; }
   }, 'danger']);
+  if (many) {
+    items.push([`删除聚合内所有（${ids.length} 封）`, async () => {
+      if (!window.confirm(`把这一组里的 ${ids.length} 封邮件全部删掉？删的是本地副本，之后不再拉回来。`)) return;
+      try {
+        const done = await api('delete_messages', { ids });
+        state.current = null;
+        if (state.group) state.group.ids = [];
+        await after(() => {});
+        $('listSub').textContent = `已删除聚合内 ${done} 封`;
+      } catch (e) { $('listSub').textContent = `删除失败：${e}`; }
+    }, 'danger']);
+  }
+  items.push('-');
+  items.push(['把当前邮件转成过滤规则…', async () => { await openRuleFrom(row); }]);
+  items.push(['只看这个发件人的邮件', () => {
+    const addr = row.from_addr || (String(row.from_name || '').match(/[\w.+-]+@[\w.-]+/) ?? [''])[0];
+    if (!addr) return toast('这封没解析出发件人地址');
+    setFilter('from', addr, addr);
+  }]);
+  items.push(['按主题关键词筛选…', async () => {
+    const kw = await ask('按主题关键词筛选', '', '列表只剩主题里带这个词的邮件');
+    const v = String(kw ?? '').trim();
+    if (!v) return;
+    setFilter('subject', v, `主题含「${v}」`);
+  }]);
+  items.push(['按这个发件人自动打标签…', async () => {
+    const label = await ask('给这个发件人打什么标签', '', '以后这个地址来的信自动贴这个标签');
+    const name = String(label ?? '').trim();
+    if (!name) return;
+    try {
+      await api('save_rule', {
+        name: `自动标签：${row.from_addr || name}`,
+        conditions: JSON.stringify([{ field: 'from', op: 'contains', value: row.from_addr || '' }]),
+        actions: JSON.stringify([{ type: 'label', value: name }]),
+        matchAll: true,
+      });
+      const hits = (await api('run_rules_on', { id: Number(row.id) })) ?? [];
+      await loadTree(); await loadRows();
+      toast(hits.length ? `规则已建好，这封已贴「${name}」` : '规则已建好（这封没命中）');
+    } catch (e) { toast(`建规则失败：${e}`); }
+  }]);
+  {
+    const low = String(row.labels || '').split(',').map((x) => x.trim()).includes('不重要');
+    items.push([low ? '取消「不重要」' : '标为不重要', async () => {
+      try {
+        const ex = await api('mail_extra', { id: Number(row.id) }).catch(() => null);
+        const mine = String(ex?.labels || '').split(',').map((x) => x.trim()).filter(Boolean);
+        const next = low ? mine.filter((x) => x !== '不重要') : [...mine.filter((x) => x !== '不重要'), '不重要'];
+        await api('set_labels', { id: Number(row.id), labels: next.join(',') });
+        row.labels = next.join(',');
+        renderList();
+        toast(low ? '已取消「不重要」' : '已标为不重要');
+      } catch (e) { toast(`没改成：${e}`); }
+    }]);
+  }
   items.push('-');
   items.push(['翻译', async () => { await selectRow(row); await translateCurrent(row); }]);
   items.push(['朗读', async () => { await selectRow(row); await toggleSpeak(row); }]);
   items.push(['长截图', async () => { await selectRow(row); await exportCurrent(row, 'image'); }]);
   items.push(['导出 PDF', async () => { await selectRow(row); await exportCurrent(row, 'pdf'); }]);
+  items.push(['导出邮件（.eml）…', async () => { await selectRow(row); await exportEml(row); }]);
+  items.push(['打印…', async () => { await selectRow(row); await printCurrent(row); }]);
+  items.push('-');
+  items.push(['加入通讯录', async () => { await addContactFrom(row); }]);
+  items.push(['查看与他的往来邮件', async () => { peerMails(row); }]);
+  items.push('-');
+  items.push(['标签…', async () => {
+    const ex = await api('mail_extra', { id: Number(row.id) }).catch(() => null);
+    const v = await ask('标签', ex?.labels || '', '多个标签用逗号隔开，留空就清掉');
+    if (v === undefined) return;
+    try {
+      await api('set_labels', { id: Number(row.id), labels: String(v).trim() });
+      if (state.current && Number(state.current.id) === Number(row.id)) await openMail(row.id);
+      renderList();
+      toast(v ? '标签已更新' : '标签已清空');
+    } catch (e) { toast(`标签没存上：${e}`); }
+  }]);
+  items.push(['写备注…', async () => {
+    const ex = await api('mail_extra', { id: Number(row.id) }).catch(() => null);
+    const v = await ask('备注', ex?.note || '', '只存在本机，不写进邮件');
+    if (v === undefined) return;
+    try {
+      await api('set_note', { id: Number(row.id), note: String(v) });
+      if (state.current && Number(state.current.id) === Number(row.id)) await openMail(row.id);
+      toast(v ? '备注已保存' : '备注已清空');
+    } catch (e) { toast(`备注没存上：${e}`); }
+  }]);
+  items.push(['稍后处理 / 待办…', async () => {
+    await selectRow(row);
+    const ex = await api('mail_extra', { id: Number(row.id) }).catch(() => null);
+    state.extra = ex;
+    openMore(row);
+  }]);
   items.push('-');
   items.push([many ? '复制这一组的主题' : '复制主题', async () => {
     try {
@@ -1282,12 +1879,94 @@ function showAttachBar(list, m) {
         const path = await api('attachment_path', { id: Number(a.id) });
         if (!path) throw new Error('这个附件还没落盘，先点一下「打开」再传');
         await davUploadFile(path, a.name);
+        $('listSub').textContent = `已上传 ${a.name} 到云附件`;
+        // 普通版的口径：传完把链接写进这封邮件的备注，日后服务器附件过期也能找回
+        if ((state.settings?.cloud_note ?? '1') === '1' && m?.id) {
+          const base = String(state.settings?.webdav_url ?? '').replace(/\/+$/, '');
+          const folder = String(state.settings?.webdav_folder ?? 'KikiMail').replace(/^\/+|\/+$/g, '');
+          if (base) {
+            const url = `${base}/${folder}/${encodeURIComponent(a.name)}`;
+            try {
+              const extra = await api('mail_extra', { id: Number(m.id) });
+              const note = String(extra?.note ?? '');
+              if (!note.includes(url)) {
+                await api('set_note', { id: Number(m.id), note: `${note ? `${note}\n` : ''}${a.name}：${url}` });
+                $('listSub').textContent = `已上传 ${a.name}，链接已写进邮件备注`;
+              }
+            } catch { /* 备注写不上不影响上传 */ }
+          }
+        }
       } catch (e) {
         $('listSub').textContent = `传云失败：${e}`;
       }
     });
-    box.append(open, save, up);
+    const down = document.createElement('button');
+    down.textContent = '取回';
+    down.title = '从云附件取回（服务器上的附件过期了也能拿）';
+    down.addEventListener('click', async () => {
+      try {
+        const dest = await invoke('plugin:dialog|save', {
+          options: { defaultPath: a.name, title: `从云附件取回 ${a.name}` },
+        });
+        if (!dest) return;
+        const msg = await api('dav_download', { name: a.name, saveTo: dest });
+        $('listSub').textContent = msg;
+      } catch (e) {
+        $('listSub').textContent = `取回失败：${e}`;
+      }
+    });
+    box.append(open, save, up, down);
+    // 压缩包补一个「解压」（跟附件中心同一个命令，解出来的东西留在选定目录）
+    if (/\.(zip|tar|gz|tgz|7z|rar)$/i.test(String(a.name || ''))) {
+      const un = document.createElement('button');
+      un.textContent = '解压';
+      un.title = '把这个压缩包解开（取消＝解到临时目录）';
+      un.addEventListener('click', async () => {
+        try {
+          const dir = await invoke('plugin:dialog|open', {
+            options: { directory: true, title: `把 ${a.name} 解压到哪个文件夹（取消＝临时目录）` },
+          }).catch(() => null);
+          const r = await api('extract_attachment', { id: Number(a.id), target: dir || null });
+          $('listSub').textContent = `已解压 ${r.files} 个文件到 ${r.dir}`;
+        } catch (e) {
+          $('listSub').textContent = `解压失败：${e}`;
+        }
+      });
+      box.appendChild(un);
+    }
     bar.appendChild(box);
+  }
+  if (list.length > 1) {
+    const all = document.createElement('button');
+    all.textContent = `全部传云（${list.length}）`;
+    all.title = '把这封邮件的附件挨个传上去，链接一起写进备注';
+    all.addEventListener('click', async () => {
+      let ok = 0;
+      const lines = [];
+      const base = String(state.settings?.webdav_url ?? '').replace(/\/+$/, '');
+      const folder = String(state.settings?.webdav_folder ?? 'KikiMail').replace(/^\/+|\/+$/g, '');
+      for (const a of list) {
+        try {
+          const path = await api('attachment_path', { id: Number(a.id) });
+          if (!path) continue;
+          await api('dav_upload', { localPath: path, name: a.name });
+          ok += 1;
+          if (base) lines.push(`${a.name}：${base}/${folder}/${encodeURIComponent(a.name)}`);
+        } catch { /* 单个失败跳过 */ }
+      }
+      if (lines.length && (state.settings?.cloud_note ?? '1') === '1' && m?.id) {
+        try {
+          const extra = await api('mail_extra', { id: Number(m.id) });
+          const note = String(extra?.note ?? '');
+          const add = lines.filter((l) => !note.includes(l));
+          if (add.length) {
+            await api('set_note', { id: Number(m.id), note: `${note ? `${note}\n` : ''}${add.join('\n')}` });
+          }
+        } catch { /* 备注写不上不影响上传 */ }
+      }
+      $('listSub').textContent = `已上传 ${ok} 个附件到云`;
+    });
+    bar.appendChild(all);
   }
   document.querySelector('.rhead').after(bar);
   void m;
@@ -1319,7 +1998,7 @@ async function deleteMany(ids) {
 }
 
 /* --------------------------------------------------------------- 写信 */
-const compose = { files: [], replyTo: null };
+const compose = { files: [], replyTo: null, pending: null };
 
 function splitAddrs(s) {
   return String(s || '')
@@ -1345,7 +2024,10 @@ function openCompose(init = {}) {
   $('cTo').value = init.to || '';
   $('cCc').value = init.cc || '';
   $('cSubject').value = init.subject || '';
-  $('cBody').value = init.body || '';
+  // 账户资料里配了签名就自动加到正文末尾（跟普通版一样）
+  const sign = String(state.accounts.find((a) => Number(a.id) === Number(sel.value))?.signature ?? '').trim();
+  const baseBody = init.body || '';
+  $('cBody').value = sign ? `${baseBody}\n\n--\n${sign}` : baseBody;
   $('cStatus').textContent = '';
   $('cFiles').textContent = '';
   compose.replyTo = init.replyTo || null;
@@ -1354,6 +2036,8 @@ function openCompose(init = {}) {
 }
 
 function closeCompose() {
+  // 关窗口时如果还在「撤销发送」倒计时里，就当撤销：没发出去的东西不该悄悄发掉
+  if (compose.pending) cancelUndoSend(true);
   $('compose').hidden = true;
   compose.files = [];
   compose.replyTo = null;
@@ -1379,6 +2063,7 @@ async function pickAttachments() {
 }
 
 async function sendCompose() {
+  if (compose.pending) return;          // 正在倒计时，别重复点
   const accountId = Number($('cFrom').value);
   const to = splitAddrs($('cTo').value);
   const cc = splitAddrs($('cCc').value);
@@ -1388,41 +2073,90 @@ async function sendCompose() {
   if (!accountId) { $('cStatus').textContent = '先选一个发件邮箱'; return; }
   if (!to.length) { $('cStatus').textContent = '收件人地址不对'; return; }
   if (!subject) { $('cStatus').textContent = '主题不能空'; return; }
+  if (!raw.trim()) { $('cStatus').textContent = '正文是空的'; return; }
 
   // 写了标签就当 HTML 发，纯文字就按段落转一次，两边都带上
   const isHtml = /<\/?[a-z][\s\S]*>/i.test(raw);
   const bodyHtml = isHtml ? raw : textToHtml(raw);
   const bodyText = isHtml ? raw.replace(/<[^>]+>/g, '') : raw;
+  const payload = {
+    account_id: accountId, to, cc, subject, body_text: bodyText,
+    body_html: bodyHtml, attachments: compose.files.slice(),
+  };
 
-  $('cSend').disabled = true;
+  // 撤销发送：跟普通版一样给几秒后悔时间（设置项 undo_seconds，0＝直接发）
+  const secs = Math.max(0, Math.min(30, Number(state.settings?.undo_seconds ?? 5) || 0));
+  if (secs > 0) {
+    compose.pending = { payload, left: secs, timer: null };
+    $('cSend').classList.add('danger');
+    tickUndoSend();
+    return;
+  }
+  await doSendCompose(payload);
+}
+
+/* 倒计时：按钮上直接写着还剩几秒，点一下就是撤销 */
+function tickUndoSend() {
+  const p = compose.pending;
+  if (!p) return;
+  const btn = $('cSend');
+  if (p.left <= 0) {
+    btn.textContent = '发送中…';
+    doSendCompose(p.payload);
+    return;
+  }
+  btn.textContent = `撤销发送（${p.left}）`;
+  $('cStatus').textContent = `${p.left} 秒后发送，这期间可以点「撤销发送」`;
+  p.left -= 1;
+  p.timer = setTimeout(tickUndoSend, 1000);
+}
+
+function cancelUndoSend(silent = false) {
+  const p = compose.pending;
+  if (!p) return;
+  clearTimeout(p.timer);
+  compose.pending = null;
+  const btn = $('cSend');
+  btn.textContent = '发送';
+  btn.classList.remove('danger');
+  if (!silent) $('cStatus').textContent = '已撤销发送，内容还在，改完可以再点「发送」';
+}
+
+async function doSendCompose(payload) {
+  if (compose.pending) clearTimeout(compose.pending.timer);
+  compose.pending = null;
+  const btn = $('cSend');
+  btn.textContent = '发送';
+  btn.classList.remove('danger');
+  btn.disabled = true;
   $('cStatus').textContent = '正在发送…';
   try {
-    await api('send_mail', {
-      args: {
-        account_id: accountId, to, cc, subject, body_text: bodyText,
-        body_html: bodyHtml, attachments: compose.files.slice(),
-      },
-    });
+    await api('send_mail', { args: payload });
     $('cStatus').textContent = '已发送';
+    // 发送成功提示：列表副标题也留一句，别关掉窗口就什么都没了
+    toast('已发送');
+    if (state.settings?.send_sound !== '0') notifyDesktop('已发送', payload.subject || '（无主题）');
     closeCompose();
-    $('listSub').textContent = '已发送';
   } catch (e) {
     // 服务器原话直接摆出来（554/535 这类错误码对着提示才好排查）
     $('cStatus').textContent = `发送失败：${e}`;
   } finally {
-    $('cSend').disabled = false;
+    btn.disabled = false;
   }
 }
 
 /* 读信页的 回复 / 转发 / 星标 */
 function replyMail(m) {
+  // 「回复时自动引原文」是设置项；关掉就只给一个空正文，直接写就行
+  const quote = state.settings?.reply_quote !== '0'
+    ? `\n\n—— 原邮件 ——\n发件人：${m.from_name || ''} <${m.from_addr || ''}>\n时间：${fmtDate(m.date_ts)}\n\n${m.body_text || ''}`
+    : '';
   openCompose({
     title: '回复',
     accountId: m.account_id,
     to: m.from_addr || '',
     subject: `Re: ${normSubject(m.subject)}`,
-    // 引一段原信，前面留空行给用户写话
-    body: `\n\n—— 原邮件 ——\n发件人：${m.from_name || ''} <${m.from_addr || ''}>\n时间：${fmtDate(m.date_ts)}\n\n${m.body_text || ''}`,
+    body: quote,
     replyTo: m.id,
   });
   // 光标放到最前面，别让用户从引用末尾往上敲
@@ -1624,6 +2358,8 @@ async function saveDraft() {
 function applyTheme() {
   document.body.classList.toggle('dark', state.dark);
   document.body.classList.toggle('light', !state.dark);
+  const v = String(state.settings?.theme_variant ?? 'classic');
+  document.body.dataset.variant = ['classic', 'violet', 'teal', 'amber', 'rose'].includes(v) ? v : 'classic';
 }
 
 /* ------------------------------------------------------------------ 规则 */
@@ -1659,6 +2395,366 @@ function openRules() {
 
 function closeRules() {
   $('rulesDlg').hidden = true;
+}
+
+/* ------------------------------------------------------------ 导出 .eml / 打印 */
+async function exportEml(row) {
+  try {
+    const name = await api('eml_name', { id: row.id });
+    const dest = await invoke('plugin:dialog|save', {
+      options: { defaultPath: name, title: '导出邮件', filters: [{ name: '邮件文件', extensions: ['eml'] }] },
+    });
+    if (!dest) return;
+    const msg = await api('export_eml', { id: row.id, dest });
+    toast(msg);
+  } catch (e) {
+    toast(`导出失败：${e}`);
+  }
+}
+
+async function printCurrent(row) {
+  try {
+    toast('正在准备打印页…');
+    const msg = await api('print_mail', { id: row.id });
+    toast(msg);
+  } catch (e) {
+    toast(`打印失败：${e}`);
+  }
+}
+
+/* ------------------------------------------------------------------ 通讯录 */
+async function openContacts() {
+  $('ctSearch').value = '';
+  $('ctStatus').textContent = '双击一行就给这个人写邮件。';
+  $('ctDlg').hidden = false;
+  await loadContacts();
+}
+
+function closeContacts() {
+  $('ctDlg').hidden = true;
+}
+
+async function loadContacts() {
+  const box = $('ctList');
+  const like = $('ctSearch').value.trim();
+  let list = [];
+  try {
+    list = (await api('contacts_list', { like })) || [];
+  } catch (e) {
+    box.innerHTML = `<div class="sub">读通讯录失败：${esc(String(e))}</div>`;
+    return;
+  }
+  if (!list.length) {
+    box.innerHTML = '<div class="empty">还没有联系人。右键邮件 →「加入通讯录」就能存一条。</div>';
+    return;
+  }
+  box.innerHTML = '';
+  for (const c of list) {
+    const row = document.createElement('div');
+    row.className = 'rrow';
+    row.innerHTML = `<b class="rname">${esc(c.name || c.email)}</b>`
+      + `<span class="rtext">${esc(c.name ? c.email : '')}</span><span class="grow"></span>`;
+    row.addEventListener('dblclick', () => {
+      closeContacts();
+      openCompose({ to: c.email });
+    });
+    const del = document.createElement('button');
+    del.className = 'rbtn off';
+    del.textContent = '删除';
+    del.addEventListener('click', async () => {
+      if (!window.confirm(`从通讯录里删掉 ${c.email}？`)) return;
+      await api('contact_delete', { email: c.email });
+      await loadContacts();
+    });
+    row.append(del);
+    box.append(row);
+  }
+}
+
+async function addContactFrom(row) {
+  try {
+    const addr = row?.from_addr || state.current?.from_addr || '';
+    if (!addr) return toast('这封邮件没有发件人地址');
+    const fresh = await api('contact_add', { email: addr, name: row?.from_name || '' });
+    toast(fresh ? `已把 ${addr} 加入通讯录` : `${addr} 已经在通讯录里了`);
+  } catch (e) {
+    toast(`加入失败：${e}`);
+  }
+}
+
+/* 「查看与他的往来邮件」：直接走搜索语法，来件 + 去件一起看 */
+function peerMails(row) {
+  const addr = row?.from_addr || state.current?.from_addr || '';
+  if (!addr) return toast('这封邮件没有发件人地址');
+  // 来件按 from、去件按 to 各查一遍，合成「往来」；这里先用发件人过滤
+  $('search').value = `from:${addr}`;
+  state.q = `from:${addr}`;
+  loadRows().then(() => toast(`已按 ${addr} 过滤（清空搜索框就看全部）`));
+}
+
+/* -------------------------------------------------------------- 备份与恢复 */
+/* 授权登录设置：自己申请的微软客户端 ID，留空＝内置（内置值不显示在界面上） */
+async function openAuthSettings() {
+  $('authDlg').hidden = false;
+  $('auStatus').textContent = '留空＝用内置的（不显示）；想用自己的填自己的客户端 ID';
+  try {
+    const r = await api('oauth_client_get');
+    $('auMs').value = r.custom ? r.value : '';
+    $('auMsState').textContent = r.builtin ? '当前：内置' : '当前：你自己填的';
+  } catch (e) {
+    $('auStatus').textContent = `读设置失败：${e}`;
+  }
+}
+
+/* 真退出：关窗口只是回托盘，这个才结束进程 */
+async function quitApp() {
+  try {
+    await api('app_exit');
+  } catch {
+    const w = window.__TAURI__?.window?.getCurrentWindow?.();
+    if (w?.close) w.close(); else window.close();
+  }
+}
+
+async function openBackup() {
+  $('bkStatus').textContent = '备份只装库和附件，不含账号密码。';
+  $('bkStatus').style.color = '';
+  $('bkDlg').hidden = false;
+  loadBackupSettings();
+}
+
+function closeBackup() {
+  $('bkDlg').hidden = true;
+}
+
+function loadBackupSettings() {
+  const s = state.settings ?? {};
+  $('bkAutoOn').checked = s.backup_auto === '1';
+  $('bkAutoEvery').value = s.backup_every_hours ?? '24';
+  $('bkAutoKeep').value = s.backup_keep ?? '5';
+  const last = Number(s.backup_last ?? 0);
+  const err = s.backup_last_error ?? '';
+  if (err) {
+    $('bkLastInfo').textContent = `上次没成功：${err}`;
+    $('bkLastInfo').style.color = '#d64545';
+  } else if (last) {
+    $('bkLastInfo').textContent = `上次：${new Date(last * 1000).toLocaleString()}　${s.backup_last_name ?? ''}`;
+    $('bkLastInfo').style.color = '';
+  } else {
+    $('bkLastInfo').textContent = '还没传过';
+    $('bkLastInfo').style.color = '';
+  }
+}
+
+async function backupNow() {
+  try {
+    const name = `KikiMail-RS-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.zip`;
+    const dest = await invoke('plugin:dialog|save', {
+      options: { defaultPath: name, title: '备份到', filters: [{ name: '备份包', extensions: ['zip'] }] },
+    });
+    if (!dest) return;
+    $('bkStatus').textContent = '正在打包…';
+    const msg = await api('backup_export', { dest });
+    $('bkStatus').textContent = msg;
+  } catch (e) {
+    $('bkStatus').textContent = `备份失败：${e}`;
+    $('bkStatus').style.color = '#d64545';
+  }
+}
+
+async function restoreNow() {
+  try {
+    const r = await invoke('plugin:dialog|open', {
+      options: { multiple: false, title: '选一个备份包', filters: [{ name: '备份包', extensions: ['zip'] }] },
+    });
+    const src = Array.isArray(r) ? r[0] : r;
+    if (!src) return;
+    let info = null;
+    try {
+      info = await api('backup_peek', { src });
+    } catch (e) {
+      return ($('bkStatus').textContent = `这个包不对：${e}`);
+    }
+    const when = new Date((info.created || 0) * 1000).toLocaleString();
+    if (!window.confirm(`备份打于 ${when}，共 ${info.messages} 封邮件、${info.attachments} 个附件。\n恢复会覆盖当前数据库（旧库会改名留底），继续？`)) return;
+    $('bkStatus').textContent = '正在恢复…';
+    const msg = await api('backup_restore', { src });
+    $('bkStatus').textContent = msg;
+  } catch (e) {
+    $('bkStatus').textContent = `恢复失败：${e}`;
+    $('bkStatus').style.color = '#d64545';
+  }
+}
+
+async function saveBackupSettings() {
+  const every = Math.max(1, Math.min(168, Number($('bkAutoEvery').value.replace(/[^\d]/g, '')) || 24));
+  const keep = Math.max(1, Math.min(30, Number($('bkAutoKeep').value.replace(/[^\d]/g, '')) || 5));
+  const values = {
+    backup_auto: $('bkAutoOn').checked ? '1' : '0',
+    backup_every_hours: String(every),
+    backup_keep: String(keep),
+  };
+  try {
+    await api('set_settings', { values });
+    state.settings = { ...(state.settings ?? {}), ...values };
+    $('bkStatus').textContent = $('bkAutoOn').checked
+      ? `已开启：每 ${every} 小时往云附件目录传一份，云端只留最近 ${keep} 份`
+      : '已关闭自动备份';
+  } catch (e) {
+    $('bkStatus').textContent = `保存失败：${e}`;
+  }
+}
+
+/* 立刻把本地删除推到服务器（不用等下次收信） */
+async function pushDeletesNow() {
+  toast('正在把本地删除推到服务器…');
+  try {
+    const msg = await api('push_deletes', {});
+    toast(msg);
+    await loadTree();
+    await loadRows();
+  } catch (e) {
+    toast(`同步失败：${e}`);
+  }
+}
+
+/* ------------------------------------------------------------------ 启动锁 */
+function openLock() {
+  $('lockDlg').hidden = false;
+  $('lockPin').value = '';
+  $('lockHint').textContent = '输入 PIN 继续';
+  $('lockHint').style.color = '';
+  setTimeout(() => $('lockPin').focus(), 60);
+}
+
+async function submitLock() {
+  const pin = $('lockPin').value;
+  if (!pin) return;
+  try {
+    const ok = await api('pin_check', { pin });
+    if (!ok) {
+      $('lockHint').textContent = 'PIN 不对，再试一次';
+      $('lockHint').style.color = '#d64545';
+      $('lockPin').value = '';
+      return;
+    }
+    $('lockDlg').hidden = true;
+  } catch (e) {
+    $('lockHint').textContent = `校验失败：${e}`;
+  }
+}
+
+async function setPin(on) {
+  try {
+    if (!on) {
+      const old = $('sPinOld').value.trim();
+      if (!old) return toast('取消 PIN 要先填现在的 PIN');
+      await api('pin_clear', { pin: old });
+      $('sPinOld').value = '';
+      $('sPinNew').value = '';
+      toast('启动锁已取消');
+      return;
+    }
+    const p = $('sPinNew').value.trim();
+    if (p.length < 4) return toast('PIN 至少 4 位');
+    await api('pin_set', { pin: p });
+    $('sPinOld').value = '';
+    $('sPinNew').value = '';
+    toast('启动锁已设置，下次启动要输 PIN');
+  } catch (e) {
+    toast(`没设上：${e}`);
+  }
+}
+
+/* ----------------------------------------------------------- 规则包（同前） */
+async function openPacks() {
+  $('pkStatus').textContent = '规则包里的规则改动会在下次更新时被覆盖。';
+  $('pkStatus').style.color = '';
+  $('pkAuto').checked = (state.settings?.rulepacks_auto ?? '1') !== '0';
+  $('packDlg').hidden = false;
+  await loadPacks();
+}
+
+function closePacks() {
+  $('packDlg').hidden = true;
+}
+
+async function loadPacks() {
+  const box = $('pkList');
+  let list = [];
+  try {
+    list = (await api('rulepack_state')) ?? [];
+  } catch (e) {
+    box.innerHTML = `<div class="sub">读规则包失败：${esc(String(e))}</div>`;
+    return;
+  }
+  if (!list.length) {
+    box.innerHTML = '<div class="empty">还没有装任何规则包。点右上角「检查更新」从仓库下载。</div>';
+    return;
+  }
+  box.innerHTML = '';
+  for (const p of list) {
+    const row = document.createElement('div');
+    row.className = 'rrow';
+    const info = [
+      p.version ? `v${p.version}` : '',
+      `${p.count} 条`,
+      p.enabled !== p.count ? `启用 ${p.enabled} 条` : '',
+      p.error ? `上次失败：${p.error}` : '',
+    ].filter(Boolean).join('　');
+    row.innerHTML = `<b class="rname">${esc(p.name || p.id)}</b>`
+      + `<span class="rtext">${esc((p.desc ? p.desc + '　' : '') + info)}</span>`
+      + '<span class="grow"></span>';
+    const on = p.count > 0 && p.enabled > 0;
+    const tog = document.createElement('button');
+    tog.className = 'rbtn' + (on ? '' : ' off');
+    tog.textContent = on ? '已启用' : '已停用';
+    tog.addEventListener('click', async () => {
+      try {
+        const n = await api('rulepack_toggle', { id: p.id, enabled: !on });
+        toast(`${on ? '已停用' : '已启用'} ${n} 条（${p.name || p.id}）`);
+        await loadPacks();
+      } catch (e) {
+        toast(`改动失败：${e}`);
+      }
+    });
+    row.append(tog);
+    box.append(row);
+  }
+}
+
+async function syncPacks() {
+  $('pkStatus').textContent = '正在从仓库拉规则包…';
+  $('pkStatus').style.color = '';
+  $('pkSync').disabled = true;
+  try {
+    const r = (await api('rulepack_sync')) ?? {};
+    if (!r.ok) {
+      $('pkStatus').textContent = `没拉到：${r.error || '网络不可用'}（已装的规则照常生效）`;
+      $('pkStatus').style.color = '#d64545';
+    } else {
+      const bad = (r.packs ?? []).filter((p) => p.error);
+      $('pkStatus').textContent = `已更新 ${(r.packs ?? []).length - bad.length} 个包，共 ${r.total_rules ?? 0} 条规则`
+        + (r.source ? `（源：${r.source}）` : '')
+        + (bad.length ? `；${bad.length} 个失败` : '');
+    }
+    await loadPacks();
+  } catch (e) {
+    $('pkStatus').textContent = `没拉到：${e}`;
+    $('pkStatus').style.color = '#d64545';
+  } finally {
+    $('pkSync').disabled = false;
+  }
+}
+
+async function setPacksAuto(on) {
+  try {
+    await api('set_settings', { values: { rulepacks_auto: on ? '1' : '0' } });
+    state.settings = { ...(state.settings ?? {}), rulepacks_auto: on ? '1' : '0' };
+    toast(on ? '规则包会自动更新' : '不再自动更新规则包');
+  } catch (e) {
+    toast(`没设上：${e}`);
+  }
 }
 
 async function loadRules() {
@@ -1790,6 +2886,7 @@ function bind() {
       clearQuick();
       el.classList.add('on');
       closeGroup(true);
+      state.filter = null;
       state.scope = { kind: 'view', id: el.dataset.scope };
       state.current = null;
       renderSidebar();
@@ -1797,12 +2894,44 @@ function bind() {
     });
   });
 
+  /* 列表操作条上的「＋ 新建分类」「⚙ 设置自动分类规则」（跟普通版同一排的两个小按钮） */
+  $('btnCatAdd')?.addEventListener('click', () => { newLabelForPicked(); });
+  $('btnCatRule')?.addEventListener('click', () => openRules());
+  /* 「所有邮箱」那行标题：点一下把整片账号列表收起 / 放下（跟普通版的分组标题一样） */
+  $('btnAllMail')?.addEventListener('click', () => {
+    state.hideAccounts = !state.hideAccounts;
+    renderSidebar();
+  });
+
+  /* 展开 / 收起全部账号：手风琴的临时例外，点某个账号名就回到单展开。
+     只绑一次，renderSidebar 只负责改文案（重复绑定会让一次点击 toggle 两回） */
+  const expBtn = $('btnExpandAll');
+  if (expBtn) {
+    if (!expBtn.dataset.bound) {
+      expBtn.dataset.bound = '1';
+      expBtn.addEventListener('click', () => {
+        state.openAll = !state.openAll;
+        if (state.openAll) state.openAcc = null;
+        else state.openAcc = state.accounts.length ? Number(state.accounts[0].id) : null;
+        renderSidebar();
+      });
+    }
+  }
+  renderSidebar();
+
+  /* 标签栏：跟普通版一样把标签排成一列，点了就只看这个标签的邮件（函数在顶层） */
+  renderLabelBar().catch(() => {});
+
   /* -------------------------------------------------------- 写信窗口 */
   $('btnCompose').addEventListener('click', () => openCompose());
   $('cClose').addEventListener('click', closeCompose);
   $('cAttach').addEventListener('click', pickAttachments);
   $('cDraft').addEventListener('click', saveDraft);
-  $('cSend').addEventListener('click', sendCompose);
+  $('cSend').addEventListener('click', () => {
+    // 倒计时里这个按钮就是「撤销发送」，点一下停下；否则才是真发
+    if (compose.pending) cancelUndoSend();
+    else sendCompose();
+  });
   $('compose').addEventListener('click', (e) => {
     if (e.target === $('compose')) closeCompose();      // 点遮罩关掉，不误发
   });
@@ -1852,10 +2981,65 @@ function bind() {
     if (e.target === $('pickDlg')) pickDone(undefined);
   });
 
-  /* -------------------------------------------------------- 过滤规则 */
-  $('btnRules').addEventListener('click', openRules);
+  /* -------------------------------------------------------- 过滤规则（入口在顶部「规则」菜单） */
   $('rClose').addEventListener('click', closeRules);
+  // 规则包：整包更新 / 停用
+  $('pkClose').addEventListener('click', closePacks);
+  $('pkDone').addEventListener('click', closePacks);
+  $('pkSync').addEventListener('click', syncPacks);
+  $('pkAuto').addEventListener('change', () => setPacksAuto($('pkAuto').checked));
+  $('packDlg').addEventListener('click', (e) => { if (e.target === $('packDlg')) closePacks(); });
+
+  // 通讯录 / 备份 / 启动锁
+  $('ctClose').addEventListener('click', closeContacts);
+  $('ctDone').addEventListener('click', closeContacts);
+  $('ctSearch').addEventListener('input', () => {
+    clearTimeout(state.ctTimer);
+    state.ctTimer = setTimeout(loadContacts, 220);
+  });
+  $('ctDlg').addEventListener('click', (e) => { if (e.target === $('ctDlg')) closeContacts(); });
+  $('bkClose').addEventListener('click', closeBackup);
+  $('bkDone').addEventListener('click', closeBackup);
+  $('auClose').addEventListener('click', () => { $('authDlg').hidden = true; });
+  $('auGmailHelp')?.addEventListener('click', () => {
+    api('open_url', { url: 'https://myaccount.google.com/apppasswords' }).catch(() => {});
+    toast('已打开 Google 应用专用密码页（要先开两步验证）');
+  });
+  $('auSave').addEventListener('click', async () => {
+    try {
+      const msg = await api('oauth_client_set', { clientId: $('auMs').value });
+      $('auStatus').textContent = msg;
+      const r = await api('oauth_client_get');
+      $('auMsState').textContent = r.builtin ? '当前：内置' : '当前：你自己填的';
+    } catch (e) {
+      $('auStatus').textContent = `保存失败：${e}`;
+    }
+  });
+  $('bkNow').addEventListener('click', backupNow);
+  $('bkRestore').addEventListener('click', restoreNow);
+  $('bkSave').addEventListener('click', saveBackupSettings);
+  $('bkAutoNow').addEventListener('click', async () => {
+    $('bkStatus').textContent = '正在打备份并上传…';
+    $('bkStatus').style.color = '';
+    try {
+      const msg = await api('backup_auto_now');
+      $('bkStatus').textContent = msg;
+      state.settings = (await api('get_settings')) ?? state.settings;
+      loadBackupSettings();
+    } catch (e) {
+      $('bkStatus').textContent = `传失败：${e}`;
+      $('bkStatus').style.color = '#d64545';
+    }
+  });
+  $('bkDlg').addEventListener('click', (e) => { if (e.target === $('bkDlg')) closeBackup(); });
+  $('sPinSet').addEventListener('click', () => setPin(true));
+  $('sPinOff').addEventListener('click', () => setPin(false));
+  $('lockOk').addEventListener('click', submitLock);
+  $('lockPin').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitLock(); });
   $('rAdd').addEventListener('click', addRule);
+  document.querySelectorAll('#rulesDlg .primary').forEach((b) => {
+    if (!b.id) b.addEventListener('click', closeRules);
+  });
   $('rulesDlg').addEventListener('click', (e) => {
     if (e.target === $('rulesDlg')) closeRules();
   });
@@ -1912,6 +3096,7 @@ function bind() {
   });
 
   bindShortcuts();
+  bindExtra();
 }
 
 /* 快速回复：不带引用原文，发完清空输入框 */
@@ -1951,7 +3136,8 @@ async function main() {
     if (!e.target.closest?.('#ctxMenu')) hideCtxMenu();
   });
   document.addEventListener('contextmenu', (e) => {
-    if (!e.target.closest?.('.row')) hideCtxMenu();
+    // 列表行、侧栏账号、侧栏文件夹各有自己的右键菜单，别在这儿把它们收掉
+    if (!e.target.closest?.('.row, .acc, .folder')) hideCtxMenu();
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideCtxMenu(); });
   window.addEventListener('blur', hideCtxMenu);
@@ -1960,6 +3146,8 @@ async function main() {
   try {
     state.settings = (await api('get_settings')) ?? {};
     applyThemeFromSettings();
+    // 自动显示图片是设置项（默认挡着，防追踪）
+    state.showImages = state.settings?.show_images === '1';
   } catch { /* 浏览器预览里没有设置表，忽略 */ }
   // 收信完成后端会推验证码过来
   try {
@@ -1978,17 +3166,1023 @@ async function main() {
   } catch { /* 没有事件系统就算了 */ }
   await loadTree();
   await loadRows();
+  // 设过启动锁就先挡住：解锁前列表内容也不给看
+  try {
+    if (await api('pin_enabled')) openLock();
+  } catch { /* 读不到就当没设锁 */ }
   // 启动时兜底捞一次最近半小时的验证码（正常收信走 km-codes 事件）
   try {
     const hits = await api('recent_codes', { within: 1800 });
     if (hits?.length) showCode(hits[0]);
   } catch { /* 无 */ }
   state.settings?.sync_on_start === '1' && $('btnSync').click();
+  // 窗口位置/大小恢复 + 自动收信节拍器
+  await restoreWindowState();
+  scheduleAutoSync();
+  let winTimer = null;
+  const bumpWin = () => {
+    clearTimeout(winTimer);
+    winTimer = setTimeout(() => { saveWindowState().catch(() => {}); }, 900);
+  };
+  window.addEventListener('resize', bumpWin);
+  window.addEventListener('beforeunload', () => { saveWindowState().catch(() => {}); });
 }
 
 main().catch((e) => {
   $('list').innerHTML = `<div class="empty">启动失败：${esc(e)}</div>`;
 });
 
+/* =============================================== 顶部菜单栏 / 工具面板 ==== */
+
+/* 状态栏 + 列表副标题同时说一句，省得用户找不到反馈 */
+function toast(text) {
+  const t = String(text ?? '');
+  $('mStatus').textContent = t;
+  $('listSub').textContent = t;
+  const sb = $('sbLeft');
+  if (sb) sb.textContent = t || '就绪';
+}
+
+/* 底部状态栏右边：库里一共多少封、多少未读、版本号（跟普通版那一条口径一致） */
+async function refreshStatus() {
+  const right = $('sbRight');
+  if (!right) return;
+  try {
+    const s = await api('mail_stats');
+    const ver = $('ver')?.textContent?.replace('RS ', 'RS ') ?? 'RS 1.3.1';
+    right.textContent = `全部邮箱 ${s.total} 封（不含已删除）· 未读 ${s.unread} · KikiMail ${ver}`;
+  } catch {
+    right.textContent = '';
+  }
+}
+
+/* 当前要操作的那几封：多选优先，否则当前这封（聚合组算整批） */
+function curIds() {
+  if (state.picked.size) return [...state.picked].map(Number);
+  const c = state.current;
+  if (!c) return [];
+  return (c.ids && c.ids.length ? c.ids : [c.id]).map(Number);
+}
+
+/* 邮件正文里的远程图片：把 src 挪到 data-kmsrc 留占位，点「显示图片」再拉 */
+function stripRemoteImages(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  let count = 0;
+  tpl.content.querySelectorAll('img').forEach((img) => {
+    const src = img.getAttribute('src') || '';
+    if (!src || src.startsWith('data:') || src.startsWith('cid:')) return;
+    img.setAttribute('data-kmsrc', src);
+    img.removeAttribute('src');
+    img.setAttribute('alt', img.getAttribute('alt') || '图片已挡住');
+    img.setAttribute('style',
+      'display:inline-block;min-width:72px;max-width:100%;height:20px;border:1px dashed #9aa4b2;'
+      + 'border-radius:4px;background:#eef1f5');
+    count += 1;
+  });
+  return { html: tpl.innerHTML, count };
+}
+
+function countImages(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  return tpl.content.querySelectorAll('img').length;
+}
+
+/* ------------------------------------------------------------- 菜单内容 */
+function menuDefs() {
+  const ids = curIds();
+  const n = ids.length;
+  const cur = state.current;
+  const flagged = !!cur?.flagged;
+  const syncAllLabel = '全部收取';
+  return {
+    file: [
+      ['写邮件', () => openCompose(), 'Ctrl+N'],
+      ['添加账户…', () => openAcct()],
+      ['查看账户设置…', () => {
+        const accId = state.scope.kind === 'account' ? Number(state.scope.id) : Number(state.accounts[0]?.id);
+        if (!accId) return toast('还没有账户，先添加一个');
+        openAccEdit(accId);
+      }],
+      ['授权登录设置…', () => openAuthSettings()],
+      '-',
+      ['收取当前文件夹', () => $('btnSync').click(), 'Ctrl+R'],
+      [syncAllLabel, () => syncAllFolders(), 'Ctrl+Shift+R'],
+      [`${(state.settings?.sync_paused ?? '0') === '1' ? '✓ ' : ''}暂停自动收信`, async () => {
+        const on = (state.settings?.sync_paused ?? '0') === '1';
+        await api('set_settings', { values: { sync_paused: on ? '0' : '1' } });
+        state.settings = (await api('get_settings')) ?? state.settings;
+        scheduleAutoSync();
+        toast(on ? '已恢复自动收信' : '已暂停自动收信（手动收取不受影响）');
+      }],
+      [`${(state.settings?.autostart ?? '0') === '1' ? '✓ ' : ''}开机自动启动`, async () => {
+        const on = (state.settings?.autostart ?? '0') === '1';
+        try {
+          await applyAutostart(!on);
+          state.settings = { ...(state.settings ?? {}), autostart: on ? '0' : '1' };
+          toast(on ? '已取消开机自启' : '已设为开机自启');
+        } catch (e) {
+          toast(`开机自启没设上：${e}`);
+        }
+      }],
+      '-',
+      ['退出', () => quitApp(), 'Ctrl+Q'],
+    ],
+    mail: [
+      ['回复', () => (cur ? replyMail(cur) : toast('先选一封邮件')), 'Ctrl+R'],
+      ['回复全部', () => (cur ? replyMail(cur, true) : toast('先选一封邮件')), 'Ctrl+Shift+R'],
+      ['转发', () => (cur ? forwardMail(cur) : toast('先选一封邮件')), 'Ctrl+Shift+F'],
+      '-',
+      ['标为已读', () => n ? markMany(ids, true) : toast('先选一封邮件'), 'M'],
+      ['标为未读', () => n ? markMany(ids, false) : toast('先选一封邮件'), 'Shift+M'],
+      [flagged ? '取消星标' : '加星标', async () => {
+        if (!n) return toast('先选一封邮件');
+        await api('set_flagged', { ids, flagged: !flagged });
+        ids.forEach((id) => { const r = state.allRows.find((x) => Number(x.id) === id); if (r) r.flagged = flagged ? 0 : 1; });
+        if (state.current?.id) state.current.flagged = flagged ? 0 : 1;
+        renderList();
+        if (cur) await openMail(cur.id);
+      }, 'S'],
+      '-',
+      ['移动到…', () => n ? moveTo(ids) : toast('先选一封邮件')],
+      ['归档', async () => {
+        if (!n) return toast('先选一封邮件');
+        await api('archive_messages', { ids });
+        state.current = null;
+        await loadTree(); await loadRows();
+        toast(`已归档 ${n} 封`);
+      }],
+      ['删除…', async () => {
+        if (!n) return toast('先选一封邮件');
+        if (!window.confirm(`删除${n > 1 ? `这 ${n} 封` : '这封'}邮件？本地直接删掉，之后再收取也不会拉回来。`)) return;
+        const done = await api('delete_messages', { ids });
+        state.current = null;
+        state.picked.clear();
+        await loadTree(); await loadRows();
+        toast(`已删除 ${done} 封`);
+      }],
+      '-',
+      ['翻译这封', () => cur ? translateCurrent(cur) : toast('先选一封邮件')],
+      ['朗读 / 停止', () => cur ? toggleSpeak(cur) : toast('先选一封邮件')],
+      '-',
+      ['导出 PDF', () => cur ? exportCurrent(cur, 'pdf') : toast('先选一封邮件')],
+      ['导出长截图', () => cur ? exportCurrent(cur, 'image') : toast('先选一封邮件')],
+      ['导出邮件（.eml）…', () => cur ? exportEml(cur) : toast('先选一封邮件')],
+      ['打印…', () => cur ? printCurrent(cur) : toast('先选一封邮件')],
+    ],
+    view: [
+      [`${state.mode === 'none' ? '✓ ' : ''}不聚合`, () => setGroupMode('none'), ''],
+      [`${state.mode === 'sender' ? '✓ ' : ''}按发件人聚合`, () => setGroupMode('sender'), ''],
+      [`${state.mode === 'thread' ? '✓ ' : ''}按会话聚合`, () => setGroupMode('thread'), ''],
+      '-',
+      ['刷新列表', async () => { await loadTree(); await loadRows(); toast('已刷新'); }, 'F5'],
+      ['整程序切亮 / 暗', () => toggleTheme(), 'Ctrl+Shift+D'],
+      [`${state.readerDark === null ? '✓ ' : ''}读信区跟随全局主题`, () => {
+        state.readerDark = null;
+        if (state.current) openMail(state.current.id);
+        toast('读信区已跟随全局');
+      }],
+      [`${state.readerDark === true ? '✓ ' : ''}读信区固定暗色`, () => {
+        state.readerDark = true;
+        if (state.current) openMail(state.current.id);
+        toast('读信区固定暗色');
+      }],
+      [`${state.readerDark === false ? '✓ ' : ''}读信区固定亮色`, () => {
+        state.readerDark = false;
+        if (state.current) openMail(state.current.id);
+        toast('读信区固定亮色');
+      }],
+    ],
+    tools: [
+      ['附件中心…', () => openAttCenter()],
+      ['标签管理…', () => openLabMgr()],
+      ['过滤规则…', () => openRules()],
+      ['规则包…', () => openPacks()],
+      ['通讯录…', () => openContacts()],
+      ['备份与恢复…', () => openBackup()],
+      ['把本地删除同步到服务器', () => pushDeletesNow()],
+      ['云附件空间…', () => openDav()],
+      ['打开待办附件目录', () => openTodoDir()],
+      ['恢复隐藏文件夹…', () => restoreHiddenFolders()],
+      ['立即锁定', () => openLock(), 'Ctrl+L'],
+      ['链接安全检查', () => cur ? scanLinks(cur) : toast('先选一封邮件')],
+      '-',
+      ['清空「最近查看」记录', async () => {
+        const done = await api('clear_recent');
+        if (state.scope.kind === 'view' && state.scope.id === 'recent_all') await loadRows();
+        toast(`已清空 ${done} 条最近查看记录`);
+      }],
+      '-',
+      ['系统设置…', () => openSettings(), 'Ctrl+,'],
+    ],
+    help: [
+      ['快捷键与搜索语法…', () => openHelp('keys')],
+      ['关于 RS版', () => openHelp('about')],
+    ],
+  };
+}
+
+/* 把「待办」邮件里已落盘的附件拷到一个固定目录，然后用资源管理器打开 */
+async function openTodoDir() {
+  try {
+    const dir = await api('collect_todo_attachments');
+    await api('open_path', { path: dir });
+    toast('已打开待办附件目录');
+  } catch (e) {
+    toast(`打不开：${e}`);
+  }
+}
+
+function setGroupMode(mode) {
+  state.mode = mode;
+  const label = { none: '关', sender: '按发件人', thread: '按会话' }[mode];
+  $('btnGroup').textContent = `聚合：${label}`;
+  closeGroup(true);
+  renderList();
+}
+
+/* 全部收取：每个账号的收件箱都拉一遍（挨个来，别把连接挤爆） */
+async function syncAllFolders() {
+  const boxes = state.folders.filter((f) => f.role === 'inbox');
+  if (!boxes.length) return toast('还没有账号');
+  for (const f of boxes) {
+    toast(`正在收取 ${f.display || f.name}…`);
+    try {
+      const r = await api('sync_folder', { folderId: Number(f.id) });
+      if (r) $('mStatus').textContent = `${f.display || f.name}：${r}`;
+    } catch (e) {
+      toast(`${f.display || f.name} 收取失败：${e}`);
+    }
+  }
+  await loadTree();
+  if (state.scope.id) await loadRows();
+  toast('全部收取完成');
+}
+
+/* 菜单下拉：点菜单名弹，挪到别的菜单名上换内容，点别处收起来 */
+let menuOpen = null;
+
+function hideMenu() {
+  document.getElementById('mDrop')?.remove();
+  document.querySelectorAll('.menubar .mitem.on').forEach((x) => x.classList.remove('on'));
+  menuOpen = null;
+}
+
+function showMenu(name, anchorEl) {
+  hideMenu();
+  const defs = menuDefs()[name] ?? [];
+  const d = document.createElement('div');
+  d.className = 'mdrop';
+  d.id = 'mDrop';
+  for (const it of defs) {
+    if (it === '-') {
+      const s = document.createElement('div');
+      s.className = 'msep';
+      d.appendChild(s);
+      continue;
+    }
+    const [label, fn, key] = it;
+    const b = document.createElement('button');
+    const l = document.createElement('span');
+    l.textContent = label;
+    b.appendChild(l);
+    if (key) {
+      const k = document.createElement('span');
+      k.className = 'k';
+      k.textContent = key;
+      b.appendChild(k);
+    }
+    b.addEventListener('click', async () => {
+      hideMenu();
+      try {
+        await fn();
+      } catch (e) {
+        toast(`操作失败：${e}`);
+      }
+    });
+    d.appendChild(b);
+  }
+  document.body.appendChild(d);
+  const r = anchorEl.getBoundingClientRect();
+  d.style.left = `${Math.max(6, Math.min(r.left, window.innerWidth - d.offsetWidth - 8))}px`;
+  d.style.top = `${r.bottom + 3}px`;
+  anchorEl.classList.add('on');
+  menuOpen = name;
+}
+
+/* --------------------------------------------------------- 附件中心 */
+async function openAttCenter() {
+  $('attDlg').hidden = false;
+  await loadAttachments();
+}
+
+async function loadAttachments() {
+  const q = $('attSearch').value.trim();
+  $('attList').innerHTML = '<div class="sub">正在读附件…</div>';
+  let list = [];
+  try {
+    list = (await api('attachments_all', { q, limit: 300 })) ?? [];
+  } catch (e) {
+    $('attList').innerHTML = `<div class="sub">读附件失败：${esc(e)}</div>`;
+    return;
+  }
+  if (!list.length) {
+    $('attList').innerHTML = `<div class="sub">${q ? '没有匹配的附件' : '还没有收到带附件的邮件'}</div>`;
+    $('attStatus').textContent = '附件都在本机，双击行直接打开。';
+    return;
+  }
+  $('attList').innerHTML = list.map((a) => `
+    <div class="attrow" data-id="${a.id}" data-mid="${a.message_id}">
+      <span class="an">${esc(a.name || '（无名附件）')}</span>
+      <span class="as">${fmtSize(a.size)}</span>
+      <span class="grow"></span>
+      <span class="at" title="${esc(a.subject)}">${esc(a.subject || '（无主题）')}</span>
+      <span class="as">${esc(a.from_name || a.from_addr)}</span>
+      <span class="as">${fmtDate(a.date_ts)}</span>
+      <button class="ghost" data-act="open">打开</button>
+      <button class="ghost" data-act="save">另存…</button>
+      <button class="ghost" data-act="extract">解压…</button>
+      <button class="ghost" data-act="goto">看邮件</button>
+    </div>`).join('');
+  $('attStatus').textContent = `${list.length} 个附件 · 双击行直接打开`;
+}
+
+async function attAction(act, id, mid) {
+  try {
+    if (act === 'open') {
+      await api('open_attachment', { id });
+      $('attStatus').textContent = '已交给系统打开';
+    } else if (act === 'save') {
+      const path = await api('attachment_path', { id });
+      const name = String(path).split(/[\\/]/).pop();
+      const dest = await invoke('plugin:dialog|save', { options: { defaultPath: name, title: '附件另存为' } });
+      if (!dest) return;
+      await api('save_attachment', { id, dest });
+      $('attStatus').textContent = '已另存';
+    } else if (act === 'extract') {
+      const dir = await invoke('plugin:dialog|open', {
+        options: { directory: true, title: '把附件解压到哪个文件夹（取消＝解到临时目录）' },
+      }).catch(() => null);
+      const r = await api('extract_attachment', { id, target: dir || null });
+      $('attStatus').textContent = `已解压 ${r.files} 个文件到 ${r.dir}`;
+      toast(`解压完成：${r.files} 个文件`);
+    } else if (act === 'goto') {
+      $('attDlg').hidden = true;
+      const row = state.allRows.find((r) => Number(r.id) === Number(mid));
+      if (row) await selectRow(row); else await openMail(mid);
+    }
+  } catch (e) {
+    $('attStatus').textContent = `操作失败：${e}`;
+  }
+}
+
+/* --------------------------------------------------------- 把邮件转成规则 */
+async function openRuleFrom(row) {
+  const addr = String(row.from_addr || row.from_name || '').trim();
+  $('ruName').value = addr ? `发件人 ${addr}` : '按主题过滤';
+  $('ruField').value = addr ? 'from' : 'subject';
+  $('ruValue').value = addr || String(row.subject || '').slice(0, 40);
+  $('ruAct').value = 'label';
+  $('ruActValue').value = '';
+  $('ruStatus').textContent = '保存后先拿现有邮件试一遍，命中的会立刻照做。';
+  $('ruleDlg').hidden = false;
+  setTimeout(() => { $('ruValue').focus(); $('ruValue').select(); }, 40);
+}
+
+async function saveRuleFrom() {
+  const name = $('ruName').value.trim();
+  const field = $('ruField').value;
+  const value = $('ruValue').value.trim();
+  const act = $('ruAct').value;
+  const actValue = $('ruActValue').value.trim();
+  if (!value) { $('ruStatus').textContent = '关键词不能空着'; return; }
+  if ((act === 'label' || act === 'move') && !actValue) {
+    $('ruStatus').textContent = act === 'label' ? '加标签要写标签名' : '移动要写目标文件夹名';
+    return;
+  }
+  const conditions = JSON.stringify([{ field, op: 'contains', value }]);
+  const actions = JSON.stringify(act === 'mark_read' || act === 'star' ? [{ type: act }] : [{ type: act, value: actValue }]);
+  try {
+    $('ruStatus').textContent = '正在保存…';
+    const id = await api('save_rule', {
+      name: name || `规则 ${value}`, conditions, actions, matchAll: true,
+    });
+    const done = await api('run_rules_on', { id }).catch(() => []);
+    $('ruleDlg').hidden = true;
+    await loadTree();
+    await loadRows();
+    toast(`规则已保存${Array.isArray(done) && done.length ? `，已按它处理 ${done.length} 封` : ''}`);
+  } catch (e) {
+    $('ruStatus').textContent = `保存失败：${e}`;
+  }
+}
+
+/* --------------------------------------------------------- 标签管理 */
+async function openLabMgr() {
+  $('labDlg').hidden = false;
+  await loadLabels();
+}
+
+async function loadLabels() {
+  $('labList').innerHTML = '<div class="sub">正在读标签…</div>';
+  let list = [];
+  try {
+    list = (await api('labels_list')) ?? [];
+  } catch (e) {
+    $('labList').innerHTML = `<div class="sub">读标签失败：${esc(e)}</div>`;
+    return;
+  }
+  if (!list.length) {
+    $('labList').innerHTML = '<div class="sub">还没有标签。右键任意邮件 →「标签…」就能新建一个。</div>';
+    return;
+  }
+  $('labList').innerHTML = list.map((x) => `
+    <div class="labrow" data-label="${esc(x.label)}">
+      <span class="ln">${esc(x.label)}</span>
+      <span class="lc">${x.count} 封</span>
+      <span class="grow"></span>
+      <button class="ghost" data-act="rename">改名…</button>
+      <button class="ghost" data-act="del">删掉</button>
+    </div>`).join('');
+}
+
+/* 标签管理里的「新建标签…」：给当前选中的邮件贴一个新标签 */
+async function newLabelForPicked() {
+  const ids = curIds();
+  if (!ids.length) {
+    $('labStatus').textContent = '先在列表里选中一封邮件，再新建标签';
+    return;
+  }
+  const name = await ask('新建标签', '', '标签名，例如「账单」；建好后贴到选中的邮件上');
+  const label = String(name ?? '').trim();
+  if (!label) return;
+  let n = 0;
+  try {
+    for (const id of ids) {
+      const ex = await api('mail_extra', { id }).catch(() => null);
+      const mine = String(ex?.labels || '').split(',').map((x) => x.trim()).filter(Boolean);
+      if (mine.includes(label)) continue;
+      mine.push(label);
+      await api('set_labels', { id, labels: mine.join(',') });
+      n += 1;
+    }
+    await loadLabels();
+    await loadRows();
+    $('labStatus').textContent = n
+      ? `已给 ${n} 封邮件贴上「${label}」`
+      : `这些邮件已经有「${label}」了`;
+  } catch (e) {
+    $('labStatus').textContent = `新建标签失败：${e}`;
+  }
+}
+
+async function labAction(act, label) {  try {
+    if (act === 'rename') {
+      const to = await ask(`标签「${label}」改成`, label, '留空等于删掉这个标签');
+      if (to === undefined) return;
+      const n = await api('label_rename', { from: label, to: String(to).trim() });
+      await loadLabels();
+      await loadRows();
+      $('labStatus').textContent = `已改 ${n} 封邮件上的标签`;
+    } else if (act === 'del') {
+      if (!window.confirm(`把「${label}」这个标签从所有邮件上摘掉？邮件本身不动。`)) return;
+      const n = await api('label_delete', { name: label });
+      await loadLabels();
+      await loadRows();
+      $('labStatus').textContent = `已从 ${n} 封邮件上摘掉`;
+    }
+  } catch (e) {
+    $('labStatus').textContent = `操作失败：${e}`;
+  }
+}
+
+/* --------------------------------------------------------- 帮助 / 关于 */
+/* 快捷键说明：前面那几条读当前设置（用户改过就显示改后的），单键动作固定 */
+function shortcutRows() {
+  const custom = customKeys();
+  const rows = KEYACTIONS.map((a) => [a.label, String(custom[a.id] || a.def).replace(/\+/g, ' + ')]);
+  return rows.concat([
+    ['下一封 / 上一封', '↓ / ↑ 或 J / K'],
+    ['标为已读 / 未读', 'M / Shift + M'],
+    ['加星标', 'S'],
+    ['删除', 'Delete'],
+    ['多选', 'Ctrl 点行；Shift 点选一段'],
+    ['改键位', '设置 → 快捷键'],
+  ]);
+}
+
+const SEARCH_SYNTAX = [
+  ['from:张工', '发件人里含「张工」'],
+  ['to:me@x.com', '收件人里含这个地址'],
+  ['subject:环网', '主题里含「环网」'],
+  ['has:attachment', '只看带附件的'],
+  ['is:unread / is:read', '未读 / 已读'],
+  ['is:flagged', '只看红旗'],
+  ['label:账单', '带这个标签的'],
+  ['before:2026-01-01 / after:2026-06-01', '按日期卡范围'],
+  ['body:续费', '正文里含这个词'],
+  ['上面几条用空格连起来', '就是「并且」'],
+];
+
+function openHelp(kind) {
+  if (kind === 'keys') {
+    $('helpTitle').textContent = '快捷键与搜索语法';
+    $('helpBody').innerHTML = `
+      <h4>快捷键</h4>
+      ${shortcutRows().map(([k, v]) => `<div class="row2"><span>${esc(k)}</span><span class="k">${esc(v)}</span></div>`).join('')}
+      <h4>搜索语法（直接写在搜索框里）</h4>
+      ${SEARCH_SYNTAX.map(([k, v]) => `<div class="row2"><code>${esc(k)}</code><span class="k">${esc(v)}</span></div>`).join('')}`;
+    $('helpStatus').textContent = '搜索是全库的，跨账号跨文件夹。';
+  } else {
+    $('helpTitle').textContent = '关于';
+    $('helpBody').innerHTML = `
+      <h4>奇奇邮 KikiMail · RS版 ${esc($('ver').textContent.replace(/^RS\s*/, ''))}</h4>
+      <div>一个本地优先的多账户邮件客户端：IMAP 收信、SMTP 发信、SQLite 存本地，界面跑在 Tauri + WebView2 上，核心是纯 Rust。</div>
+      <h4>和普通版的区别</h4>
+      <div>普通版是 PyQt6 写的（同一个仓库的 kikimail 目录），RS版把后端整套换成了 Rust，两家数据各存各的，互不影响。</div>
+      <h4>数据在哪</h4>
+      <div>数据库、附件、导出的长截图和 PDF 都在本机 <code>%APPDATA%\\KikiMail-RS</code> 下，不上传任何服务器（云附件除外，那是你自己填的 WebDAV）。</div>
+      <h4>已知限制</h4>
+      <div>Windows 通知的发送者名字显示为系统默认，这是没注册 AppUserModelID 的缘故，不影响收信。</div>`;
+    $('helpStatus').textContent = 'RS版是 Tauri 2 + 纯 Rust 的复刻版，功能按普通版对齐。';
+  }
+  $('helpDlg').hidden = false;
+}
+
+/* --------------------------------------------------------- 待办到点提醒 */
+function notifyDesktop(title, body) {
+  try {
+    invoke?.('plugin:notification|notify', { options: { title, body } });
+  } catch { /* 没装通知插件就只弹界面提示 */ }
+  toast(`${title}：${body}`);
+}
+
+async function checkDueTodos() {
+  if (state.settings?.todo_remind === '0') return;
+  let list = [];
+  try {
+    list = (await api('due_todos', { within: 60, limit: 20 })) ?? [];
+  } catch { return; }
+  for (const t of list) {
+    const id = Number(t.id);
+    if (state.todoNotified.has(id)) continue;
+    state.todoNotified.add(id);
+    notifyDesktop('待办到点', (t.subject || '（无主题）').slice(0, 80));
+  }
+}
+
+/* ------------------------------------------------------- 账户 / 文件夹管理 */
+
+/* 侧栏账号行上右键：收这个账号、编辑、新建文件夹、删账号 */
+function openAccountMenu(ev, accId) {
+  const acc = state.accounts.find((a) => Number(a.id) === Number(accId));
+  if (!acc) return;
+  const inbox = state.folders.find((f) => Number(f.account_id) === Number(accId) && f.role === 'inbox');
+  showCtxMenu(ev, [
+    ['收取这个账号', async () => {
+      if (!inbox) return toast('这个账号没有收件箱');
+      toast('正在收取…');
+      try {
+        const r = await api('sync_folder', { folderId: Number(inbox.id) });
+        await loadTree();
+        if (state.scope.id) await loadRows();
+        toast(r || '收完了');
+      } catch (e) { toast(`收取失败：${e}`); }
+    }],
+    ['编辑账户…', () => openAccEdit(Number(acc.id))],
+    ['修改备注名…', async () => {
+      const v = await ask('这个账号叫什么', acc.display_name && acc.display_name !== acc.email ? acc.display_name : '', '随便起个名，比如「工作 · 主号」。留空＝跟邮箱地址一样');
+      if (v === undefined) return;
+      try {
+        await api('account_update', {
+          id: Number(acc.id),
+          displayName: String(v).trim() || acc.email,
+          color: acc.color || '#2f6fed',
+          signature: acc.signature || '',
+          syncDays: Number(acc.sync_days ?? 30),
+        });
+        await loadTree();
+        toast('备注名已改');
+      } catch (e) { toast(`改名失败：${e}`); }
+    }],
+    ['收取历史邮件…', async () => {
+      if (!inbox) return toast('这个账号没有收件箱');
+      const v = await ask('拉多少历史', String(acc.sync_days ?? 30), '写天数，比如 365（只往回收，不会删信）');
+      if (v === undefined) return;
+      const days = Number(String(v).trim());
+      if (!days || days < 1) return toast('天数写得不对');
+      try {
+        await api('account_update', {
+          id: Number(acc.id),
+          displayName: acc.display_name || acc.email,
+          color: acc.color || '#2f6fed',
+          signature: acc.signature || '',
+          syncDays: days,
+        });
+        toast(`已设为回 ${days} 天，正在收取…`);
+        const r = await api('sync_folder', { folderId: Number(inbox.id) });
+        await loadTree();
+        if (state.scope.id) await loadRows();
+        toast(r || '收完了');
+      } catch (e) { toast(`收取失败：${e}`); }
+    }],
+    ['把本地删除同步到服务器', () => pushDeletesNow()],
+    '-',
+    ['上移', () => moveAccount(Number(acc.id), -1)],
+    ['下移', () => moveAccount(Number(acc.id), 1)],
+    '-',
+    ['复制邮箱地址', async () => {
+      try { await navigator.clipboard.writeText(acc.email); toast('邮箱地址已复制'); }
+      catch { toast('复制没成功，手动选一下'); }
+    }],
+    '-',
+    ['新建文件夹…', () => newFolder(Number(acc.id))],
+    ['邮件批量删除…', async () => {
+      const rows = (await api('messages', { folderId: Number(inbox?.id ?? 0), limit: 500 })) ?? [];
+      const seenOnly = await pick(`删哪些（收件箱 ${rows.length} 封）`, [
+        ['只删已读的', 'read'],
+        ['删 30 天以前的', 'old30'],
+        ['整个收件箱全删', 'all'],
+      ]);
+      if (!seenOnly) return;
+      let ids = rows.map((r) => Number(r.id));
+      if (seenOnly === 'read') ids = rows.filter((r) => r.seen).map((r) => Number(r.id));
+      if (seenOnly === 'old30') {
+        const cut = Math.floor(Date.now() / 1000) - 30 * 86400;
+        ids = rows.filter((r) => Number(r.date_ts) < cut).map((r) => Number(r.id));
+      }
+      if (!ids.length) return toast('没有符合条件的邮件');
+      if (!window.confirm(`确认删除 ${ids.length} 封？本地删掉，服务器上的不动。`)) return;
+      await api('delete_messages', { ids });
+      await loadTree(); await loadRows();
+      toast(`已删除 ${ids.length} 封`);
+    }],
+    '-',
+    ['删除这个账号…', async () => {
+      if (!window.confirm(`删除账号「${acc.email}」？\n这个账号在本地收下来的邮件、文件夹、附件都会一起清掉，服务器上的邮件不动。`)) return;
+      try {
+        const n = await api('account_delete', { id: Number(acc.id) });
+        state.current = null;
+        state.openAcc = null;
+        await loadTree();
+        await loadRows();
+        toast(`账号已删除（连 ${n} 封本地邮件一起清了）`);
+      } catch (e) { toast(`删除失败：${e}`); }
+    }],
+  ], acc.email);
+}
+
+/* 账号上下移动：写进 settings 的 account_order，下次启动还是这个顺序 */
+async function moveAccount(id, dir) {
+  const order = state.accounts.map((a) => Number(a.id));
+  const i = order.indexOf(Number(id));
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= order.length) return;
+  const tmp = order[i];
+  order[i] = order[j];
+  order[j] = tmp;
+  try {
+    await api('set_account_order', { ids: order });
+    await loadTree();
+    toast('顺序已保存');
+  } catch (e) { toast(`改顺序失败：${e}`); }
+}
+
+/* 侧栏文件夹行上右键：收这个夹、全标已读、本机隐藏、删文件夹 */
+function openFolderMenu(ev, fid) {
+  const f = state.folders.find((x) => Number(x.id) === Number(fid));
+  if (!f) return;
+  const sys = ['inbox', 'sent', 'drafts', 'trash', 'junk'].includes(f.role);
+  showCtxMenu(ev, [
+    ['收取这个文件夹', async () => {
+      toast('正在收取…');
+      try {
+        const r = await api('sync_folder', { folderId: Number(fid) });
+        await loadTree();
+        if (state.scope.kind === 'folder' && Number(state.scope.id) === Number(fid)) await loadRows();
+        toast(r || '收完了');
+      } catch (e) { toast(`收取失败：${e}`); }
+    }],
+    ['全标已读', async () => {
+      const rows = (await api('messages', { folderId: Number(fid), limit: 500 })) ?? [];
+      if (!rows.length) return toast('这个文件夹里没有邮件');
+      await api('mark_seen', { ids: rows.map((r) => Number(r.id)), seen: true });
+      await loadTree();
+      if (state.scope.kind === 'folder' && Number(state.scope.id) === Number(fid)) await loadRows();
+      toast(`已标已读 ${rows.length} 封`);
+    }],
+    '-',
+    ['邮件批量删除…', async () => {
+      const rows = (await api('messages', { folderId: Number(fid), limit: 500 })) ?? [];
+      if (!rows.length) return toast('这个文件夹里没有邮件');
+      const how = await pick(`删哪些（这里 ${rows.length} 封）`, [
+        ['只删已读的', 'read'],
+        ['删 30 天以前的', 'old30'],
+        ['全部删掉', 'all'],
+      ]);
+      if (!how) return;
+      let ids = rows.map((r) => Number(r.id));
+      if (how === 'read') ids = rows.filter((r) => r.seen).map((r) => Number(r.id));
+      if (how === 'old30') {
+        const cut = Math.floor(Date.now() / 1000) - 30 * 86400;
+        ids = rows.filter((r) => Number(r.date_ts) < cut).map((r) => Number(r.id));
+      }
+      if (!ids.length) return toast('没有符合条件的邮件');
+      if (!window.confirm(`确认删除 ${ids.length} 封？本地删掉，服务器上的不动（工具 → 把本地删除同步到服务器 才会推上去）。`)) return;
+      await api('delete_messages', { ids });
+      await loadTree();
+      if (state.scope.kind === 'folder' && Number(state.scope.id) === Number(fid)) await loadRows();
+      toast(`已删除 ${ids.length} 封`);
+    }],
+    ['执行自动分类规则', async () => {
+      const rows = (await api('messages', { folderId: Number(fid), limit: 500 })) ?? [];
+      if (!rows.length) return toast('这个文件夹里没有邮件');
+      let hits = 0;
+      for (const r of rows) {
+        try {
+          const done = await api('run_rules_on', { id: Number(r.id) });
+          hits += (done ?? []).length;
+        } catch { /* 单封失败不影响其它 */ }
+      }
+      await loadTree();
+      if (state.scope.kind === 'folder' && Number(state.scope.id) === Number(fid)) await loadRows();
+      toast(hits ? `规则命中 ${hits} 次` : '这一批没有命中任何规则');
+    }],
+    '-',
+    ['在这个文件夹下新建子文件夹…', async () => {
+      const sub = await ask('子文件夹叫什么', '', `会建在「${f.display || f.name}」下面（服务器上也一样）`);
+      const name = String(sub ?? '').trim();
+      if (!name) return;
+      try {
+        const full = `${f.name}/${name}`;
+        const id = await api('folder_create', { accountId: Number(f.account_id), name: full, display: name });
+        await loadTree();
+        selectFolder(Number(id));
+        toast(`已建好「${name}」`);
+      } catch (e) { toast(`建不了：${e}`); }
+    }],
+    ['设置自动分类规则…', () => openRules()],
+    '-',
+    ['只在本机隐藏', () => hideFolders([Number(fid)])],
+    ...(sys ? [] : [['删除文件夹…', async () => {
+      if (!window.confirm(`删除文件夹「${f.display || f.name}」？\n服务器上的这个目录和里面的邮件都会被删掉。`)) return;
+      try {
+        const n = await api('folder_delete', { folderId: Number(fid) });
+        if (state.scope.kind === 'folder' && Number(state.scope.id) === Number(fid)) { state.scope = { kind: 'view', id: 'inbox_all' }; }
+        await loadTree();
+        await loadRows();
+        toast(`文件夹已删除（本地连带 ${n} 封邮件）`);
+      } catch (e) { toast(`删除失败：${e}`); }
+    }, 'danger']]),
+  ], f.display || f.name);
+}
+
+/* 隐藏文件夹：只是界面不显示，写进 settings 的 hidden_folders */
+async function hideFolders(ids) {
+  const cur = hiddenFolders();
+  ids.forEach((id) => cur.add(Number(id)));
+  const list = [...cur].join(',');
+  try {
+    await api('set_settings', { values: { hidden_folders: list } });
+    state.settings = { ...(state.settings ?? {}), hidden_folders: list };
+    await loadTree();
+    toast('已在本机隐藏（工具 → 恢复隐藏文件夹 能找回）');
+  } catch (e) { toast(`隐藏失败：${e}`); }
+}
+
+/* 恢复隐藏文件夹：把隐藏清单列出来，点哪个恢复哪个 */
+async function restoreHiddenFolders() {
+  const cur = hiddenFolders();
+  if (!cur.size) return toast('现在没有被隐藏的文件夹');
+  const items = [...cur].map((id) => {
+    const f = state.folders.find((x) => Number(x.id) === Number(id));
+    const acc = state.accounts.find((a) => Number(a.id) === Number(f?.account_id));
+    return [`${f ? (f.display || f.name) : `（已不存在 #${id}）`} · ${acc?.email ?? ''}`, Number(id)];
+  });
+  const pickId = await pick('恢复哪个文件夹', items);
+  if (pickId === undefined) return;
+  cur.delete(Number(pickId));
+  const list = [...cur].join(',');
+  try {
+    await api('set_settings', { values: { hidden_folders: list } });
+    state.settings = { ...(state.settings ?? {}), hidden_folders: list };
+    await loadTree();
+    toast('已恢复');
+  } catch (e) { toast(`恢复失败：${e}`); }
+}
+
+/* 新建文件夹：名字用输入框，服务器建成功才落本地 */
+async function newFolder(accId) {
+  const name = await ask('新建文件夹', '', '写个名字就行，比如「项目·环网」');
+  const clean = String(name ?? '').trim();
+  if (!clean) return;
+  toast('正在服务器上建目录…');
+  try {
+    await api('folder_create', { accountId: Number(accId), name: clean });
+    await loadTree();
+    toast(`已新建「${clean}」`);
+  } catch (e) { toast(`新建失败：${e}`); }
+}
+
+/* 编辑账户：显示名 / 颜色 / 签名 / 同步天数 */
+let editAccId = null;
+
+function openAccEdit(accId) {
+  const acc = state.accounts.find((a) => Number(a.id) === Number(accId));
+  if (!acc) return;
+  editAccId = Number(accId);
+  $('eTitle').textContent = `编辑账户 · ${acc.email}`;
+  $('eName').value = acc.display_name && acc.display_name !== acc.email ? acc.display_name : '';
+  $('eColor').value = /^#[0-9a-f]{6}$/i.test(acc.color || '') ? acc.color : '#2f6fed';
+  $('eDays').value = String(acc.sync_days ?? 30);
+  $('eSign').value = acc.signature || '';
+  // 自动转发 / 自动回复是账户级设置：键名带 .账户id，没单独设过就继承全局
+  const per = (k) => {
+    const own = state.settings?.[`${k}.${editAccId}`];
+    return (own ?? state.settings?.[k] ?? '').toString();
+  };
+  $('eFwdOn').checked = per('auto_forward_on') === '1';
+  $('eFwdTo').value = per('auto_forward_to');
+  $('eArOn').checked = per('autoreply_on') === '1';
+  $('eArSubject').value = per('autoreply_subject');
+  $('eArBody').value = per('autoreply_body');
+  $('eStatus').textContent = '改完点保存，下次写信就生效。';
+  $('accEditDlg').hidden = false;
+}
+
+async function saveAccEdit() {
+  if (!editAccId) return;
+  const acc = state.accounts.find((a) => Number(a.id) === Number(editAccId));
+  const name = $('eName').value.trim();
+  const days = Math.max(1, Math.min(3650, Number($('eDays').value.replace(/[^\d]/g, '')) || 30));
+  $('eStatus').textContent = '正在保存…';
+  try {
+    await api('account_update', {
+      id: Number(editAccId),
+      displayName: name || acc?.email || '',
+      color: $('eColor').value,
+      signature: $('eSign').value,
+      syncDays: days,
+    });
+    // 这三块是账户级设置，单独写进 settings（键名带账户 id）
+    const aid = Number(editAccId);
+    await api('set_settings', {
+      values: {
+        [`auto_forward_on.${aid}`]: $('eFwdOn').checked ? '1' : '0',
+        [`auto_forward_to.${aid}`]: $('eFwdTo').value.trim(),
+        [`autoreply_on.${aid}`]: $('eArOn').checked ? '1' : '0',
+        [`autoreply_subject.${aid}`]: $('eArSubject').value.trim(),
+        [`autoreply_body.${aid}`]: $('eArBody').value.trim(),
+      },
+    });
+    Object.assign(state.settings, {
+      [`auto_forward_on.${aid}`]: $('eFwdOn').checked ? '1' : '0',
+      [`auto_forward_to.${aid}`]: $('eFwdTo').value.trim(),
+      [`autoreply_on.${aid}`]: $('eArOn').checked ? '1' : '0',
+      [`autoreply_subject.${aid}`]: $('eArSubject').value.trim(),
+      [`autoreply_body.${aid}`]: $('eArBody').value.trim(),
+    });
+    $('accEditDlg').hidden = true;
+    await loadTree();
+    toast('账户资料已保存');
+  } catch (e) {
+    $('eStatus').textContent = `保存失败：${e}`;
+  }
+}
+
+/* ------------------------------------------------------------- 绑定 */
+function bindExtra() {
+  document.querySelectorAll('.menubar .mitem').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const name = el.dataset.menu;
+      if (menuOpen === name) { hideMenu(); return; }
+      showMenu(name, el);
+    });
+    el.addEventListener('mouseenter', () => {
+      if (menuOpen && menuOpen !== el.dataset.menu) showMenu(el.dataset.menu, el);
+    });
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest?.('#mDrop') && !e.target.closest?.('.menubar')) hideMenu();
+  });
+  window.addEventListener('blur', hideMenu);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideMenu(); });
+
+  // 附件中心
+  $('attClose').addEventListener('click', () => { $('attDlg').hidden = true; });
+  $('attDone').addEventListener('click', () => { $('attDlg').hidden = true; });
+  $('attRefresh').addEventListener('click', loadAttachments);
+  $('attSearch').addEventListener('input', () => {
+    clearTimeout(state.attTimer);
+    state.attTimer = setTimeout(loadAttachments, 260);
+  });
+  $('attDlg').addEventListener('click', (e) => { if (e.target === $('attDlg')) $('attDlg').hidden = true; });
+  $('attList').addEventListener('click', (e) => {
+    const row = e.target.closest('.attrow');
+    const btn = e.target.closest('button[data-act]');
+    if (!row) return;
+    if (!btn) return;
+    attAction(btn.dataset.act, Number(row.dataset.id), Number(row.dataset.mid));
+  });
+  $('attList').addEventListener('dblclick', (e) => {
+    const row = e.target.closest('.attrow');
+    if (row) attAction('open', Number(row.dataset.id), Number(row.dataset.mid));
+  });
+
+  // 标签管理
+  $('labClose').addEventListener('click', () => { $('labDlg').hidden = true; });
+  $('labDone').addEventListener('click', () => { $('labDlg').hidden = true; });
+  $('labNew').addEventListener('click', () => { newLabelForPicked(); });
+  $('labDlg').addEventListener('click', (e) => { if (e.target === $('labDlg')) $('labDlg').hidden = true; });
+  $('labList').addEventListener('click', (e) => {
+    const row = e.target.closest('.labrow');
+    const btn = e.target.closest('button[data-act]');
+    if (!row || !btn) return;
+    labAction(btn.dataset.act, row.dataset.label);
+  });
+
+  // 转成规则
+  $('ruClose').addEventListener('click', () => { $('ruleDlg').hidden = true; });
+  $('ruCancel').addEventListener('click', () => { $('ruleDlg').hidden = true; });
+  $('ruSave').addEventListener('click', () => { saveRuleFrom(); });
+  $('ruleDlg').addEventListener('click', (e) => { if (e.target === $('ruleDlg')) $('ruleDlg').hidden = true; });
+  $('ruAct').addEventListener('change', () => {
+    const act = $('ruAct').value;
+    $('ruActValue').disabled = act === 'mark_read' || act === 'star';
+  });
+
+  // 帮助
+  $('helpClose').addEventListener('click', () => { $('helpDlg').hidden = true; });
+  $('helpDone').addEventListener('click', () => { $('helpDlg').hidden = true; });
+  $('helpDlg').addEventListener('click', (e) => { if (e.target === $('helpDlg')) $('helpDlg').hidden = true; });
+
+  // 编辑账户
+  const closeEdit = () => { $('accEditDlg').hidden = true; };
+  $('eClose').addEventListener('click', closeEdit);
+  $('eCancel').addEventListener('click', closeEdit);
+  $('eSave').addEventListener('click', saveAccEdit);
+  $('accEditDlg').addEventListener('click', (e) => { if (e.target === $('accEditDlg')) closeEdit(); });
+
+  // 待办每 30 秒问一次后端，到点就弹一次（同一封只弹一次）
+  setInterval(() => { checkDueTodos().catch(() => {}); }, 30000);
+  setTimeout(() => { checkDueTodos().catch(() => {}); }, 4000);
+
+  bindWinControls();
+}
+
+/* ------------------------------------------------- 无系统标题栏的窗控 */
+function tauriWin() {
+  try { return window.__TAURI__?.window?.getCurrentWindow?.() ?? null; } catch { return null; }
+}
+
+async function syncMaxState() {
+  const w = tauriWin();
+  let max = false;
+  try { max = w ? await w.isMaximized() : false; } catch { max = false; }
+  document.querySelector('.shell')?.classList.toggle('max', !!max);
+  const b = $('wMax');
+  if (b) b.textContent = max ? '❐' : '▢';
+  if (b) b.title = max ? '还原' : '最大化';
+}
+
+function bindWinControls() {
+  const w = tauriWin();
+  const toggle = async () => {
+    if (!w) return;
+    let max = false;
+    try { max = await w.isMaximized(); } catch {}
+    try { max ? await w.unmaximize() : await w.maximize(); } catch {}
+    setTimeout(() => { syncMaxState().catch(() => {}); }, 120);
+  };
+  $('wMin')?.addEventListener('click', () => { w?.minimize?.(); });
+  $('wMax')?.addEventListener('click', toggle);
+  $('wClose')?.addEventListener('click', () => { w?.close?.(); });
+  // 顶部条空白处双击 = 最大化/还原（跟普通标题栏一样）
+  $('menubar')?.addEventListener('dblclick', (e) => {
+    if (e.target.closest('.mitem') || e.target.closest('.wctrl')) return;
+    toggle();
+  });
+  try { w?.onResized?.(() => { syncMaxState().catch(() => {}); }); } catch {}
+  syncMaxState().catch(() => {});
+}
+
 /* 调试/自动化用的出口：module 作用域里的函数外面调不到，挂一份到 window.km 上 */
-window.km = { state, api, showCode, openMail, selectRow, loadTree, loadRows, openSettings, scanLinks, openContextMenu, hideCtxMenu };
+window.km = {
+  state, api, showCode, openMail, selectRow, loadTree, loadRows, openSettings, scanLinks,
+  openContextMenu, hideCtxMenu,
+  // 这一批新加的：菜单、工具面板、多选
+  menuDefs, showMenu, hideMenu, toast, curIds, renderList,
+  openAttCenter, loadAttachments, openLabMgr, loadLabels, openHelp, checkDueTodos,
+  syncAllFolders, setGroupMode,
+  openRuleFrom, saveRuleFrom, newLabelForPicked, openTodoDir,
+  openPacks, loadPacks, syncPacks, setPacksAuto,
+  exportEml, printCurrent, openContacts, loadContacts, addContactFrom, peerMails,
+  openBackup, backupNow, restoreNow, saveBackupSettings, pushDeletesNow,
+  openLock, submitLock, setPin, openAuthSettings, quitApp,
+  replyMail, forwardMail, quickReply, applyAutostart,
+  // 账户 / 文件夹管理
+  openAccountMenu, openFolderMenu, openAccEdit, saveAccEdit, newFolder,
+  restoreHiddenFolders, hiddenFolders, hideFolders,
+};

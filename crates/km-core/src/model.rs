@@ -153,3 +153,38 @@ pub struct RemoteMail {
     pub flagged: bool,
     pub raw: Vec<u8>,
 }
+
+/// 附件中心的一行：附件本身 + 它属于哪封邮件（普通版「附件中心」那张表）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachItem {
+    pub id: i64,
+    pub message_id: i64,
+    pub name: String,
+    pub ctype: String,
+    pub size: i64,
+    pub path: String,
+    pub subject: String,
+    pub from_name: String,
+    pub from_addr: String,
+    pub date_ts: i64,
+    pub account_id: i64,
+    pub folder_id: i64,
+}
+
+/// 标签统计：标签名 + 用了多少封
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LabelCount {
+    pub label: String,
+    pub count: i64,
+}
+
+/// 待办清单的一行（到点/快到期的那种）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TodoItem {
+    pub id: i64,
+    pub subject: String,
+    pub from_name: String,
+    pub from_addr: String,
+    pub date_ts: i64,
+    pub todo_due: i64,
+}

@@ -14,23 +14,31 @@
 //! 后续里程碑（见仓库根 README）：SMTP 发信 → Tauri 三栏界面 → 规则/聚合 →
 //! OAuth/WebDAV → 朗读/PDF/长截图/通知。
 
+pub mod autostart;
+pub mod autoact;
+pub mod backup;
 pub mod codes;
 pub mod darkmail;
 pub mod db;
+pub mod eml;
 pub mod error;
 pub mod folders;
 pub mod imap;
 pub mod mime;
 pub mod model;
+pub mod notify;
 pub mod oauth;
+pub mod pin;
 pub mod proxyconn;
 pub mod render;
 pub mod rules;
+pub mod rulepack;
 pub mod secret;
 pub mod smtp;
 pub mod smtp_wire;
 pub mod sync;
 pub mod translate;
+pub mod trayicon;
 pub mod tts;
 pub mod urlsafe;
 pub mod webdav;

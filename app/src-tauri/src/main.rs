@@ -7,7 +7,7 @@
 
 use std::sync::Mutex;
 
-use km_core::model::{Account, Folder, MessageRow};
+use km_core::model::{Account, AttachItem, Folder, LabelCount, MessageRow, TodoItem};
 use km_core::{db, sync};
 use rusqlite_::Connection;
 use serde::Serialize;
@@ -21,6 +21,9 @@ struct App {
     /// 正在念的朗读进程（再点一次朗读 / 点停止就 kill 它）
     speaking: Mutex<Option<std::process::Child>>,
 }
+
+/// 托盘/角标的底图（打包时嵌进来，运行时不依赖外部文件）
+const TRAY_BASE: &[u8] = include_bytes!("../icons/32x32.png");
 
 #[derive(Serialize)]
 struct Tree {
@@ -197,16 +200,22 @@ async fn sync_folder(app: tauri::AppHandle, folder_id: i64) -> Result<String, St
                 let _ = app.emit("km-codes", &hits);
             }
 
-            // 桌面通知：设置里没关（默认开）就弹 Windows 通知，窗口收进托盘时也看得到。
-            // 前端同时收一条 km-newmail，用来刷新列表、闪一下任务栏。
+            // 桌面通知：总开关、只通知常用收件箱、免打扰时段、提示音，全按设置来。
+            // 前端同时收一条 km-newmail，用来刷列表、闪任务栏。
             let latest = db::recent_messages(&conn, folder_id, 3).unwrap_or_default();
             let _ = app.emit("km-newmail", &latest);
-            let notify_on = db::get_setting(&conn, "notify_new_mail")
-                .ok()
-                .flatten()
-                .as_deref()
-                != Some("0");
-            if notify_on {
+            let get = |k: &str| db::get_setting(&conn, k).ok().flatten();
+            let notify_on = get("notify_new_mail").as_deref() != Some("0");
+            let only_inbox = get("notify_only_inbox").as_deref() == Some("1");
+            let quiet_from = get("quiet_from").unwrap_or_default();
+            let quiet_to = get("quiet_to").unwrap_or_default();
+            let quiet = km_core::notify::in_quiet(
+                &quiet_from,
+                &quiet_to,
+                km_core::notify::local_minutes(),
+            );
+            let sound_on = get("notify_sound").as_deref() != Some("0");
+            if notify_on && (!only_inbox || folder.role == "inbox") && !quiet {
                 use tauri_plugin_notification::NotificationExt;
                 let title = format!("{} · {} 封新邮件", folder.display, report.inserted);
                 let body = latest
@@ -227,12 +236,15 @@ async fn sync_folder(app: tauri::AppHandle, folder_id: i64) -> Result<String, St
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
-                let _ = app
+                let mut note = app
                     .notification()
                     .builder()
                     .title(title)
-                    .body(if body.is_empty() { "点开看看吧".to_string() } else { body })
-                    .show();
+                    .body(if body.is_empty() { "点开看看吧".to_string() } else { body });
+                if sound_on {
+                    note = note.sound("ms-winsoundevent:Notification.Mail");
+                }
+                let _ = note.show();
             }
         }
         drop(conn);
@@ -391,6 +403,37 @@ fn oauth_start() -> Result<km_core::oauth::DeviceCode, String> {
     km_core::oauth::device_start()
 }
 
+/// 授权登录（OAuth）客户端 ID：内置那个不明文吐给界面，只告诉前端「有没有自己填」
+#[tauri::command]
+fn oauth_client_get(state: tauri::State<App>) -> Result<serde_json::Value, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    let custom = db::get_setting(&conn, "oauth_client_ms")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    Ok(serde_json::json!({
+        "custom": !custom.trim().is_empty(),
+        "value": custom,
+        "builtin": custom.trim().is_empty(),
+    }))
+}
+
+/// 存自己申请的微软客户端 ID；留空＝回到内置的
+#[tauri::command]
+fn oauth_client_set(state: tauri::State<App>, client_id: String) -> Result<String, String> {
+    let id = client_id.trim().to_string();
+    {
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        db::set_setting(&conn, "oauth_client_ms", &id).map_err(|e| e.to_string())?;
+    }
+    km_core::oauth::set_ms_client_id(&id);
+    Ok(if id.is_empty() {
+        "已改回内置客户端 ID".into()
+    } else {
+        "已保存，从下次授权登录开始用你自己申请的客户端 ID".into()
+    })
+}
+
 /// 返回给前端的轮询结果
 #[derive(serde::Serialize)]
 struct PollResult {
@@ -531,6 +574,142 @@ fn save_attachment(state: tauri::State<'_, App>, id: i64, dest: String) -> Resul
     };
     std::fs::copy(&path, &dest).map_err(|e| format!("保存失败：{e}"))?;
     Ok(dest)
+}
+
+#[derive(Serialize)]
+struct ExtractResult {
+    dir: String,
+    files: usize,
+}
+
+fn count_files(dir: &std::path::Path) -> usize {
+    let mut n = 0;
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                n += count_files(&p);
+            } else {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// 在线解压一个附件：zip / tar / tar.gz 交给系统自带的 tar.exe（libarchive，能读 zip），
+/// rar / 7z 解不了就原样把系统提示带回去。目标目录不传就解到临时目录里一个新文件夹。
+#[tauri::command]
+fn extract_attachment(
+    state: tauri::State<'_, App>,
+    id: i64,
+    target: Option<String>,
+) -> Result<ExtractResult, String> {
+    let (path, name) = {
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row("SELECT path, name FROM attachments WHERE id=?1", [id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(|e| format!("找不到这个附件：{e}"))?
+    };
+    if !std::path::Path::new(&path).exists() {
+        return Err("这个附件还没落盘（点一下「打开」或重新收信后再试）".into());
+    }
+    let stem = std::path::Path::new(&name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("附件")
+        .to_string();
+    let base = match target.filter(|t| !t.trim().is_empty()) {
+        Some(t) => std::path::PathBuf::from(t),
+        None => {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            std::env::temp_dir()
+                .join("KikiMail-RS-extract")
+                .join(format!("{stem}-{ts}"))
+        }
+    };
+    std::fs::create_dir_all(&base).map_err(|e| format!("建目录失败：{e}"))?;
+    let out = std::process::Command::new("tar")
+        .arg("-xf")
+        .arg(&path)
+        .arg("-C")
+        .arg(&base)
+        .output()
+        .map_err(|e| format!("调用系统解压器失败：{e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "这个格式没法在线解压（支持 zip / tar / tar.gz）。rar、7z 请用 7-Zip 打开。系统提示：{}",
+            err.trim()
+        ));
+    }
+    Ok(ExtractResult {
+        dir: base.to_string_lossy().to_string(),
+        files: count_files(&base),
+    })
+}
+
+/// 把「待办」里所有邮件的附件收进本机一个固定目录，返回目录（之后用 open_path 打开）
+#[tauri::command]
+fn collect_todo_attachments(state: tauri::State<'_, App>) -> Result<String, String> {
+    let rows: Vec<(i64, String)> = {
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        let mut st = conn
+            .prepare("SELECT id, subject FROM messages WHERE todo=1 ORDER BY todo_due")
+            .map_err(|e| e.to_string())?;
+        let it = st
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        it.flatten().collect()
+    };
+    if rows.is_empty() {
+        return Err("还没有标成待办的邮件".into());
+    }
+    let base = km_core::home_dir().join("todo");
+    std::fs::create_dir_all(&base).map_err(|e| format!("建目录失败：{e}"))?;
+    let mut copied = 0usize;
+    for (mid, subject) in rows {
+        let srcs: Vec<String> = {
+            let conn = state.conn.lock().map_err(|e| e.to_string())?;
+            let mut st = conn
+                .prepare("SELECT path FROM attachments WHERE message_id=?1")
+                .map_err(|e| e.to_string())?;
+            let it = st
+                .query_map([mid], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            it.flatten().collect()
+        };
+        if srcs.is_empty() {
+            continue;
+        }
+        let safe: String = subject
+            .chars()
+            .map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c })
+            .take(60)
+            .collect();
+        let label = if safe.trim().is_empty() { "无主题".to_string() } else { safe };
+        let dir = base.join(format!("{mid}-{label}"));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("建目录失败：{e}"))?;
+        for src in srcs {
+            let p = std::path::Path::new(&src);
+            if !p.exists() {
+                continue;
+            }
+            if let Some(fname) = p.file_name() {
+                if std::fs::copy(p, dir.join(fname)).is_ok() {
+                    copied += 1;
+                }
+            }
+        }
+    }
+    if copied == 0 {
+        return Err("这些待办邮件里没有已落盘的附件".into());
+    }
+    Ok(base.to_string_lossy().to_string())
 }
 
 /// 存草稿：只在本地草稿箱留一份（不上传服务器，草稿同步排在 M4）
@@ -701,6 +880,150 @@ fn set_snooze(state: tauri::State<'_, App>, id: i64, until: i64) -> Result<(), S
     db::set_snooze(&conn, id, until).map_err(|e| e.to_string())
 }
 
+/// 改账户资料：显示名 / 颜色 / 签名 / 同步天数
+#[tauri::command]
+fn account_update(
+    state: tauri::State<'_, App>,
+    id: i64,
+    display_name: String,
+    color: String,
+    signature: String,
+    sync_days: i32,
+) -> Result<(), String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::update_account(&conn, id, &display_name, &color, &signature, sync_days)
+        .map_err(|e| e.to_string())
+}
+
+/// 删账户（连同这个账号的邮件一起清掉）
+#[tauri::command]
+fn account_delete(state: tauri::State<'_, App>, id: i64) -> Result<usize, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::delete_account(&conn, id).map_err(|e| e.to_string())
+}
+
+/// 新建文件夹：先让服务器 IMAP CREATE 成功，再落本地（失败就不留半截）
+#[tauri::command]
+async fn folder_create(
+    app: tauri::AppHandle,
+    account_id: i64,
+    name: String,
+    display: Option<String>,
+) -> Result<i64, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        let account = db::account_by_id(&conn, account_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "找不到这个账号".to_string())?;
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return Err("文件夹名不能空".into());
+        }
+        let cfg = km_core::imap::ImapConfig::from_account(&account);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        rt.block_on(km_core::imap::create_folder(&cfg, &name))
+            .map_err(|e| e.to_string())?;
+        let shown = display.unwrap_or_else(|| name.clone());
+        db::ensure_folder(&conn, account_id, &name, &shown, "custom").map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 删文件夹：服务器删掉 + 本地连带邮件一起清（危险操作，前端要二次确认）
+#[tauri::command]
+async fn folder_delete(app: tauri::AppHandle, folder_id: i64) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        let folder = db::folder_by_id(&conn, folder_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "找不到这个文件夹".to_string())?;
+        if matches!(folder.role.as_str(), "inbox" | "sent" | "drafts" | "trash" | "junk") {
+            return Err("系统文件夹不能删".into());
+        }
+        let account = db::account_by_id(&conn, folder.account_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "找不到这个账号".to_string())?;
+        let cfg = km_core::imap::ImapConfig::from_account(&account);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        rt.block_on(km_core::imap::delete_folder(&cfg, &folder.name))
+            .map_err(|e| e.to_string())?;
+        db::remove_folder(&conn, folder_id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 开机自启：写 / 删 HKCU 的 Run 项（不需要管理员）
+#[tauri::command]
+fn set_autostart(state: tauri::State<'_, App>, on: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    km_core::autostart::set_enabled(on, &exe.to_string_lossy())?;
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::set_setting(&conn, "autostart", if on { "1" } else { "0" }).map_err(|e| e.to_string())
+}
+
+/// 附件中心（工具 → 附件中心）：全库附件，可按名字/主题/发件人过滤
+#[tauri::command]
+fn attachments_all(
+    state: tauri::State<'_, App>,
+    q: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<AttachItem>, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::attachments_all(&conn, &q.unwrap_or_default(), limit.unwrap_or(300)).map_err(|e| e.to_string())
+}
+
+/// 标签管理：所有标签及用量
+#[tauri::command]
+fn labels_list(state: tauri::State<'_, App>) -> Result<Vec<LabelCount>, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::labels_summary(&conn).map_err(|e| e.to_string())
+}
+
+/// 标签改名（to 为空＝删除这个标签）
+#[tauri::command]
+fn label_rename(
+    state: tauri::State<'_, App>,
+    from: String,
+    to: Option<String>,
+) -> Result<usize, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::rename_label(&conn, &from, &to.unwrap_or_default()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn label_delete(state: tauri::State<'_, App>, name: String) -> Result<usize, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::delete_label(&conn, &name).map_err(|e| e.to_string())
+}
+
+/// 到点的待办：前端每 30 秒问一次，有新到期的就弹通知
+#[tauri::command]
+fn due_todos(
+    state: tauri::State<'_, App>,
+    within: Option<i64>,
+    limit: Option<i64>,
+) -> Result<Vec<TodoItem>, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::due_todos(&conn, within.unwrap_or(60), limit.unwrap_or(50)).map_err(|e| e.to_string())
+}
+
+/// 清空「最近查看」
+#[tauri::command]
+fn clear_recent(state: tauri::State<'_, App>) -> Result<usize, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::clear_viewed(&conn).map_err(|e| e.to_string())
+}
+
 /// 侧栏「备注 / 待办 / 最近查看」视图
 #[tauri::command]
 fn view_extra(state: tauri::State<'_, App>, kind: String, limit: Option<i64>) -> Result<Vec<MessageRow>, String> {
@@ -734,6 +1057,8 @@ struct RuleView {
     text: String,
     conditions: String,
     actions: String,
+    /// 来源：local / pack:<id>，界面据此判断是不是规则包装的
+    source: String,
 }
 
 #[tauri::command]
@@ -749,6 +1074,7 @@ fn rules_list(state: tauri::State<'_, App>) -> Result<Vec<RuleView>, String> {
             text: km_core::rules::describe(&r),
             conditions: r.conditions,
             actions: r.actions,
+            source: r.source,
         })
         .collect())
 }
@@ -784,6 +1110,348 @@ fn run_rules_on(state: tauri::State<'_, App>, id: i64) -> Result<Vec<String>, St
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     let list = db::rules(&conn).map_err(|e| e.to_string())?;
     km_core::rules::apply(&conn, id, &list).map_err(|e| e.to_string())
+}
+
+/// 规则包：从仓库（jsdelivr / GitHub raw / Gitee）拉索引和包，装进本地规则表
+#[tauri::command]
+async fn rulepack_sync(app: tauri::AppHandle) -> Result<km_core::rulepack::SyncResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        Ok(km_core::rulepack::sync(&conn))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 现在装着哪些包（版本 / 条数 / 启用条数 / 上次失败原因）
+#[tauri::command]
+fn rulepack_state(state: tauri::State<'_, App>) -> Result<Vec<km_core::rulepack::PackState>, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    Ok(km_core::rulepack::state(&conn))
+}
+
+/// 整包启用 / 停用
+#[tauri::command]
+fn rulepack_toggle(
+    state: tauri::State<'_, App>,
+    id: String,
+    enabled: bool,
+) -> Result<usize, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    km_core::rulepack::set_enabled(&conn, &id, enabled).map_err(|e| e.to_string())
+}
+
+/// 导出成一封 .eml（本地字段拼 MIME，附件一起带上）
+#[tauri::command]
+fn export_eml(state: tauri::State<'_, App>, id: i64, dest: String) -> Result<String, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    let n = km_core::eml::export(&conn, id, std::path::Path::new(&dest)).map_err(|e| e.to_string())?;
+    Ok(format!("已导出 {dest}（{}）", size_text(n as i64)))
+}
+
+/// 导出框里预填的文件名（按主题来）
+#[tauri::command]
+fn eml_name(state: tauri::State<'_, App>, id: i64) -> Result<String, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    Ok(km_core::eml::suggest_name(&conn, id))
+}
+
+/// 打印：先生成一份带 @page 规则的 HTML，交给系统默认浏览器打开，用户在打印对话框里选纸
+#[tauri::command]
+async fn print_mail(app: tauri::AppHandle, id: i64) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        let (html, head) = {
+            let conn = state.conn.lock().map_err(|e| e.to_string())?;
+            let (body, _) = body_for_export(&conn, id)?;
+            let row: (String, String, String, String) = conn
+                .query_row(
+                    "SELECT COALESCE(subject,''), COALESCE(from_name,''), COALESCE(from_addr,''),
+                            COALESCE(to_addrs,'') FROM messages WHERE id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .map_err(|e| format!("找不到这封邮件：{e}"))?;
+            let from = if row.1.trim().is_empty() { row.2.clone() } else { format!("{} <{}>", row.1, row.2) };
+            (body, (row.0, from, row.3, id))
+        };
+        let (subject, from, to, mid) = head;
+        let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let page = format!(
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{}</title>\
+             <style>@page{{margin:16mm 14mm}}body{{font:14px/1.7 \"Microsoft YaHei UI\",sans-serif;color:#222;margin:0}}\
+             .h{{border-bottom:1px solid #ddd;padding-bottom:8px;margin-bottom:14px}}\
+             .h b{{font-size:17px}} .h div{{color:#666;font-size:12px;margin-top:4px}}\
+             img{{max-width:100%;height:auto}}</style></head><body>\
+             <div class=\"h\"><b>{}</b><div>发件人：{}　收件人：{}</div></div>{}\
+             <script>window.addEventListener('load',()=>setTimeout(()=>window.print(),400))</script></body></html>",
+            esc(&subject), esc(&subject), esc(&from), esc(&to), html
+        );
+        let dir = std::env::temp_dir().join("KikiMail-RS-print");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("建临时目录失败：{e}"))?;
+        let path = dir.join(format!("mail-{mid}.html"));
+        std::fs::write(&path, page).map_err(|e| format!("写打印页失败：{e}"))?;
+        open_with_default(&path)?;
+        Ok("已打开打印页，浏览器里会自动弹打印对话框（没弹就 Ctrl+P）".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 启动锁：有没有设过 PIN
+#[tauri::command]
+fn pin_enabled(state: tauri::State<'_, App>) -> Result<bool, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    Ok(km_core::pin::enabled(&conn))
+}
+
+#[tauri::command]
+fn pin_set(state: tauri::State<'_, App>, pin: String) -> Result<(), String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    km_core::pin::set(&conn, &pin).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn pin_check(state: tauri::State<'_, App>, pin: String) -> Result<bool, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    km_core::pin::check(&conn, &pin).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn pin_clear(state: tauri::State<'_, App>, pin: String) -> Result<(), String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    km_core::pin::clear(&conn, &pin).map_err(|e| e.to_string())
+}
+
+/// 通讯录
+#[tauri::command]
+fn contacts_list(state: tauri::State<'_, App>, like: Option<String>) -> Result<Vec<db::Contact>, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::contacts(&conn, like.as_deref()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn contact_add(state: tauri::State<'_, App>, email: String, name: Option<String>) -> Result<bool, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::add_contact(&conn, &email, name.as_deref().unwrap_or("")).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn contact_delete(state: tauri::State<'_, App>, email: String) -> Result<(), String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::delete_contact(&conn, &email).map_err(|e| e.to_string())
+}
+
+/// 备份：打一个 zip 到 dest
+#[tauri::command]
+async fn backup_export(app: tauri::AppHandle, dest: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        let home = km_core::home_dir();
+        let p = km_core::backup::export(&conn, &home, std::path::Path::new(&dest), env!("CARGO_PKG_VERSION"))
+            .map_err(|e| e.to_string())?;
+        let size = std::fs::metadata(&p).map(|m| m.len() as i64).unwrap_or(0);
+        Ok(format!("已备份到 {}（{}）", p.to_string_lossy(), size_text(size)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 恢复前先看一眼这个备份是什么时候的、有多少封信
+#[tauri::command]
+fn backup_peek(src: String) -> Result<km_core::backup::BackupInfo, String> {
+    km_core::backup::peek(std::path::Path::new(&src)).map_err(|e| e.to_string())
+}
+
+/// 恢复：把现有库改名留底，再把备份铺回来；当前进程还连着旧库，所以要重启才生效
+#[tauri::command]
+async fn backup_restore(app: tauri::AppHandle, src: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        {
+            // 先把写入刷进盘，别让恢复出来的库跟内存里的缓存打架
+            let conn = state.conn.lock().map_err(|e| e.to_string())?;
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+        let msg = km_core::backup::restore(std::path::Path::new(&src), &km_core::home_dir())
+            .map_err(|e| e.to_string())?;
+        Ok(format!("{msg}。请关掉程序再打开，恢复才生效。"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 把本地删过的邮件真正从服务器删掉（每封 UID STORE \Deleted + EXPUNGE）
+#[tauri::command]
+async fn push_deletes(app: tauri::AppHandle, account_id: Option<i64>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        let accounts = {
+            let conn = state.conn.lock().map_err(|e| e.to_string())?;
+            let rows = db::accounts(&conn).map_err(|e| e.to_string())?;
+            rows.into_iter()
+                .filter(|a| account_id.map(|id| id == a.id).unwrap_or(true))
+                .collect::<Vec<_>>()
+        };
+        if accounts.is_empty() {
+            return Ok("没有要处理的账号".to_string());
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let mut pushed = 0usize;
+        let mut failed = Vec::new();
+        for acc in accounts {
+            // 这个账号下每个文件夹各自有多少条墓碑
+            let jobs: Vec<(String, Vec<u32>)> = {
+                let conn = state.conn.lock().map_err(|e| e.to_string())?;
+                let folders = db::folders(&conn, acc.id).unwrap_or_default();
+                folders
+                    .into_iter()
+                    .filter_map(|f| {
+                        let uids = db::tombstones(&conn, acc.id, &f.name).ok().unwrap_or_default();
+                        if uids.is_empty() { None } else { Some((f.name, uids)) }
+                    })
+                    .collect()
+            };
+            if jobs.is_empty() {
+                continue;
+            }
+            let cfg = km_core::imap::ImapConfig::from_account(&acc);
+            for (fname, uids) in jobs {
+                match rt.block_on(km_core::imap::push_deletes(&cfg, &fname, &uids)) {
+                    Ok(n) => {
+                        pushed += n;
+                        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+                        let _ = db::clear_tombstones(&conn, acc.id, &fname, &uids);
+                    }
+                    Err(e) => failed.push(format!("{} / {}：{e}", acc.email, fname)),
+                }
+            }
+        }
+        if failed.is_empty() {
+            Ok(if pushed == 0 {
+                "服务器上没有需要删的（本地删过的都已经同步过了）".to_string()
+            } else {
+                format!("已从服务器删掉 {pushed} 封")
+            })
+        } else {
+            Ok(format!(
+                "删掉 {pushed} 封，{} 个文件夹失败：{}",
+                failed.len(),
+                failed.join("；")
+            ))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 自动备份：打一份 zip 传到云附件目录，云端只留最近 N 份。
+/// 手动点一下也走这里（`force=true` 就不管「到没到点」）。
+fn auto_backup_once(state: &App, force: bool) -> Result<String, String> {
+    let version = env!("CARGO_PKG_VERSION");
+    let (enabled, every, keep, last) = {
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        let get = |k: &str, d: &str| db::get_setting(&conn, k).ok().flatten().unwrap_or_else(|| d.to_string());
+        (
+            get("backup_auto", "0") == "1",
+            get("backup_every_hours", "24").parse::<i64>().unwrap_or(24).max(1),
+            get("backup_keep", "5").parse::<usize>().unwrap_or(5).max(1),
+            get("backup_last", "0").parse::<i64>().unwrap_or(0),
+        )
+    };
+    if !force && !enabled {
+        return Ok(String::new());
+    }
+    let now = chrono::Utc::now().timestamp();
+    if !force && now - last < every * 3600 {
+        return Ok(String::new());
+    }
+
+    let dav = {
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        dav_from_settings(&conn, None)?
+    };
+    let folder = {
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        dav_folder(&conn)
+    };
+
+    let home = km_core::home_dir();
+    let tmp = std::env::temp_dir().join("KikiMail-RS-backup");
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("建临时目录失败：{e}"))?;
+    let name = km_core::backup::default_name(now);
+    let local = tmp.join(&name);
+    {
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        km_core::backup::export(&conn, &home, &local, version).map_err(|e| e.to_string())?;
+    }
+    let bytes = std::fs::read(&local).map_err(|e| format!("读备份失败：{e}"))?;
+    let size = bytes.len() as i64;
+    dav.put_bytes(&format!("{folder}/{name}"), bytes, "application/zip")
+        .map_err(|e| format!("上传失败：{e}"))?;
+    let _ = std::fs::remove_file(&local);
+
+    // 云端只留最近 keep 份：名字里带时间戳，按名字倒序就是按时间倒序
+    let mut removed = 0;
+    if let Ok(list) = dav.list_dir(&folder) {
+        let mut backups: Vec<String> = list
+            .into_iter()
+            .filter(|e| !e.is_dir && e.name.starts_with("KikiMail-RS-") && e.name.ends_with(".zip"))
+            .map(|e| e.name)
+            .collect();
+        backups.sort_by(|a, b| b.cmp(a));
+        for old in backups.into_iter().skip(keep) {
+            if dav.delete(&format!("{folder}/{old}")).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+
+    {
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        let _ = db::set_setting(&conn, "backup_last", &now.to_string());
+        let _ = db::set_setting(&conn, "backup_last_name", &name);
+        let _ = db::set_setting(&conn, "backup_last_error", "");
+    }
+    Ok(format!(
+        "已备份到云附件 {folder}/{name}（{}{}）",
+        size_text(size),
+        if removed > 0 { format!("，清掉旧备份 {removed} 份") } else { String::new() }
+    ))
+}
+
+/// 手动「立刻备份一次」
+#[tauri::command]
+async fn backup_auto_now(app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        auto_backup_once(&state, true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 真退出：关窗口只是回托盘，这个才把进程结束掉
+#[tauri::command]
+fn app_exit(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+/// 用资源管理器/默认关联程序打开一个已存在的文件
+fn open_with_default(path: &std::path::Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("文件不存在：{}", path.to_string_lossy()));
+    }
+    std::process::Command::new("explorer")
+        .arg(path)
+        .spawn()
+        .map_err(|e| format!("打开失败：{e}"))?;
+    Ok(())
 }
 
 /// 用系统默认程序打开任意文件（导出 PDF/长截图后用）
@@ -842,6 +1510,35 @@ fn unread_total(state: tauri::State<'_, App>) -> Result<i64, String> {
     Ok(unread_of(&conn))
 }
 
+/// 底部状态栏要的两句数字：库里一共多少封（不含已删除/垃圾/已发/草稿）、其中未读几封
+#[derive(serde::Serialize)]
+struct MailStats {
+    total: i64,
+    unread: i64,
+}
+
+#[tauri::command]
+fn mail_stats(state: tauri::State<'_, App>) -> Result<MailStats, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    let total: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM messages m JOIN folders f ON f.id = m.folder_id
+             WHERE f.role NOT IN ('trash','junk','sent','drafts')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let unread: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM messages m JOIN folders f ON f.id = m.folder_id
+             WHERE m.seen = 0 AND f.role NOT IN ('trash','junk','sent','drafts')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(MailStats { total, unread })
+}
+
 /// 窗口标题 + 托盘提示一起刷成带未读数的样子（Windows 托盘没有数字徽标，就用提示语）
 fn show_unread(app: &tauri::AppHandle) {
     let n = {
@@ -854,15 +1551,23 @@ fn show_unread(app: &tauri::AppHandle) {
     };
     if let Some(w) = app.get_webview_window("main") {
         let title = if n > 0 {
-            format!("({n}) 奇奇邮 KikiMail · Rust 版")
+            format!("({n}) 奇奇邮 KikiMail · RS版")
         } else {
-            "奇奇邮 KikiMail · Rust 版".to_string()
+            "奇奇邮 KikiMail · RS版".to_string()
         };
         let _ = w.set_title(&title);
     }
     if let Some(tray) = app.tray_by_id("main") {
-        let tip = if n > 0 { format!("KikiMail · {n} 封未读") } else { "KikiMail · 没有未读".to_string() };
+        let tip = if n > 0 { format!("KikiMail RS版 · {n} 封未读") } else { "KikiMail RS版 · 没有未读".to_string() };
         let _ = tray.set_tooltip(Some(&tip));
+        // 托盘图标上直接角标未读数（0 就换回原图标）
+        if n > 0 {
+            if let Some((w, h, px)) = km_core::trayicon::badge(TRAY_BASE, n as u32) {
+                let _ = tray.set_icon(Some(tauri::image::Image::new_owned(px, w, h)));
+            }
+        } else if let Ok(img) = tauri::image::Image::from_bytes(TRAY_BASE) {
+            let _ = tray.set_icon(Some(img));
+        }
     }
 }
 
@@ -997,6 +1702,29 @@ fn focus_main(app: &tauri::AppHandle) {
     }
 }
 
+/// 无系统标题栏的窗口在 Win11 上默认是直角，这里让 DWM 按圆角裁剪
+/// （Win10 会直接忽略，退回 CSS 自己画的圆角，不影响使用）
+#[cfg(windows)]
+fn round_corners(win: &tauri::WebviewWindow) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(hwnd: isize, attr: u32, pv: *const std::ffi::c_void, cb: u32) -> i32;
+    }
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_ROUND: i32 = 2;
+    if let Ok(h) = win.hwnd() {
+        let pref = DWMWCP_ROUND;
+        unsafe {
+            DwmSetWindowAttribute(
+                h.0 as isize,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &pref as *const i32 as *const std::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+}
+
 fn main() {
     let conn = km_core::open_db().expect("打不开数据库");
     tauri::Builder::default()
@@ -1016,7 +1744,7 @@ fn main() {
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
             TrayIconBuilder::with_id("main")
                 .icon(icon)
-                .tooltip("奇奇邮 KikiMail")
+                .tooltip("奇奇邮 KikiMail · RS版")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| match ev.id.as_ref() {
@@ -1041,6 +1769,48 @@ fn main() {
                 .build(app)?;
 
             show_unread(app.handle());
+            #[cfg(windows)]
+            if let Some(w) = app.get_webview_window("main") {
+                round_corners(&w);
+            }
+            // 授权登录：把用户自己填的客户端 ID 装进 OAuth 模块（留空就用内置）
+            {
+                let st = app.state::<App>();
+                let locked = st.conn.lock();
+                if let Ok(conn) = locked {
+                    let id = db::get_setting(&conn, "oauth_client_ms").ok().flatten().unwrap_or_default();
+                    km_core::oauth::set_ms_client_id(&id);
+                }
+            }
+            // 规则包：启动后静默看一眼（默认 3 天一次，失败也不打扰用户）
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = handle.state::<App>();
+                {
+                    let locked = state.conn.lock();
+                    if let Ok(conn) = locked {
+                        km_core::rulepack::auto_sync(&conn);
+                    }
+                }
+            });
+            // 自动备份：每 10 分钟看一次到没到点（启动 90 秒后先看一次）
+            let handle2 = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+                loop {
+                    let h = handle2.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let state = h.state::<App>();
+                        if let Err(e) = auto_backup_once(&state, false) {
+                            if let Ok(conn) = state.conn.lock() {
+                                let _ = db::set_setting(&conn, "backup_last_error", &e);
+                            }
+                        }
+                    })
+                    .await;
+                    tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1090,6 +1860,19 @@ fn main() {
             set_labels,
             set_snooze,
             view_extra,
+            attachments_all,
+            set_autostart,
+            account_update,
+            account_delete,
+            folder_create,
+            folder_delete,
+            labels_list,
+            label_rename,
+            label_delete,
+            due_todos,
+            clear_recent,
+            extract_attachment,
+            collect_todo_attachments,
             archive_messages,
             move_messages,
             rules_list,
@@ -1097,10 +1880,30 @@ fn main() {
             delete_rule,
             toggle_rule,
             run_rules_on,
+            rulepack_sync,
+            rulepack_state,
+            rulepack_toggle,
+            export_eml,
+            eml_name,
+            print_mail,
+            pin_enabled,
+            pin_set,
+            pin_check,
+            pin_clear,
+            contacts_list,
+            contact_add,
+            contact_delete,
+            backup_export,
+            backup_peek,
+            backup_restore,
+            backup_auto_now,
+            app_exit,
+            push_deletes,
             open_path,
             get_settings,
             set_settings,
             unread_total,
+        mail_stats,
             sync_title,
             recent_codes,
             scan_links,
@@ -1113,6 +1916,8 @@ fn main() {
             attachment_path,
             oauth_start,
             oauth_poll,
+            oauth_client_get,
+            oauth_client_set,
             open_url
         ])
         .run(tauri::generate_context!())
