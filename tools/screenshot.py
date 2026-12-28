@@ -145,7 +145,7 @@ def main():
         pix.save(str(OUT / name))
         print("saved", OUT / name)
 
-    # 聚合阅读页：按发件人聚合，一页里第一封展开、其余折叠成一行
+    # 聚合新方案：点聚合行 → 中间列变成二级列表（跟主列表一样的行，点一封看一封）
     win.set_group_mode("sender")
     pump(20)
     model = win.list.model_
@@ -154,11 +154,15 @@ def main():
             win.list.setCurrentIndex(model.index(i, 0))
             break
     pump(25)
+    shot_window(win).save(str(OUT / "windows-group-list.png"))
+    print("saved", OUT / "windows-group-list.png")
     win.set_theme_mode("dark", persist=False)
     pump(15)
-    shot_window(win).save(str(OUT / "windows-thread.png"))
-    print("saved", OUT / "windows-thread.png")
+    shot_window(win).save(str(OUT / "windows-group-list-dark.png"))
+    print("saved", OUT / "windows-group-list-dark.png")
     win.set_theme_mode("light", persist=False)
+    pump(10)
+    win.close_group()
     win.set_group_mode(DEFAULT_GROUP_MODE)
     pump(10)
 

@@ -574,20 +574,50 @@ def main() -> int:
                 opened.append(d[1])
         check("再点一次又展开这个账户", opened == [acc_id], str(opened))
 
-    # 聚合页：按发件人聚合，第一封展开、其余折叠
+    # 聚合新方案（照网易邮箱大师）：点聚合行 → 中间列变成二级列表，
+    # 跟主列表一样的行、点一封看一封；← 回主列表
     win.set_group_mode("sender")
     pump(10)
+    main_count = model.rowCount()
+    target_i = None
     for i, row in enumerate(model.rows):
-        if (row.get("from_name") or "") == "阿里云" and len(row.get("ids") or []) > 1:
-            win.list.setCurrentIndex(model.index(i, 0))
+        if len(row.get("ids") or []) > 1:
+            target_i = i
             break
-    pump(8)
-    html = win.reader.current_html() if hasattr(win.reader, "current_html") else win.reader.toHtml()
-    check("聚合页有「的所有邮件」标题", "的所有邮件" in html)
-    check("聚合页第一封展开", "km-hide:" in html)
-    check("聚合页其余折叠成行", html.count("km-show:") >= 2, str(html.count("km-show:")))
-    first_id = int(win._thread_expanded or 0)
-    check("展开的是最上面那封", first_id == 0 or f"km-hide:{first_id}" in html, str(first_id))
+    check("聚合列表里有成组的行", target_i is not None, str(main_count))
+    if target_i is not None:
+        grow = model.rows[target_i]
+        win.list.setCurrentIndex(model.index(target_i, 0))
+        pump(8)
+        check("点聚合行进二级列表", win.in_group_list() is True, str(win._group_open_ids[:3]))
+        check("二级列表标题是「的所有邮件」", "的所有邮件" in win.list_title.text(), win.list_title.text())
+        check("二级列表行数 = 这一组的封数",
+              win.list.model_.rowCount() == len(grow["ids"]),
+              f"{win.list.model_.rowCount()}/{len(grow['ids'])}")
+        check("返回箭头露出来了", not win.btn_back.isHidden())
+        check("二级列表把文件夹/分类条收起来了", win.listbar.isHidden())
+        if win.list.model_.rowCount() > 1:
+            win.list.setCurrentIndex(win.list.model_.index(1, 0))
+            pump(6)
+            second = int(win.list.model_.rows[1]["id"])
+            check("二级列表点第二封就换成第二封", int(win.current_message_id or 0) == second,
+                  f"{win.current_message_id}/{second}")
+        html = win.reader.current_html() if hasattr(win.reader, "current_html") else win.reader.toHtml()
+        check("阅读区不再整页折叠（没有 km-hide: 折叠行）", "km-hide:" not in html)
+        win._toggle_group_order()
+        pump(4)
+        rr = win.list.model_.rows
+        check("二级列表能切成旧的在上",
+              bool(rr) and int(rr[0].get("date_ts") or 0) <= int(rr[-1].get("date_ts") or 0),
+              f"{rr[0].get('date_ts') if rr else None}/{rr[-1].get('date_ts') if rr else None}")
+        win._toggle_group_order()
+        pump(4)
+        win.close_group()
+        pump(8)
+        check("← 回到主列表", win.in_group_list() is False and win.list.model_.rowCount() == main_count,
+              f"{win.list.model_.rowCount()}/{main_count}")
+        check("回主列表后箭头又藏起来了", win.btn_back.isHidden())
+        check("回主列表后操作条回来了", not win.listbar.isHidden())
     # 聚合行右键：删除下面紧跟着一条「删除聚合内所有」
     grow = win.current_row or {}
     if len(grow.get("ids") or []) > 1:

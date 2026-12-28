@@ -159,6 +159,15 @@ class MainWindow(QMainWindow):
         # 聚合（会话）阅读页里当前展开的那封：0 = 默认展开最上面（最新）那封
         self._thread_expanded = 0
         self._thread_loading = 0
+        # 聚合邮件的「二级列表」：非空表示中间列现在显示的是某一组的全部邮件，
+        # 标题变成「XX 的所有邮件」，跟主列表一样的行、点一封看一封（照网易邮箱大师）。
+        self._group_open_ids: list[int] = []
+        self._group_open_title: str = ""
+        self._group_open_row: dict | None = None   # 进二级列表前选中的那个聚合行（返回用）
+        self._group_old_first: bool = False        # 二级列表排序：False = 新的在上
+        # 程序化刷新列表（set_rows 会顺手恢复选中）时不算「用户点了聚合行」，
+        # 否则回主列表、切视图之后会被自动又推进二级列表。
+        self._suppress_group_open: bool = False
         self.theme_actions: dict = {}
         self.current_view: str | None = "inbox_all"
         self.current_folder_id: int | None = None
@@ -431,11 +440,43 @@ class MainWindow(QMainWindow):
         title_box = QWidget()
         tlay = QHBoxLayout(title_box)
         tlay.setContentsMargins(16, 4, 16, 2)
+        tlay.setSpacing(6)
+        # 进了聚合二级列表才出现：← 返回上一级
+        self.btn_back = QToolButton()
+        self.btn_back.setObjectName("catAdd")
+        self.btn_back.setText("←")
+        self.btn_back.setAutoRaise(True)
+        self.btn_back.setToolTip("返回上一级列表")
+        self.btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_back.clicked.connect(lambda *_: self.close_group())
+        self.btn_back.hide()
+        tlay.addWidget(self.btn_back)
         tlay.addWidget(self.list_title)
         tlay.addStretch(1)
         self.list_sub = QLabel("")
         self.list_sub.setObjectName("sub")
         tlay.addWidget(self.list_sub)
+        # 二级列表专属：排序（新→旧 / 旧→新）与「⋯」菜单
+        self.btn_group_order = QToolButton()
+        self.btn_group_order.setObjectName("catAdd")
+        self.btn_group_order.setAutoRaise(True)
+        self.btn_group_order.setText("旧到新")
+        self.btn_group_order.setToolTip("切换这一组的排序：新的在上 / 旧的在上")
+        self.btn_group_order.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_group_order.clicked.connect(lambda *_: self._toggle_group_order())
+        self.btn_group_order.hide()
+        tlay.addWidget(self.btn_group_order)
+        self.btn_group_more = QToolButton()
+        self.btn_group_more.setObjectName("catAdd")
+        self.btn_group_more.setAutoRaise(True)
+        self.btn_group_more.setText("⋯")
+        self.btn_group_more.setToolTip("这一组的批量操作")
+        self.btn_group_more.setCursor(Qt.CursorShape.PointingHandCursor)
+        # 菜单不挂在按钮上：InstantPopup 会额外画一个 menu-indicator 箭头，把 ⋯ 挤歪
+        self.group_more_menu = QMenu(self.btn_group_more)
+        self.btn_group_more.clicked.connect(lambda *_: self._popup_group_more())
+        self.btn_group_more.hide()
+        tlay.addWidget(self.btn_group_more)
         lay.addWidget(title_box)
 
         # ---- 列表操作条（照网易邮箱大师：左边文件夹下拉 + 分类页签，右边未读与全标已读）
@@ -2285,6 +2326,123 @@ class MainWindow(QMainWindow):
                 return label
         return "邮件"
 
+    # ------------------------------------------------------------ 聚合二级列表
+    # 网易邮箱大师「体验聚合新方案」：聚合邮件作为二级列表展示，保持与主列表一样的
+    # 使用体验。点聚合行 → 中间列换成这一组的全部邮件（同样两行、同样的头像和摘要），
+    # 标题变成「XX 的所有邮件」，右侧只显示被点的那一封；← 回主列表。
+    def _group_title_for(self, row: dict) -> str:
+        """按会话聚合用主题，按发件人聚合用发件人名（跟网易那条标题一致）。"""
+        if self.group_mode == "thread":
+            subject = (row.get("subject") or "").strip()
+            for pre in ("Re:", "RE:", "re:", "回复:", "答复:", "Fwd:", "FW:", "转发:"):
+                while subject.startswith(pre):
+                    subject = subject[len(pre):].strip()
+            if subject:
+                return f"{subject} 的所有邮件"
+        name = (row.get("from_name") or "").strip() or (row.get("from_addr") or "").strip()
+        return f"{name} 的所有邮件" if name else "这一组的所有邮件"
+
+    def in_group_list(self) -> bool:
+        return bool(self._group_open_ids)
+
+    def _set_list_rows(self, rows: list[dict], keep_id: int | None = None):
+        """刷列表并恢复选中，这段期间的选中变化不算「用户点了聚合行」。"""
+        self._suppress_group_open = True
+        try:
+            self.list.set_rows(rows, keep_id=keep_id)
+        finally:
+            self._suppress_group_open = False
+
+    def open_group(self, row: dict, select_id: int | None = None) -> bool:
+        """点聚合行：进二级列表。返回 True 表示已经接管这次点击。"""
+        ids = [int(x) for x in (row.get("ids") or [row.get("id")])]
+        if len(ids) < 2:
+            return False
+        self._group_open_ids = ids
+        self._group_open_row = dict(row)
+        self._group_open_title = self._group_title_for(row)
+        self._group_old_first = False
+        self.btn_back.show()
+        self.btn_group_order.show()
+        self.btn_group_more.show()
+        self.listbar.hide()
+        self.reload_group_list(keep_id=select_id, select_first=True)
+        self.set_status(f"{self._group_open_title} · {len(ids)} 封")
+        return True
+
+    def _leave_group_silent(self):
+        """只把界面状态退回主列表，不重新取数据。"""
+        self._group_open_ids = []
+        self._group_open_title = ""
+        self._group_old_first = False
+        self.btn_back.hide()
+        self.btn_group_order.hide()
+        self.btn_group_more.hide()
+        self.listbar.show()
+
+    def close_group(self):
+        """← 返回主列表，并且把刚才那个聚合行重新选中。"""
+        back_id = int((self._group_open_row or {}).get("id") or 0)
+        self._leave_group_silent()
+        self._group_open_row = None
+        self.reload_messages(keep_id=back_id or None)
+
+    def reload_group_list(self, keep_id: int | None = None, select_first: bool = False):
+        """二级列表的填充：跟主列表同一套行渲染，只是数据来源是这一组的 ids。"""
+        rows: list[dict] = []
+        for mid in self._group_open_ids:
+            item = self.store.message(int(mid))
+            if item:
+                rows.append(dict(item))
+        rows.sort(key=lambda r: int(r.get("date_ts") or 0), reverse=not self._group_old_first)
+        self.list.set_show_account(False)
+        target = keep_id
+        if target is None and select_first and rows:
+            target = int(rows[0]["id"])
+        self._set_list_rows(rows, keep_id=target)
+        if select_first and rows and self.list.currentIndex().row() < 0:
+            self.list.setCurrentIndex(self.list.model_.index(0, 0))
+        self.list_title.setText(self._group_open_title)
+        self.list_sub.setText(f"{len(rows)} 封")
+        unseen = sum(1 for r in rows if not int(r.get("seen") or 0))
+        self.unread_label.setText(f"{unseen} 封未读" if unseen else "")
+        self.btn_group_order.setText("旧到新" if not self._group_old_first else "新到旧")
+
+    def _toggle_group_order(self):
+        if not self._group_open_ids:
+            return
+        self._group_old_first = not self._group_old_first
+        self.reload_group_list(keep_id=self.current_message_id)
+        self.set_status("这一组改成" + ("旧的在上" if self._group_old_first else "新的在上"))
+
+    def _popup_group_more(self):
+        """⋯ 就地弹出这一组的批量操作菜单。"""
+        self._fill_group_more()
+        self.group_more_menu.exec(
+            self.btn_group_more.mapToGlobal(self.btn_group_more.rect().bottomLeft()))
+
+    def _fill_group_more(self):
+        menu = self.group_more_menu
+        menu.clear()
+        n = len(self._group_open_ids)
+        menu.addAction(f"全部标为已读（{n} 封）", lambda *_: self._group_mark_all_seen())
+        menu.addAction(f"删除这一组（{n} 封）…", lambda *_: self.delete_group_current())
+        menu.addSeparator()
+        menu.addAction("返回主列表", lambda *_: self.close_group())
+
+    def _group_mark_all_seen(self):
+        if not self._group_open_ids:
+            return
+        n = 0
+        for mid in list(self._group_open_ids):
+            item = self.store.message(int(mid))
+            if item is not None and not int(item["seen"] or 0):
+                self.store.set_seen(int(mid), True)
+                n += 1
+        self.reload_group_list(keep_id=self.current_message_id)
+        self.reload_sidebar_counts_only()
+        self.set_status(f"这一组已标 {n} 封为已读")
+
     # 列表一次最多显示这么多行
     LIST_LIMIT = 800
     # 聚合模式下先从库里取这么多封再折叠，折叠完才按 LIST_LIMIT 截断
@@ -2323,10 +2481,15 @@ class MainWindow(QMainWindow):
                 text += " · 仅统计最新部分"
         self.list_sub.setText(text)
 
-    def reload_messages(self):
+    def reload_messages(self, keep_id: int | None = None):
+        # 换范围（文件夹 / 账户 / 视图 / 搜索 / 收信）就退回主列表，
+        # 免得二级列表还挂在上一次那一组上。二级列表自己刷新不走这里。
+        if self._group_open_ids:
+            self._leave_group_silent()
+            self._group_open_row = None
         rows, total = self._load_rows()
         self.list.set_show_account(self.current_folder_id is None and self.current_account_id is None)
-        self.list.set_rows(rows, keep_id=self.current_message_id)
+        self._set_list_rows(rows, keep_id=keep_id if keep_id is not None else self.current_message_id)
         self.list_title.setText(self._scope_title())
         self._set_list_sub(rows, total)
         self._refresh_listbar(rows)
@@ -3564,6 +3727,10 @@ class MainWindow(QMainWindow):
     def on_mail_selected(self, row: dict):
         if not row:
             return
+        # 主列表里点到「聚合行」：不在这里渲染，换成二级列表（网易邮箱大师的新方案）
+        if (self._grouped_read() and not self._group_open_ids
+                and not self._suppress_group_open and self.open_group(row)):
+            return
         if self._rendered_id == int(row["id"]):
             self.current_row = row
             return
@@ -3611,7 +3778,11 @@ class MainWindow(QMainWindow):
             self.reload_sidebar()
 
     def _grouped_read(self) -> bool:
-        """列表按会话或按发件人聚合时，阅读区按「所有邮件」整页折叠显示。"""
+        """列表按会话或按发件人聚合时，点聚合行要进二级列表而不是直接读一封。
+
+        注意：阅读区不再把一整组折叠成一张长页（那是旧方案），改成中间列的二级列表，
+        跟主列表一样点一封看一封。
+        """
         return self.group_mode in ("thread", "sender")
 
     def _thread_ids_for(self, row: dict) -> list:
@@ -3917,9 +4088,14 @@ class MainWindow(QMainWindow):
 
     def reload_messages_quiet(self):
         """只刷新列表里的状态（已读/星标），不打断阅读区。"""
+        if self._group_open_ids:
+            self.reload_group_list(keep_id=self.current_message_id)
+            self._update_counts()
+            self.reload_sidebar_counts_only()
+            return
         rows, total = self._load_rows()
         self.list.set_show_account(self.current_folder_id is None and self.current_account_id is None)
-        self.list.set_rows(rows, keep_id=self.current_message_id)
+        self._set_list_rows(rows, keep_id=self.current_message_id)
         self._set_list_sub(rows, total)
         self._update_counts()
         self.reload_sidebar_counts_only()
@@ -4051,7 +4227,8 @@ class MainWindow(QMainWindow):
         row = self.current_row
         if not row:
             return
-        ids = [int(x) for x in (row.get("ids") or [row["id"]])]
+        # 二级列表里 current_row 是单封，这一组的范围得从 _group_open_ids 拿
+        ids = [int(x) for x in (self._group_open_ids or (row.get("ids") or [row["id"]]))]
         targets: list[int] = []
         # 同一封邮件在本地可能不止一条记录（老版本同步留下的副本），一起算进去
         for mid in ids:
