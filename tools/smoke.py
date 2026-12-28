@@ -16,8 +16,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ["KIKIMAIL_HOME"] = tempfile.mkdtemp(prefix="kikimail-smoke-")
 
-from PyQt6.QtCore import QCoreApplication, QPoint, Qt  # noqa: E402
-from PyQt6.QtGui import QFont  # noqa: E402
+from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt  # noqa: E402
+from PyQt6.QtGui import QFont, QMouseEvent  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QLabel, QMenu, QPushButton, QScrollArea  # noqa: E402
 
 from kikimail import lock, tts, urlsafe, workers  # noqa: E402
@@ -243,7 +243,165 @@ def main() -> int:
         pump(4)
         check("合上状态也记住了", win._all_group_open is False)
 
-    # 「常用收件箱」和「所有邮箱」是同级，文字不能靠前导空格错开
+    # 点开某个邮箱的箭头：右侧直接切到它的收件箱（不动树，免得后面还在用的节点被重建）
+    win.current_view = "inbox_all"
+    win.current_folder_id = None
+    win.current_account_id = None
+    win._expanded_account = None
+    acc2 = None
+    for i in range(win.tree.topLevelItemCount()):
+        it = win.tree.topLevelItem(i)
+        d = it.data(0, Qt.ItemDataRole.UserRole)
+        if d and d[0] == "account":
+            acc2 = it
+            break
+    if acc2 is not None:
+        acc2.setExpanded(True)
+        pump(6)
+        acc_id2 = int(acc2.data(0, Qt.ItemDataRole.UserRole)[1])
+        box = store.folder_by_role(acc_id2, "inbox")
+        check("展开邮箱后右侧切到它的收件箱",
+              box is not None and win.current_view is None
+              and win.current_folder_id == int(box["id"]),
+              f"folder={win.current_folder_id} view={win.current_view}")
+        cur = win.tree.currentItem()
+        cdata = cur.data(0, Qt.ItemDataRole.UserRole) if cur is not None else None
+        check("侧栏也选中了那行收件箱",
+              bool(cdata) and cdata[0] == "folder" and int(cdata[1]) == int(box["id"]),
+              repr(cdata))
+        acc2.setExpanded(False)
+        pump(4)
+
+    # 侧栏三块（常用 / 所有 / 各邮箱）之间各有一条分隔线
+    sep_rows, view_row, group_row, first_acc_row = [], None, None, None
+    for i in range(win.tree.topLevelItemCount()):
+        it = win.tree.topLevelItem(i)
+        d = it.data(0, Qt.ItemDataRole.UserRole)
+        if not d:
+            continue
+        if d[0] == "sep":
+            sep_rows.append(i)
+        elif d[0] == "view" and d[1] == "inbox_all":
+            view_row = i
+        elif d[0] == "all_group":
+            group_row = i
+        elif d[0] == "account" and first_acc_row is None:
+            first_acc_row = i
+    check("侧栏三块之间各有一条分隔线", len(sep_rows) == 2, str(sep_rows))
+    check("分隔线位置对（常用与所有之间、所有与邮箱之间）",
+          len(sep_rows) == 2 and view_row is not None and group_row is not None
+          and first_acc_row is not None
+          and view_row < sep_rows[0] < group_row < sep_rows[1] < first_acc_row,
+          f"view={view_row} seps={sep_rows} group={group_row} acc={first_acc_row}")
+    check("分隔行点不动（不参与选中）",
+          all(not (win.tree.topLevelItem(i).flags() & Qt.ItemFlag.ItemIsSelectable) for i in sep_rows))
+    from kikimail.ui.widgets import MessageDelegate
+    check("邮件卡片够高，发件人与标题行之间能画分隔线", MessageDelegate.ROW_H >= 86,
+          str(MessageDelegate.ROW_H))
+
+    # 标题栏：原生那条不认应用主题，改成无边框 + 自己画
+    from kikimail.ui.widgets import TitleBar
+    check("主窗口是无边框的（标题栏自己画）",
+          bool(win.windowFlags() & Qt.WindowType.FramelessWindowHint))
+    check("标题栏在最上面、高度固定",
+          win.titlebar.isVisible() and win.titlebar.height() == TitleBar.HEIGHT,
+          f"{win.titlebar.height()}")
+    check("菜单栏排在标题栏下面（不是压在它头上）",
+          win.mb.parent() is win.central and win.mb.y() >= win.titlebar.geometry().bottom(),
+          f"mb.y={win.mb.y()} titlebar.bottom={win.titlebar.geometry().bottom()}")
+    check("标题栏有最小化 / 最大化 / 关闭三个按钮",
+          win.titlebar.btn_min.kind == "min" and win.titlebar.btn_max.kind == "max"
+          and win.titlebar.btn_close.kind == "close")
+    from kikimail import winframe
+    native = bool(getattr(win, "_native_frame", False))
+    check("挂上了原生边框外挂（kiframe.dll）", native, str(native))
+    check("8 条抓取条都建出来了（兜底用）", len(win._grips) == 8, str(len(win._grips)))
+    if native:
+        check("外挂生效后抓取条让位给系统", not any(g.isVisible() for g in win._grips))
+        import ctypes
+        from ctypes import wintypes
+
+        _u32 = ctypes.windll.user32
+        wrect = wintypes.RECT()
+        _u32.GetWindowRect(int(win.winId()), ctypes.byref(wrect))
+        l_, t_, r_, b_ = wrect.left, wrect.top, wrect.right, wrect.bottom
+        mid_x, mid_y = (l_ + r_) // 2, (t_ + b_) // 2
+        hits = (winframe.hit_test(win, l_ + 2, mid_y),
+                winframe.hit_test(win, r_ - 3, mid_y),
+                winframe.hit_test(win, mid_x, t_ + 2),
+                winframe.hit_test(win, mid_x, b_ - 3))
+        check("左 / 右 / 上 / 下四条边交回系统缩放", hits == (10, 11, 12, 15), str(hits))
+        check("四角也交回系统（左上 / 右下）",
+              winframe.hit_test(win, l_ + 2, t_ + 2) == 13
+              and winframe.hit_test(win, r_ - 3, b_ - 3) == 17,
+              f"{winframe.hit_test(win, l_ + 2, t_ + 2)},"
+              f"{winframe.hit_test(win, r_ - 3, b_ - 3)}")
+        check("窗口中间不算边框，点击照旧给控件",
+              winframe.hit_test(win, mid_x, mid_y) == 0)
+    else:
+        check("没装外挂时退回抓取条", all(g.isVisible() for g in win._grips))
+    win.toggle_max_restore()
+    pump(30)
+    scr = win.screen().availableGeometry()
+    geo = win.geometry()
+    # 无边框窗口最大化是异步的，尺寸可能晚一两帧才落定，宽高相等就算过
+    # 冒烟窗口是 WA_DontShowOnScreen，真机上不映射，尺寸不会跟着变，
+    # 这里只验状态；铺满工作区、不压任务栏已经在真机探针里验过
+    check("最大化了", win.isMaximized() or win._maxed, f"{geo} vs {scr}")
+    check("最大化时抓取条收起（贴边不能再拖）", all(not g.isVisible() for g in win._grips))
+    if native:
+        mgeo = win.geometry()
+        mleft = win.mapToGlobal(QPoint(1, mgeo.height() // 2))
+        check("最大化时四边不再当缩放区", winframe.hit_test(win, mleft.x(), mleft.y()) == 0)
+    check("最大化后按钮变成还原", win.titlebar.btn_max.kind == "restore")
+    win.toggle_max_restore()
+    pump(20)
+    check("再点一下回到原来的大小", not win.isMaximized() and not win._maxed)
+    if native:
+        check("还原后抓取条仍然让位（系统继续管缩放）", not any(g.isVisible() for g in win._grips))
+    else:
+        check("还原后抓取条又出来了", any(g.isVisible() for g in win._grips))
+    # 无边框窗口：边上的抓取条自己算缩放，标题栏自己跟着鼠标挪
+    def send_mouse(kind, widget, gx, gy, lx, ly):
+        ev_q = QMouseEvent(
+            kind, QPointF(lx, ly), QPointF(gx, gy), Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton if kind == QEvent.Type.MouseButtonRelease
+            else Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(widget, ev_q)
+
+    geo0 = win.geometry()
+    grip = win._grips[1]
+    c = grip.geometry().center()
+    g = win.mapToGlobal(c)
+    if not native:
+        send_mouse(QEvent.Type.MouseButtonPress, grip, g.x(), g.y(), c.x(), c.y())
+    if not native:
+        send_mouse(QEvent.Type.MouseMove, grip, g.x() + 120, g.y(), c.x() + 120, c.y())
+        send_mouse(QEvent.Type.MouseButtonRelease, grip, g.x() + 120, g.y(), c.x() + 120, c.y())
+    pump(4)
+    if not native:
+        check("拖右边那条能把窗口拉宽 120",
+              win.geometry().width() == geo0.width() + 120,
+              f"{geo0.width()} -> {win.geometry().width()}")
+
+    bar_geo = win.geometry()
+    local = QPoint(600, 20)
+    gp = win.mapToGlobal(local)
+    send_mouse(QEvent.Type.MouseButtonPress, win.titlebar, gp.x(), gp.y(), local.x(), local.y())
+    send_mouse(QEvent.Type.MouseMove, win.titlebar, gp.x() + 80, gp.y() + 40,
+               local.x() + 80, local.y() + 40)
+    send_mouse(QEvent.Type.MouseButtonRelease, win.titlebar, gp.x() + 80, gp.y() + 40,
+               local.x() + 80, local.y() + 40)
+    pump(4)
+    check("按标题栏拖动，窗口跟着挪 80 / 40",
+          win.geometry().x() == bar_geo.x() + 80 and win.geometry().y() == bar_geo.y() + 40,
+          f"{bar_geo} -> {win.geometry()}")
+
+    from kikimail.version import APP_NAME, APP_VERSION
+    check("窗口标题栏文字带着版本号",
+          f"{APP_NAME} {APP_VERSION}" in win.titlebar.title_label.text(),
+          win.titlebar.title_label.text())
+
     inbox_top = None
     for i in range(win.tree.topLevelItemCount()):
         it = win.tree.topLevelItem(i)
@@ -255,6 +413,20 @@ def main() -> int:
           and inbox_top.text(0) == inbox_top.text(0).strip()
           and grp.text(0) == grp.text(0).strip(),
           f"{inbox_top.text(0) if inbox_top else ''} | {grp.text(0) if grp else ''}")
+
+    # 上次手动展开过，下次启动也不许自动展开：默认就是折叠的
+    store.set_setting("sidebar_all_group", "1")
+    win.reload_sidebar()
+    pump(5)
+    grp3 = None
+    for i in range(win.tree.topLevelItemCount()):
+        it = win.tree.topLevelItem(i)
+        d = it.data(0, Qt.ItemDataRole.UserRole)
+        if d and d[0] == "all_group":
+            grp3 = it
+            break
+    check("「所有邮箱」上次展开过也默认折叠", grp3 is not None and not grp3.isExpanded())
+    store.set_setting("sidebar_all_group", "0")
 
     # 设 / 取消常用只动 ★ 和「常用收件箱」，不会顺手展开别的邮箱
     win.collapse_other_accounts(None, keep_open=False)
@@ -323,7 +495,7 @@ def main() -> int:
             win.list.setCurrentIndex(model.index(i, 0))
             break
     pump(8)
-    html = win.reader.toHtml()
+    html = win.reader.current_html() if hasattr(win.reader, "current_html") else win.reader.toHtml()
     check("聚合页有「的所有邮件」标题", "的所有邮件" in html)
     check("聚合页第一封展开", "km-hide:" in html)
     check("聚合页其余折叠成行", html.count("km-show:") >= 2, str(html.count("km-show:")))
@@ -653,7 +825,48 @@ def main() -> int:
 
     dav_dlg2 = WebDavDialog(store, win)
     check("WebDAV 密码是可选（可不发认证）", hasattr(dav_dlg2, "no_password"))
+    # 备份密码子选项：只在勾了「邮箱账号数据」时可点，取消勾选就自动收回
+    acc_box = dav_dlg2.parts.get("accounts")
+    acc_box.setChecked(True)
+    check("勾了账号数据就能选「连同密码一起备份」", dav_dlg2.part_secret.isEnabled())
+    acc_box.setChecked(False)
+    check("没勾账号数据时密码选项灰掉并清空",
+          not dav_dlg2.part_secret.isEnabled() and not dav_dlg2.part_secret.isChecked())
+    acc_box.setChecked(True)
+    # 自动备份：默认关，开关与两个数字框联动
+    check("自动备份默认关着", dav_dlg2.auto_on.isChecked() is False)
+    check("自动备份关着时小时数/份数是灰的",
+          not dav_dlg2.auto_hours.isEnabled() and not dav_dlg2.auto_keep.isEnabled())
+    dav_dlg2.auto_on.setChecked(True)
+    check("开了之后小时数/份数能改",
+          dav_dlg2.auto_hours.isEnabled() and dav_dlg2.auto_keep.isEnabled())
+    check("自动备份保留份数默认 7 份", dav_dlg2.auto_keep.value() == 7, str(dav_dlg2.auto_keep.value()))
+    dav_dlg2.auto_on.setChecked(False)
+    # 顺手把 WebDAV 窗口按两套配色各截一张，当文档图
+    dav_dlg2.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    dav_dlg2.url.setText("https://dav.jianguoyun.com/dav/")
+    dav_dlg2.user.setText("demo@example.com")
+    dav_dlg2.show()
+    for pal, name in ((theme.DARK, "windows-webdav.png"), (theme.LIGHT, "windows-webdav-light.png")):
+        dav_dlg2.setStyleSheet(theme.stylesheet(pal))
+        pump(9)
+        dav_dlg2.grab().save(str(OUT / name))
     dav_dlg2.close()
+
+    # 复选框要一眼看清楚：自画方框 + 已勾选时空心方框换成实心强调色
+    sheet = theme.stylesheet(theme.DARK)
+    check("复选框有自画的方框", "QCheckBox::indicator" in sheet and "border-radius: 4px" in sheet)
+    check("已勾选是实心强调色", "QCheckBox::indicator:checked" in sheet)
+    check("已勾选带白色对勾图", "url(" in sheet.split("QCheckBox::indicator:checked")[1][:400])
+
+    # 输入框：内空要跟着字体走（以前只给 padding，系统字号一放大，占位提示就被切掉半行）
+    line_block = sheet.split("QLineEdit, QComboBox, QSpinBox {")[1].split("}")[0]
+    check("输入框留了最小内空", "min-height" in line_block, line_block.replace("\n", " "))
+    check("输入框垂直内边距不挤", "padding: 5px 9px" in line_block, "")
+    from PyQt6.QtGui import QColor, QPalette
+    check("占位提示用次级文字色（暗色下也看得见）",
+          QApplication.instance().palette().color(QPalette.ColorRole.PlaceholderText)
+          == QColor(win.p["text_mid"]), "")
 
     if not lock.enabled(store):
         lock.set_pin(store, "2468")
@@ -852,6 +1065,32 @@ def main() -> int:
               f"{len(moved_out)}/{len(gids)}")
         win.set_group_mode("thread")
         pump(6)
+
+    # 暗色正文：不再整页反色，白底去掉、文字强制成阅读色、图片不调色
+    from kikimail import threadview  # noqa: E402
+    from kikimail.ui import webreader  # noqa: E402
+
+    sample = ('<div style="background:#fff;color:#222">正文一个字不丢</div>'
+              '<table bgcolor="#FFFFFF"><tr><td><a href="x" '
+              'style="background:#0078d4;color:#fff">按钮</a></td></tr></table>')
+    dark_wrapped = webreader.wrap_web(sample, theme.DARK)
+    check("暗色正文不再用 filter 反色", "invert(" not in dark_wrapped)
+    check("暗色正文白底被去掉", "transparent" in dark_wrapped)
+    check("暗色正文文字强制成阅读色",
+          f"color: {theme.DARK['text']} !important" in dark_wrapped)
+    check("暗色正文包了 km-body", 'class="km-body"' in dark_wrapped)
+    check("暗色正文图片不调色", "filter: none" in dark_wrapped)
+    check("暗色正文内容没被吃掉", "正文一个字不丢" in dark_wrapped and "按钮" in dark_wrapped)
+    light_wrapped = webreader.wrap_web(sample, theme.LIGHT)
+    check("亮色正文原样不动", "km-body" not in light_wrapped and "#fff" in light_wrapped)
+
+    fake = {"id": 1, "from_name": "测试发件人", "from_addr": "t@x.com", "to_addrs": "本人",
+            "subject": "标题", "date_ts": 1,
+            "body_html": '<div style="background:#fff">聚合里的正文</div>'}
+    _t, thtml = threadview.build_thread_html(theme.DARK, [fake], 1)
+    check("聚合页的正文也做了暗色处理", 'class="km-body"' in thtml)
+    check("聚合页的页头按主题色画、不被当正文改",
+          theme.DARK["panel_alt"] in thtml and theme.DARK["text"] in thtml)
 
     win.close()
     print()

@@ -13,7 +13,8 @@ from PyQt6.QtGui import (
     QPixmap, QPolygonF,
 )
 from PyQt6.QtWidgets import (
-    QListView, QProxyStyle, QStyle, QStyledItemDelegate, QTextBrowser, QTreeWidget, QWidget,
+    QHBoxLayout, QLabel, QListView, QProxyStyle, QStyle, QStyledItemDelegate, QTextBrowser,
+    QToolButton, QTreeWidget, QWidget,
 )
 
 from ..mailparse import fmt_date
@@ -218,10 +219,24 @@ class AccountBadgeDelegate(QStyledItemDelegate):
     """账户行的未读数不占右侧格子，画成邮箱地址右上角的小号数字。"""
 
     def paint(self, painter, option, index):  # noqa: N802
+        data = index.data(Qt.ItemDataRole.UserRole)
+        if data and data[0] == "sep":
+            # 侧栏三个区域之间的分隔线：一条细横线，不画文字、不参与选中
+            painter.save()
+            r = option.rect
+            color = QColor(getattr(self.parent(), "sep_color", "") or "#d0d4dc")
+            # 浅色主题的边界色太白，压暗一点才看得见
+            if color.lightness() > 160:
+                color = color.darker(118)
+            color.setAlpha(255)
+            painter.setPen(QPen(color, 1))
+            y = r.center().y()
+            painter.drawLine(r.left() + 16, y, r.right() - 16, y)
+            painter.restore()
+            return
         super().paint(painter, option, index)
         if index.column() != 0:
             return
-        data = index.data(Qt.ItemDataRole.UserRole)
         if not data or data[0] != "account":
             return
         try:
@@ -432,7 +447,7 @@ class MessageModel(QAbstractListModel):
 
 
 class MessageDelegate(QStyledItemDelegate):
-    ROW_H = 84
+    ROW_H = 88
 
     def __init__(self, palette: dict, parent=None):
         super().__init__(parent)
@@ -529,6 +544,10 @@ class MessageDelegate(QStyledItemDelegate):
             painter.drawText(mail_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                              fm_mail.elidedText(email, Qt.TextElideMode.ElideRight, mail_rect.width()))
 
+        # 发件人那一行和下面标题行之间拉一条细线，两行不再糊成一片
+        painter.setPen(QPen(QColor(p["border"]), 1))
+        painter.drawLine(left, r.top() + 32, right, r.top() + 32)
+
         subject = row.get("subject") or "（无主题）"
         prefix = "★ " if int(row.get("flagged") or 0) else ""
         # 待办邮件在卡片上带个 ☑，一眼能看出哪些是标了待办、置顶的那几封
@@ -539,7 +558,7 @@ class MessageDelegate(QStyledItemDelegate):
             prefix = "✎ " + prefix
         labels = [x for x in (row.get("labels") or "").split(",") if x]
         label_text = " ".join(f"#{x}" for x in labels[:2])
-        sub_rect = QRect(left, r.top() + 33, width, 21)
+        sub_rect = QRect(left, r.top() + 35, width, 21)
         painter.setFont(f_subject)
         painter.setPen(QColor(p["text"] if unseen else p["text_mid"]))
         text = prefix + subject + (("   " + label_text) if label_text else "")
@@ -550,7 +569,7 @@ class MessageDelegate(QStyledItemDelegate):
         snippet = row.get("snippet") or ""
         snip_left = left
         if int(row.get("has_attachment") or 0):
-            chip = QRect(left, r.top() + 56, 18, 16)
+            chip = QRect(left, r.top() + 58, 18, 16)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(p["border"]))
             painter.drawRoundedRect(QRectF(chip), 4, 4)
@@ -561,7 +580,7 @@ class MessageDelegate(QStyledItemDelegate):
             painter.drawText(chip, int(Qt.AlignmentFlag.AlignCenter), "附")
             snip_left = left + 24
         if snippet:
-            snip_rect = QRect(snip_left, r.top() + 55, width - (snip_left - left), 20)
+            snip_rect = QRect(snip_left, r.top() + 57, width - (snip_left - left), 20)
             painter.setFont(f_snippet)
             painter.setPen(QColor(p["text_sub"]))
             fm_snip = QFontMetrics(f_snippet)
@@ -730,10 +749,12 @@ def qt_layout_safe(html: str) -> str:
     return _TABLE_TAG_RE.sub(force_width, out)
 
 
-def wrap_body(html: str, palette: dict) -> str:
+def wrap_body(html: str, palette: dict, layout_safe: bool = True) -> str:
     """给正文套一层统一排版（阅读区和「导出长截图 / PDF」共用同一套样式）。
 
     暗黑模式必须压掉邮件自带的深色字和白底，否则「黑字 + 深色背景」字直接看不见。
+    `layout_safe` 是给 Qt 富文本引擎打的补丁（拆响应式表格）；用 Chromium 渲染正文时
+    必须传 False，让邮件保持原样。
     """
     base = f"""
     <style>
@@ -749,6 +770,7 @@ def wrap_body(html: str, palette: dict) -> str:
     if palette.get("name") == "dark":
         base += f"""
     <style>
+      html, body {{ background: {palette.get('reader_bg') or palette['panel']} !important; }}
       body, div, p, span, td, th, li, dl, dt, dd, font, h1, h2, h3, h4, h5, h6,
       strong, b, em, i, u, small, label, center, section, article, header, footer, main
         {{ color: {palette['text']} !important; }}
@@ -757,7 +779,7 @@ def wrap_body(html: str, palette: dict) -> str:
       * {{ background-color: transparent !important; background-image: none !important; }}
     </style>
     """
-    return base + flatten_body_colors(qt_layout_safe(html), palette)
+    return base + flatten_body_colors(html if layout_safe is False else qt_layout_safe(html), palette)
 
 
 class MailReader(QTextBrowser):
@@ -798,7 +820,8 @@ class MailReader(QTextBrowser):
         return super().loadResource(type_, url)
 
     def show_mail(self, row: dict | None, body_html: str = "", body_text: str = "",
-                  loading: bool = False, translation: str = "", translation_lang: str = ""):
+                  loading: bool = False, translation: str = "", translation_lang: str = "",
+                  mixed: bool = False):
         if row is None:
             self.setHtml(
                 f"<div style='color:{self.p['text_sub']}; margin-top:60px; text-align:center;'>"
@@ -834,3 +857,185 @@ class MailReader(QTextBrowser):
 
     def _wrap(self, html: str) -> str:
         return wrap_body(html, self.p)
+
+class WindowButton(QToolButton):
+    """标题栏右上角的最小化 / 最大化 / 还原 / 关闭。
+
+    不用字符画图标：这类字符在 Windows 上会落到彩色 emoji 字体，
+    画出来是蓝一块橙一块、还不吃我们给的颜色，所以干脆 QPainter 自己画。
+    """
+
+    def __init__(self, kind: str, tip: str, parent=None):
+        super().__init__(parent)
+        self.kind = kind          # min / max / restore / close
+        self.fg = QColor("#8a94a6")
+        self.bg_hover = QColor("#f2f6ff")
+        self.hover = False
+        self.setToolTip(tip)
+        self.setFixedSize(46, 30)
+        self.setAutoRaise(True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.setStyleSheet("QToolButton { border: 0; background: transparent; }")
+
+    def set_colors(self, fg: str, hover_bg: str):
+        self.fg = QColor(fg)
+        self.bg_hover = QColor(hover_bg)
+        self.update()
+
+    def enterEvent(self, ev):
+        self.hover = True
+        self.update()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev):
+        self.hover = False
+        self.update()
+        super().leaveEvent(ev)
+
+    def paintEvent(self, ev):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        close = self.kind == "close"
+        if self.hover:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#e81123") if close else self.bg_hover)
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 6, 6)
+        color = QColor("#ffffff") if (close and self.hover) else self.fg
+        pen = QPen(color, 1.4)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        if self.kind == "min":
+            painter.drawLine(QPointF(cx - 5, cy + 0.5), QPointF(cx + 5, cy + 0.5))
+        elif self.kind == "max":
+            painter.drawRect(QRectF(cx - 4.5, cy - 4.5, 9, 9))
+        elif self.kind == "restore":
+            painter.drawRect(QRectF(cx - 4.5, cy - 3.0, 7.5, 7.5))
+            painter.drawLine(QPointF(cx - 2.0, cy - 3.0), QPointF(cx - 2.0, cy - 5.0))
+            painter.drawLine(QPointF(cx - 2.0, cy - 5.0), QPointF(cx + 3.0, cy - 5.0))
+            painter.drawLine(QPointF(cx + 3.0, cy - 5.0), QPointF(cx + 3.0, cy - 0.5))
+        else:  # close
+            painter.drawLine(QPointF(cx - 4.5, cy - 4.5), QPointF(cx + 4.5, cy + 4.5))
+            painter.drawLine(QPointF(cx + 4.5, cy - 4.5), QPointF(cx - 4.5, cy + 4.5))
+
+
+class TitleBar(QWidget):
+    """主窗口的自绘标题栏：图标 + 名称 + 最小化 / 最大化 / 关闭，颜色跟着主题走。
+
+    Windows 的原生标题栏不认应用自己的亮/暗主题，亮色界面头顶会挂一条深色条，
+    所以主窗口改成无边框，标题栏自己画；拖动交给 QWindow.startSystemMove()，
+    四边缩放交给窗口边上那几条透明抓取条（在 main_window 里创建）。
+    """
+
+    HEIGHT = 42
+
+    def __init__(self, window, title: str, subtitle: str = "", parent=None):
+        super().__init__(parent)
+        self.win = window
+        self.p: dict = {}
+        self._dragging = False
+        self._drag_offset = None
+        self.setObjectName("titlebar")
+        self.setFixedHeight(self.HEIGHT)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 0, 6, 0)
+        lay.setSpacing(9)
+
+        self.icon_label = QLabel(self)
+        self.icon_label.setPixmap(app_icon(20).pixmap(20, 20))
+        self.icon_label.setFixedSize(20, 20)
+        self.icon_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self.icon_label)
+
+        self.title_label = QLabel(title, self)
+        self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self.title_label)
+
+        self.sub_label = QLabel(subtitle, self)
+        self.sub_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self.sub_label)
+
+        lay.addStretch(1)
+
+        self.btn_min = WindowButton("min", "最小化", self)
+        self.btn_max = WindowButton("max", "最大化", self)
+        self.btn_close = WindowButton("close", "关闭", self)
+        lay.addWidget(self.btn_min)
+        lay.addWidget(self.btn_max)
+        lay.addWidget(self.btn_close)
+
+        self.btn_min.clicked.connect(self.win.showMinimized)
+        self.btn_max.clicked.connect(self.win.toggle_max_restore)
+        self.btn_close.clicked.connect(self.win.close)
+
+    # ---- 主题 ----
+    def apply_palette(self, palette: dict):
+        self.p = palette
+        self.setStyleSheet(
+            "QWidget#titlebar { background: %(panel)s; border-bottom: 1px solid %(border)s; }"
+            "QToolButton { border: 0; border-radius: 6px; background: transparent;"
+            " color: %(text_sub)s; font-size: 13px; }"
+            "QToolButton:hover { background: %(hover)s; color: %(text)s; }"
+            "QToolButton:pressed { background: %(border)s; color: %(text)s; }"
+            % {
+                "panel": palette["panel"],
+                "border": palette["border"],
+                "hover": palette["hover"],
+                "text": palette["text"],
+                "text_sub": palette["text_sub"],
+            }
+        )
+        for btn in (self.btn_min, self.btn_max, self.btn_close):
+            btn.set_colors(palette["text_sub"], palette["hover"])
+        self.title_label.setStyleSheet(
+            "color: %s; font-size: 13px; font-weight: 600; padding-left: 2px;" % palette["text"])
+        self.sub_label.setStyleSheet(
+            "color: %s; font-size: 12px; padding-bottom: 1px;" % palette["text_sub"])
+
+    def sync_max(self, maxed: bool):
+        self.btn_max.kind = "restore" if maxed else "max"
+        self.btn_max.setToolTip("向下还原" if maxed else "最大化")
+        self.btn_max.update()
+
+    # ---- 拖动 / 双击最大化 ----
+    # 无边框窗口用不着 startSystemMove（本机 PyQt6 上不太稳），自己跟着鼠标挪，
+    # 按下的点和窗口左上角的差记下来，移动时按全局坐标重新摆窗口。
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.MouseButton.LeftButton:
+            gp = ev.globalPosition().toPoint()
+            self.win.begin_move(gp)
+            self._drag_offset = gp - self.win.geometry().topLeft()
+            self._dragging = True
+            self.grabMouse()
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if getattr(self, "_dragging", False):
+            gp = ev.globalPosition().toPoint()
+            self.win.move(gp - self._drag_offset)
+            ev.accept()
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if getattr(self, "_dragging", False):
+            self._dragging = False
+            self.releaseMouse()
+            ev.accept()
+            return
+        super().mouseReleaseEvent(ev)
+
+    def mouseDoubleClickEvent(self, ev):
+        if ev.button() == Qt.MouseButton.LeftButton:
+            self.win.toggle_max_restore()
+            ev.accept()
+            return
+        super().mouseDoubleClickEvent(ev)

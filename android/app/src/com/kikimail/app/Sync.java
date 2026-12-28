@@ -18,6 +18,8 @@ public class Sync {
 
     public static class Result {
         public int newCount;
+        /** 这次把多少封「本地已删」的删除同步到了服务器。 */
+        public int pushed;
         public String error = "";
         public boolean ok() {
             return error == null || error.isEmpty();
@@ -79,12 +81,19 @@ public class Sync {
                 if (!imap.select(folder.name)) continue;
                 List<Integer> uids = imap.uidSearch("(SINCE " + since + ")");
                 List<Integer> have = db.existingUids(folder.id);
+                // 本地已删的那些（墓碑）不能再当新增收回来，否则每轮同步都要重抓一遍
+                java.util.Set<Integer> dead = db.deletedUids(acc.id, folder.name);
                 List<Integer> fresh = new ArrayList<>();
-                for (Integer uid : uids) if (!have.contains(uid)) fresh.add(uid);
+                for (Integer uid : uids) if (!have.contains(uid) && !dead.contains(uid)) fresh.add(uid);
                 for (int i = 0; i < fresh.size(); i += 40) {
                     List<Integer> chunk = fresh.subList(i, Math.min(fresh.size(), i + 40));
                     for (Imap.Header h : imap.fetchHeaders(chunk)) {
                         Db.Mail mail = toMail(acc, folder, h);
+                        if (db.isDeletedLocally(acc.id, mail.messageId)) {
+                            // 本地已经删了、服务器上还留着：记一笔墓碑就别再搬回收件箱
+                            db.addDeletedUid(acc.id, folder.name, h.uid);
+                            continue;
+                        }
                         boolean isNew = db.upsertMessage(mail);
                         if (isNew) result.newCount++;
                         if (isNew && "inbox".equals(folder.role) && !rules.isEmpty()) {
@@ -93,7 +102,15 @@ public class Sync {
                     }
                 }
             }
-            if (cb != null) cb.onProgress("完成，新增 " + result.newCount + " 封");
+            // 本地删除也推到服务器：服务器收件箱不能一直比本地多一大截
+            try {
+                result.pushed = pushDeletes(db, acc, imap, db.folderByRole(acc.id, "trash"), cb);
+            } catch (Exception ignored) {
+            }
+            if (cb != null) {
+                cb.onProgress("完成，新增 " + result.newCount + " 封"
+                        + (result.pushed > 0 ? "，删除同步 " + result.pushed + " 封" : ""));
+            }
         } catch (Exception e) {
             result.error = friendly(String.valueOf(e.getMessage()));
         } finally {
@@ -102,8 +119,66 @@ public class Sync {
         return result;
     }
 
-    private static Db.Mail toMail(Db.Account acc, Db.Folder folder, Imap.Header h) {
-        Map<String, String> headers = Mime.parseHeaders(h.rawHeaders);
+    /** 把「本地已删、服务器上还留着」的邮件在服务器上也删掉：普通文件夹搬进回收站，回收站里的彻底删。 */
+    static int pushDeletes(Db db, Db.Account acc, Imap imap, Db.Folder trash, Progress cb) {
+        int moved = 0;
+        LinkedHashMap<String, List<Integer>> groups = db.deletedUidGroups(acc.id, true);
+        int total = 0;
+        for (List<Integer> v : groups.values()) total += v.size();
+        if (total == 0) return 0;
+        int done = 0;
+        for (Map.Entry<String, List<Integer>> e : groups.entrySet()) {
+            String name = e.getKey();
+            List<Integer> uids = e.getValue();
+            try {
+                if (!imap.select(name)) continue;
+            } catch (Exception ex) {
+                continue;
+            }
+            boolean goTrash = trash != null && !trash.name.equals(name);
+            for (int i = 0; i < uids.size(); i += 200) {
+                List<Integer> part = uids.subList(i, Math.min(uids.size(), i + 200));
+                done += part.size();
+                if (cb != null) cb.onProgress("同步删除到服务器 " + done + "/" + total + " …");
+                boolean ok = false;
+                if (goTrash) {
+                    try {
+                        ok = imap.moveUids(part, trash.name);
+                    } catch (Exception ex) {
+                        ok = false;
+                    }
+                }
+                if (!ok) {
+                    // 回退：逐个 COPY 到回收站，再统一删原件；COPY 失败说明服务器上已经没这封了
+                    List<Integer> todo = new ArrayList<>();
+                    for (Integer uid : part) {
+                        boolean copied = true;
+                        if (goTrash) {
+                            try {
+                                copied = imap.copyTo(uid, trash.name);
+                            } catch (Exception ex) {
+                                copied = false;
+                            }
+                        }
+                        if (!copied) continue;
+                        todo.add(uid);
+                    }
+                    if (!todo.isEmpty()) {
+                        try {
+                            if (!imap.deleteUids(todo)) continue;
+                        } catch (Exception ex) {
+                            continue;
+                        }
+                    }
+                }
+                db.markDeletedPushed(acc.id, name, part);
+                moved += part.size();
+            }
+        }
+        return moved;
+    }
+
+    private static Db.Mail toMail(Db.Account acc, Db.Folder folder, Imap.Header h) {        Map<String, String> headers = Mime.parseHeaders(h.rawHeaders);
         Db.Mail m = new Db.Mail();
         m.accountId = acc.id;
         m.folderId = folder.id;

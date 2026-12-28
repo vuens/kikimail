@@ -171,7 +171,48 @@ def mode_label(mode: str | None) -> str:
     return MODE_LABELS.get(normalize(mode), MODE_LABELS[DEFAULT_MODE])
 
 
+def _tick_path(p: dict) -> str:
+    """给「已勾选」的方框画一枚对勾，返回 QSS 能直接用的文件路径。
+
+    QSS 一旦给 ::indicator 写了尺寸/边框，Qt 就改成自己画：勾面里不会再出现系统那种
+    小黑勾（深色主题下几乎看不见），所以对勾得我们自己给一张图。图按配色画一次、
+    存在程序数据目录里，不往仓库塞二进制。
+    """
+    from PyQt6.QtCore import QPointF, Qt as _Qt
+    from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
+
+    from ..config import app_home
+
+    color = (p.get("panel") or "#ffffff").lstrip("#")
+    name = f"tick-{color}.png"
+    folder = app_home() / "ui"
+    path = folder / name
+    if path.exists():
+        return str(path).replace("\\", "/")
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        # 用 QImage 而不是 QPixmap：没有 QApplication 的时候（自检、离屏工具）也能画
+        img = QImage(32, 32, QImage.Format.Format_ARGB32)
+        img.fill(QColor(0, 0, 0, 0))
+        painter = QPainter(img)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = QPen(QColor(p["panel"]), 4.6)
+        pen.setCapStyle(_Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(_Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        curve = QPainterPath(QPointF(8.0, 17.0))
+        curve.lineTo(QPointF(13.6, 22.6))
+        curve.lineTo(QPointF(24.2, 9.4))
+        painter.drawPath(curve)
+        painter.end()
+        img.save(str(path), "PNG")
+    except Exception:
+        return ""
+    return str(path).replace("\\", "/")
+
+
 def stylesheet(p: dict) -> str:
+    tick = _tick_path(p)
     return f"""
     QWidget {{
         font-family: "{FONT_FAMILY}", "Segoe UI", sans-serif;
@@ -211,11 +252,23 @@ def stylesheet(p: dict) -> str:
         border: none;
         outline: 0;
     }}
-    QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit {{
+    /* 输入框里留出足够的内空：只给 padding 时，系统把字号放大（辅助功能里的「文本大小」、
+       或高 DPI 下的字体替换）会把文字顶到上下边框上，占位提示被切掉半行。
+       这里再给一个 min-height，让内空跟着字体走，不靠 padding 硬撑。 */
+    QLineEdit, QComboBox, QSpinBox {{
         background: {p['panel']};
         border: 1px solid {p['border']};
         border-radius: 7px;
-        padding: 6px 9px;
+        padding: 5px 9px;
+        min-height: 24px;
+        selection-background-color: {p['accent']};
+        selection-color: #ffffff;
+    }}
+    QPlainTextEdit, QTextEdit {{
+        background: {p['panel']};
+        border: 1px solid {p['border']};
+        border-radius: 7px;
+        padding: 5px 9px;
         selection-background-color: {p['accent']};
         selection-color: #ffffff;
     }}
@@ -296,7 +349,41 @@ def stylesheet(p: dict) -> str:
     QScrollBar::handle:vertical:hover {{ background: {p['text_sub']}; }}
     QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
     QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
-    QCheckBox {{ spacing: 6px; }}
+    QCheckBox {{ spacing: 8px; }}
+    /* 复选框要一眼看出勾没勾：自画方框 + 实心强调色 + 白色对勾，
+       系统那种「一根小黑勾、深色主题下看不见」的样式不再用。 */
+    QCheckBox::indicator, QRadioButton::indicator {{
+        width: 17px; height: 17px;
+        border: 1.5px solid {p['border_strong']};
+        border-radius: 4px;
+        background: {p['panel']};
+    }}
+    QCheckBox::indicator:hover, QRadioButton::indicator:hover {{
+        border-color: {p['accent']};
+    }}
+    QCheckBox::indicator:checked {{
+        background: {p['accent']};
+        border-color: {p['accent']};
+        image: url({tick});
+    }}
+    QCheckBox::indicator:indeterminate {{
+        background: {p['accent_soft']};
+        border-color: {p['accent']};
+    }}
+    QCheckBox::indicator:disabled {{
+        background: {p['bg']}; border-color: {p['border']};
+    }}
+    QCheckBox::indicator:checked:disabled {{
+        background: {p['border_strong']}; border-color: {p['border_strong']};
+        image: url({tick});
+    }}
+    QRadioButton {{ spacing: 8px; }}
+    QRadioButton::indicator {{ border-radius: 9px; }}
+    QRadioButton::indicator:checked {{
+        background: {p['panel']};
+        border: 5px solid {p['accent']};
+    }}
+    QCheckBox:disabled, QRadioButton:disabled {{ color: {p['text_sub']}; }}
     /* 邮箱设置那种分段 tab：做大一点、给圆角，别缩成一小块点不中 */
     QTabWidget::pane {{
         border: 1px solid {p['border']};

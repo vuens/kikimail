@@ -1,7 +1,8 @@
 """把本机数据打包成一个可上传的备份，以及从备份恢复。
 
 打包的是 JSON + gzip，包成两段：
-- accounts：账户配置（**不含密码密文**——它是这台机器上加密的，换机器解不开，恢复后要重新授权）
+- accounts：账户配置；密码默认不带（本机 DPAPI 加密的密文换机器解不开），勾了
+  「连同密码一起备份」才把**明文**密码放进 secret_plain，恢复时再用本机密钥加密回来
 - mail：文件夹 + 邮件（含已下载的正文、标签、已读/星标等状态）
 - settings：设置、标签、过滤规则、规则包元信息
 """
@@ -12,7 +13,9 @@ import gzip
 import json
 import time
 
-BACKUP_VERSION = 1
+from . import secret
+
+BACKUP_VERSION = 2
 
 # 勾选项 → 打包哪些表
 PART_TABLES = {
@@ -22,7 +25,7 @@ PART_TABLES = {
 }
 
 PART_LABELS = {
-    "accounts": "邮箱账号数据（邮箱地址、服务器、显示名、颜色；不含密码）",
+    "accounts": "邮箱账号数据（邮箱地址、服务器、显示名、颜色）",
     "mail": "邮件数据（文件夹、邮件、已读/星标/标签）",
     "settings": "设置与规则（收信间隔、主题、过滤规则、黑白名单）",
 }
@@ -36,8 +39,12 @@ def _dump(conn, table: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def build_payload(store, parts: list[str]) -> bytes:
-    """按勾选项打包，返回 gzip 后的字节。"""
+def build_payload(store, parts: list[str], with_secret: bool = False) -> bytes:
+    """按勾选项打包，返回 gzip 后的字节。
+
+    with_secret：把账户密码一起带走。本机存的是 DPAPI 密文，换台机器解不开，
+    所以这里解出来放透明文，恢复时再用那台机器的密钥重新加密。
+    """
     parts = [p for p in parts if p in PART_TABLES] or ["settings"]
     tables: set[str] = set()
     for part in parts:
@@ -46,15 +53,19 @@ def build_payload(store, parts: list[str]) -> bytes:
         "version": BACKUP_VERSION,
         "exported_at": int(time.time()),
         "parts": parts,
+        "with_secret": bool(with_secret and "accounts" in parts),
         "tables": {},
     }
     conn = store.conn()
     for table in sorted(tables):
         rows = _dump(conn, table)
         if table == "accounts":
-            # 密码密文只在本机可解，带过去也没用，反而让人以为恢复了能直接用
             for row in rows:
-                row.pop("secret", None)
+                token = row.pop("secret", "") or ""
+                if payload["with_secret"] and token:
+                    plain = secret.decrypt(token)
+                    if plain:
+                        row["secret_plain"] = plain
         payload["tables"][table] = rows
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return gzip.compress(raw, compresslevel=6)
@@ -110,10 +121,19 @@ def restore(store, payload: dict, parts: list[str]) -> dict:
                 if (acc["email"] or "").lower() == email.lower():
                     existing = dict(acc)
                     break
+            plain = str(row.get("secret_plain") or "")
             if existing is not None:
-                # 已存在：只补空字段，绝不覆盖本机密码和服务器设置
-                data["secret"] = existing.get("secret") or ""
+                # 已存在：只补空字段，绝不覆盖本机密码和服务器设置；
+                # 本机没存密码、备份里带密码，才把备份那份加密后用上
+                if existing.get("secret"):
+                    data["secret"] = existing.get("secret")
+                elif plain:
+                    data["secret"] = secret.encrypt(plain)
+                else:
+                    data["secret"] = ""
                 data["id"] = existing["id"]
+            elif plain:
+                data["secret"] = secret.encrypt(plain)
             store.save_account(data)
             stat["accounts"] += 1
 

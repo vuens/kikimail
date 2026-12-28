@@ -497,6 +497,19 @@ class ImapSession:
         typ, _ = self.conn.uid("COPY", str(uid), _q(folder))
         return typ == "OK"
 
+    def move_many(self, uids: list[int], folder: str) -> bool:
+        """UID MOVE 批量搬（一步顶 COPY+DELETE）。服务器不认 MOVE 就返回 False，让调用方回退。"""
+        assert self.conn is not None
+        uids = [int(u) for u in uids if int(u) > 0]
+        if not uids:
+            return True
+        for i in range(0, len(uids), 200):
+            part = uids[i:i + 200]
+            typ, _ = self.conn.uid("MOVE", ",".join(str(u) for u in part), _q(folder))
+            if typ != "OK":
+                return False
+        return True
+
     def delete(self, uid: int):
         self.delete_many([int(uid)])
 

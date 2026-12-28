@@ -308,6 +308,39 @@ public class Imap implements AutoCloseable {
         cmd("EXPUNGE");
     }
 
+    /** UID MOVE 批量搬（一步顶 COPY+DELETE）；服务器不认 MOVE 就返回 false，让调用方回退。 */
+    public boolean moveUids(List<Integer> uids, String folder) throws IOException {
+        if (uids == null || uids.isEmpty()) return true;
+        for (int i = 0; i < uids.size(); i += 200) {
+            List<Integer> part = uids.subList(i, Math.min(uids.size(), i + 200));
+            StringBuilder sb = new StringBuilder();
+            for (Integer uid : part) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(uid);
+            }
+            Reply r = cmd("UID MOVE " + sb + " " + quote(folder));
+            if (!r.ok) return false;
+        }
+        return true;
+    }
+
+    /** 打上 \Deleted 再 EXPUNGE，确认服务器真的执行了。 */
+    public boolean deleteUids(List<Integer> uids) throws IOException {
+        if (uids == null || uids.isEmpty()) return true;
+        for (int i = 0; i < uids.size(); i += 200) {
+            List<Integer> part = uids.subList(i, Math.min(uids.size(), i + 200));
+            StringBuilder sb = new StringBuilder();
+            for (Integer uid : part) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(uid);
+            }
+            Reply store = cmd("UID STORE " + sb + " +FLAGS (\\Deleted)");
+            if (!store.ok) return false;
+        }
+        Reply exp = cmd("EXPUNGE");
+        return exp.ok;
+    }
+
     public boolean append(String folder, byte[] raw, boolean seen) throws IOException {
         String tag = "A" + (tagSeq++);
         String flags = seen ? "(\\Seen)" : "()";

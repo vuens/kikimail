@@ -6,14 +6,15 @@ import os
 import pathlib
 import sys
 import tempfile
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 # 用真实 Windows 平台渲染（离屏平台没有字体库，文字会变方块），窗口不显示到屏幕上
 os.environ["KIKIMAIL_HOME"] = tempfile.mkdtemp(prefix="kikimail-shot-")
 
-from PyQt6.QtCore import QCoreApplication, Qt, QTimer  # noqa: E402
-from PyQt6.QtGui import QFont  # noqa: E402
+from PyQt6.QtCore import QCoreApplication, QPoint, Qt, QTimer  # noqa: E402
+from PyQt6.QtGui import QFont, QPainter  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from kikimail.config import DEFAULT_GROUP_MODE  # noqa: E402
@@ -32,6 +33,30 @@ OUT.mkdir(parents=True, exist_ok=True)
 def pump(times: int = 8):
     for _ in range(times):
         QCoreApplication.processEvents()
+
+
+def shot_window(win):
+    """窗口截图 + 正文区补上 Chromium 的画面。
+
+    QWebEngineView 的内容走独立合成层，不进窗口的离屏缓冲，直接 grab 主窗口只会
+    得到一块空白，所以把 view 自己抓一份贴回正文区。
+    """
+    # WebEngine 是异步渲染：不空转一会儿，抓到的正文还是白的
+    end = time.time() + 1.6
+    while time.time() < end:
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+    pix = win.grab()
+    try:
+        view_pix = win.reader.view.grab()
+        if view_pix.width() > 1 and view_pix.height() > 1:
+            tl = win.reader.mapTo(win, QPoint(0, 0))
+            painter = QPainter(pix)
+            painter.drawPixmap(tl, view_pix)
+            painter.end()
+    except Exception:
+        pass
+    return pix
 
 
 def main():
@@ -53,27 +78,45 @@ def main():
             win.list.setCurrentIndex(model.index(i, 0))
             break
     pump(20)
-    win.grab().save(str(OUT / "windows-main.png"))
+    shot_window(win).save(str(OUT / "windows-main.png"))
     print("saved", OUT / "windows-main.png")
 
     # 深色主题 + 正文翻译（译文在原文上方）
     win.set_theme_mode("dark", persist=False)
     pump(20)
-    win.grab().save(str(OUT / "windows-main-dark.png"))
+    shot_window(win).save(str(OUT / "windows-main-dark.png"))
     print("saved", OUT / "windows-main-dark.png")
 
-    win._translation = (
-        "王工：\n\n口径确认没问题。我这边周三零点前把线路快照和回退脚本准备好，"
-        "割接窗口内保持电话畅通；如果 03:20 还没恢复，就按预案回退到原路由。\n\n演示用户"
-    )
+    # 深色主题 + 正文翻译（译文直接盖在原文位置上：版式不动、只换字）
+    from kikimail import translate as _tr
+    cur = win.current_row or {}
+    tr_map = {
+        "你好：": "Hello,",
+        "老用户，机房的割接窗口批下来了，周三凌晨 0 点到 4 点，VM102 那台反代记得先做快照。"
+        "附件是割接脚本和回退步骤。":
+            "Lao Yan, the cutover window for the equipment room is approved: Wednesday 00:00–04:00. "
+            "Take a snapshot of the VM102 reverse proxy first. The cutover script and rollback "
+            "steps are attached.",
+        "—— 本邮件由演示数据生成，仅用于界面预览":
+            "— Generated from demo data, for interface preview only",
+    }
+    _orig_tr = _tr.translate_text
+    _tr.translate_text = (lambda text, target="zh-CN", timeout=12.0, progress=None:
+                          tr_map.get(text.strip(), text))
+    try:
+        # 演示邮件是中文，这里按「译成英文」演示原位翻译，不依赖联网
+        win._translation_html = _tr.translate_html(cur.get("body_html") or "", "en")
+    finally:
+        _tr.translate_text = _orig_tr
     win._translation_lang = "英文"
     win.btn_translate.setText("原文")
     win._rerender_reader()
     pump(20)
-    win.grab().save(str(OUT / "windows-translate.png"))
+    shot_window(win).save(str(OUT / "windows-translate.png"))
     print("saved", OUT / "windows-translate.png")
 
     win._translation = ""
+    win._translation_html = ""
     win._translation_lang = ""
     win.btn_translate.setText("翻译")
     win._rerender_reader()
@@ -91,10 +134,10 @@ def main():
             break
     pump(25)
     body_pix = []
-    body_pix.append(win.grab())
+    body_pix.append(shot_window(win))
     win.set_theme_mode("dark", persist=False)
     pump(20)
-    body_pix.append(win.grab())
+    body_pix.append(shot_window(win))
     win.set_theme_mode("light", persist=False)
     pump(10)
     for idx, pix in enumerate(body_pix):
@@ -113,7 +156,7 @@ def main():
     pump(25)
     win.set_theme_mode("dark", persist=False)
     pump(15)
-    win.grab().save(str(OUT / "windows-thread.png"))
+    shot_window(win).save(str(OUT / "windows-thread.png"))
     print("saved", OUT / "windows-thread.png")
     win.set_theme_mode("light", persist=False)
     win.set_group_mode(DEFAULT_GROUP_MODE)

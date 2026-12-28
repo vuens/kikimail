@@ -15,6 +15,7 @@ import tarfile
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 
 from . import otp, secret, translate
+from .db import is_label_view
 from .mailparse import html_to_text, parse_header_block, parse_mail, snippet_of
 from .netmail import ImapSession, MailError, SmtpSession, build_message, test_account
 from .rules import run_rules
@@ -47,6 +48,9 @@ def flags_of(raw) -> dict:
             answered = 1
         elif low == "\\draft":
             draft = 1
+        elif low == "\\important":
+            # Gmail 的「重要」标记：记成标签，好让「重要邮件」这个标签视图有东西可查
+            labels.append("Important")
         elif t.startswith("\\"):
             continue          # \Recent \Deleted 这类系统标记，不用存
         elif t.startswith("$"):
@@ -91,6 +95,68 @@ def submit(fn, *args, **kwargs) -> Task:
 
 
 # ------------------------------------------------------------------ 同步
+def push_deleted(store, account_id: int, sess=None, limit: int = 0, progress=None) -> dict:
+    """把「本地已经删了、服务器上还留着」的邮件在服务器上也删掉。
+
+    本地删除只落本地的话，服务器那份一直在，服务器收件箱永远比本地多一大截；
+    这里按墓碑（deleted_uids，按 账号+原文件夹+uid 记）对账，服务器那边也照同样语义处理：
+    普通文件夹里的搬进服务器「已删除」回收站（还能捞回来），本来就在「已删除」里的彻底删掉。
+    推成功的打 pushed=1，下次不再重复推。
+    """
+    acc = dict(store.account(account_id) or {})
+    if not acc:
+        raise MailError("账户不存在")
+    acc["password"] = secret.decrypt(acc.get("secret") or "")
+    groups = store.deleted_uid_groups(account_id, only_unpushed=True)
+    total = sum(len(v) for v in groups.values())
+    if not total:
+        return {"moved": 0, "failed": 0, "total": 0}
+    trash = store.folder_by_role(account_id, "trash")
+    own = sess is None
+    if own:
+        sess = ImapSession(acc).open()
+    moved = failed = 0
+    try:
+        for name, uids in groups.items():
+            try:
+                sess.select(name, readonly=False)
+            except MailError:
+                failed += len(uids)
+                continue
+            go_trash = trash is not None and name != trash["name"]
+            for i in range(0, len(uids), 200):
+                part = uids[i:i + 200]
+                if progress:
+                    progress(f"正在把 {acc['email']} 的「{name}」{i + len(part)}/{len(uids)} 的删除同步到服务器…")
+                ok = False
+                if go_trash:
+                    # 服务器支持 UID MOVE 就一把搬完，最快也最稳
+                    ok = sess.move_many(part, trash["name"])
+                if not ok:
+                    # 回退：逐个 COPY 到回收站，再统一删原件（服务器不支持 MOVE 或不带回收站时只剩删）
+                    todo = []
+                    for uid in part:
+                        if go_trash and not sess.copy_to(uid, trash["name"]):
+                            # 服务器上已经没这封了：不用再搬，直接算它已经没了
+                            continue
+                        todo.append(uid)
+                    if todo:
+                        try:
+                            sess.delete_many(todo)
+                        except MailError:
+                            continue
+                    ok = True
+                if ok:
+                    store.mark_deleted_pushed(account_id, name, part)
+                    moved += len(part)
+                else:
+                    failed += len(part)
+    finally:
+        if own:
+            sess.close()
+    return {"moved": moved, "failed": failed, "total": total, "email": acc["email"]}
+
+
 def sync_account(store, account_id: int, days: int | None = None, progress=None) -> dict:
     def say(text):
         if progress:
@@ -126,8 +192,13 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
         for name, info in known.items():
             if info["role"] not in ROLE_SYNC:
                 continue
+            if is_label_view(name, info["role"]):
+                # Gmail 的标签视图（[Gmail]/所有邮件、重要、已加星标…）不收：
+                # 同一封邮件会同时出现在收件箱和这些标签里，按文件夹收就会互相搬走，
+                # 收件箱被搬空、每轮启动都像「重新收一遍」。这些改成按账户实时查。
+                continue
             result["folders"] += 1
-            say(f"正在收取「{info['display']}」…")
+            say(f"正在收取 {acc['email']} 的「{info['display']}」…")
             try:
                 sess.select(name, readonly=True)
                 uids = sess.search_since(span)
@@ -138,7 +209,9 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
             fresh = [u for u in uids if u not in have and u not in dead]
             if not fresh:
                 continue
-            headers = sess.fetch_headers(fresh, progress=lambda a, b: say(f"「{info['display']}」{a}/{b}"))
+            headers = sess.fetch_headers(
+                fresh,
+                progress=lambda a, b: say(f"{acc['email']} 「{info['display']}」{a}/{b}"))
             for h in headers:
                 marks = flags_of(h.get("flags"))
                 if "\\Deleted" in (str(h.get("flags") or "")):
@@ -247,6 +320,15 @@ def sync_account(store, account_id: int, days: int | None = None, progress=None)
                         sess.delete(uid)
                     except MailError:
                         continue
+
+        # 本地删了、服务器上还留着的，顺手也在服务器上删掉（否则服务器收件箱永远比本地多一大截，
+        # 每轮同步都要把同一批重新比一遍）。默认开，设置里可关。
+        if store.get_setting("sync_deletes", "1") == "1":
+            try:
+                result["pushed"] = push_deleted(store, account_id, sess=sess,
+                                                progress=say).get("moved", 0)
+            except MailError:
+                result["pushed"] = 0
 
         # 正文顺手一起下：点开标题就能直接看，不用再等一轮
         todo = store.messages_without_body(account_id)
@@ -682,10 +764,14 @@ def server_action(store, msg_id: int, action: str, value: str | None = None, pro
         return {"skipped": True}
     acc["password"] = secret.decrypt(acc.get("secret") or "")
     folder = store.folder(row["folder_id"])
-    with ImapSession(acc) as sess:
-        sess.select(folder["name"], readonly=False)
-        uid = int(row["uid"])
-        try:
+    if folder is None:
+        return {"skipped": True}
+    uid = int(row["uid"])
+    name = folder["name"]
+    try:
+        # 连服务器都连不上也算一次「没做成」：记下来，下次收信补做，别让本地和服务器悄悄分叉
+        with ImapSession(acc) as sess:
+            sess.select(name, readonly=False)
             if action == "seen":
                 sess.mark_seen(uid, True)
             elif action == "unseen":
@@ -700,15 +786,19 @@ def server_action(store, msg_id: int, action: str, value: str | None = None, pro
                 sess.delete(uid)
             elif action == "delete":
                 sess.delete(uid)
-        except MailError:
-            # 网络/服务器不给面子：先记下来，下次收信时补做
-            store.queue_op(action, row["account_id"], folder["name"], uid=uid, value=value or "")
-            return {"action": action, "queued": True}
+    except MailError:
+        # 网络/服务器不给面子：先记下来，下次收信时补做
+        store.queue_op(action, row["account_id"], name, uid=uid, value=value or "")
+        return {"action": action, "queued": True}
     return {"action": action}
 
 
 def translate_mail(store, msg_id: int, target: str = "", progress=None) -> dict:
-    """把一封邮件正文译成 target（空则自动：中文→英文，其它→中文），结果落库缓存。"""
+    """把一封邮件正文译成 target（空则自动：中文→英文，其它→中文），结果落库缓存。
+
+    有 HTML 正文就在原文上就地翻（只换文字、不动版式），返回的 html 直接顶替正文显示；
+    纯文本邮件才退回逐段翻文本。缓存两份：`<lang>` 是纯文本，`<lang>:html` 是原位版。
+    """
     row = store.message(int(msg_id))
     if row is None:
         raise MailError("这封邮件已经不在本地了")
@@ -717,14 +807,25 @@ def translate_mail(store, msg_id: int, target: str = "", progress=None) -> dict:
     if not text:
         raise MailError("这封邮件还没有正文，先打开它下载正文再翻译")
     lang = translate.pick_target(text, target)
-    cached = store.get_translation(int(msg_id), lang)
-    if cached:
-        return {"text": cached, "lang": lang, "cached": True}
+    name = translate.LANGS.get(lang, lang)
+    html = row.get("body_html") or ""
+    cached_html = store.get_translation(int(msg_id), f"{lang}:html") if html.strip() else ""
+    cached_text = store.get_translation(int(msg_id), lang)
+    if (html.strip() and cached_html) or (not html.strip() and cached_text):
+        return {"text": cached_text or text, "html": cached_html, "lang": lang, "cached": True}
     if progress:
-        progress(f"正在翻译成{translate.LANGS.get(lang, lang)}…")
+        progress(f"正在翻译成{name}…")
+    if html.strip():
+        out_html = translate.translate_html(
+            html, lang, progress=lambda a, b: progress(f"正在翻译成{name}… {a}/{b}")
+            if progress else None)
+        out_text = translate.html_to_text_of(out_html)
+        store.save_translation(int(msg_id), f"{lang}:html", out_html)
+        store.save_translation(int(msg_id), lang, out_text)
+        return {"text": out_text, "html": out_html, "lang": lang, "cached": False}
     out = translate.translate_text(text, lang)
     store.save_translation(int(msg_id), lang, out)
-    return {"text": out, "lang": lang, "cached": False}
+    return {"text": out, "html": "", "lang": lang, "cached": False}
 
 
 def _open_for_folder(store, folder_id: int, readonly: bool = False):

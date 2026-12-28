@@ -2,21 +2,23 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tempfile
 import time
 from html import escape
 
-from PyQt6.QtCore import QSize, Qt, QTimer
-from PyQt6.QtGui import QAction, QActionGroup, QColor, QFont, QKeySequence
+from PyQt6.QtCore import QEvent, QModelIndex, QRect, QSize, Qt, QTimer
+from PyQt6.QtGui import (QAction, QActionGroup, QColor, QFont, QGuiApplication, QKeySequence, QPalette)
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
-    QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter, QStatusBar,
-    QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
+    QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton,
+    QSizePolicy, QSplitter, QStatusBar, QSystemTrayIcon, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
-from .. import autostart, lock, threadview, translate, tts, urlsafe, workers
+from .. import autobackup, autostart, lock, threadview, translate, tts, urlsafe, winframe, workers
 from ..netmail import is_hidden_folder
 from ..config import (
     DEFAULT_GROUP_MODE, GROUP_MODE_KEYS, GROUP_MODE_LABELS, ROLE_ORDER, VIEWS, app_home,
@@ -31,11 +33,85 @@ from .dialogs import (
     RulePacksDialog, RulesDialog, ShortcutsDialog,
 )
 from .widgets import (
-    BADGE_ROLE, AccountTree, BigBranchStyle, MailReader, MessageListView, app_icon, badge_icon,
-    dot_icon, grip_icon, line_icon,
+    BADGE_ROLE, AccountTree, BigBranchStyle, MailReader, MessageListView, TitleBar, app_icon,
+    badge_icon, dot_icon, grip_icon, line_icon,
 )
+from .webreader import HAVE_WEBENGINE, WebMailReader
 
 _IMG_RE = re.compile(r"<img[^>]+src=[\"']?https?:", re.IGNORECASE)
+
+def _chunks(seq, size: int):
+    """把 uid 列表切成小段：一次给服务器的量太大，IMAP 会自己把连接拖死。"""
+    for i in range(0, len(seq), size):
+        yield seq[i:i + size]
+
+
+class _Splitter(QSplitter):
+    """三栏分隔器：自己尺寸一变就通知主窗口按比例重排。
+
+    QSplitter 在拉伸窗口时按「谁想变宽」来分配，列表这种带大量条目的控件
+    会把多出来的宽度全吃掉，正文只剩一条缝。这里改成按上次的比例分配。
+    """
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        owner = getattr(self, "_owner", None)
+        if owner is not None:
+            # 直接在自己 resize 里 setSizes 会被这一轮布局覆盖，等它走完再分配
+            QTimer.singleShot(0, owner._rebalance_splitter)
+
+
+class _Grip(QWidget):
+    """无边框窗口四边 / 四角的透明抓取条：按住拖动就是缩放窗口。
+
+    无边框窗口没有系统那圈可拖的边，只能自己算几何：按下时记住原位置和
+    鼠标点，移动时按拖的距离改 window 的 geometry，最小尺寸照窗口设置来。
+    """
+
+    def __init__(self, win, edges, cursor):
+        super().__init__(win)
+        self.win = win
+        self.edges = edges
+        self.setCursor(cursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._press = None
+        self._geo = None
+
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.MouseButton.LeftButton:
+            self._press = ev.globalPosition().toPoint()
+            self._geo = self.win.geometry()
+            self.grabMouse()
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if self._press is None or self._geo is None:
+            return
+        gp = ev.globalPosition().toPoint()
+        dx = gp.x() - self._press.x()
+        dy = gp.y() - self._press.y()
+        geo = QRect(self._geo)
+        min_w = max(self.win.minimumWidth(), 560)
+        min_h = max(self.win.minimumHeight(), 420)
+        if self.edges & Qt.Edge.LeftEdge:
+            geo.setLeft(min(geo.left() + dx, geo.right() - min_w + 1))
+        elif self.edges & Qt.Edge.RightEdge:
+            geo.setRight(max(geo.right() + dx, geo.left() + min_w - 1))
+        if self.edges & Qt.Edge.TopEdge:
+            geo.setTop(min(geo.top() + dy, geo.bottom() - min_h + 1))
+        elif self.edges & Qt.Edge.BottomEdge:
+            geo.setBottom(max(geo.bottom() + dy, geo.top() + min_h - 1))
+        self.win.setGeometry(geo)
+        ev.accept()
+
+    def mouseReleaseEvent(self, ev):
+        self._press = None
+        self._geo = None
+        self.releaseMouse()
+        ev.accept()
 
 # 聚合视图 → 线条图标名（line_icon 的 kind）
 GLYPH_ICONS = {
@@ -93,12 +169,14 @@ class MainWindow(QMainWindow):
         self._expanded_views: set[str] = set()   # 哪些聚合视图行是展开着的（重建树后要恢复）
         self._expanded_folders: set[int] = set()  # 哪些一级文件夹下面的二级目录是展开着的
         # 「所有邮箱」这个分组节点是展开着的吗（默认合着，点开才铺开那些跨账户的快捷视图）
-        self._all_group_open: bool = str(self.store.get_setting("sidebar_all_group", "0")) == "1"
+        # 「所有邮箱」分组默认折叠：每次启动都是合着的，要看看里面的视图再自己点开
+        self._all_group_open: bool = False
 
         self.focus_query: str = ""      # 单封邮件右键「聚合」后只看这一组
         self.focus_label: str = ""
         self.focus_mode: str = ""
-        self._translation: str = ""     # 当前阅读区正在显示的译文
+        self._translation: str = ""     # 当前阅读区正在显示的译文（纯文本，线程视图用）
+        self._translation_html: str = ""  # 原位翻译后的正文 HTML（单封阅读时直接顶替原文）
         self._translation_lang: str = ""
         self._codes: list = []
         self._speak = None              # 朗读进程 (Popen, 临时文件)
@@ -113,12 +191,18 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(app_icon())
         self.resize(1320, 820)
         self.setMinimumSize(1020, 640)
+        # 原生标题栏吃不到应用主题（亮色界面头顶一条深色条），改成无边框 + 自绘标题栏
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+        self._maxed = False           # 我们自己的最大化状态（无边框窗口要自己记）
+        self._normal_geo = None       # 还原时要回去的位置和大小
+        self._drag_from_max = False
 
         self._build_ui()
         self._build_menu()
         self._build_tray()
         self.apply_shortcuts()
         self.apply_palette(self.p)
+        self._saved_window_state = self._read_window_state()
         self.reload_sidebar()
         self.reload_messages()
         self._update_counts()
@@ -157,25 +241,50 @@ class MainWindow(QMainWindow):
         self._dav_timer.timeout.connect(self.refresh_dav_usage)
         QTimer.singleShot(15_000, self.refresh_dav_usage)
         self._dav_timer.start()
+        # 自动备份：每 10 分钟看一次到没到点（开机后 90 秒先看一次）
+        self._autobackup_busy = False
+        self._autobackup_timer = QTimer(self)
+        self._autobackup_timer.setInterval(10 * 60_000)
+        self._autobackup_timer.timeout.connect(self._maybe_autobackup)
+        QTimer.singleShot(90_000, self._maybe_autobackup)
+        self._autobackup_timer.start()
         # 应用内提示卡片（自绘，跟随配色）
         self._toast = None
 
     # ------------------------------------------------------------ 构建
     def _build_ui(self):
         central = QWidget()
+        central.setObjectName("root")
+        central.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.central = central
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.titlebar = TitleBar(
+            self, f"{APP_NAME_CN} {APP_NAME} {APP_VERSION}", APP_BUILD)
+        root.addWidget(self.titlebar)
+
+        # 菜单栏放进布局，这样标题栏才会在最上面（QMainWindow 自带的会抢到顶部）
+        self.mb = QMenuBar(central)
+        root.addWidget(self.mb)
+
+        self._build_grips()
+
+        self.splitter = _Splitter(Qt.Orientation.Horizontal)
+        self.splitter._owner = self
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self._build_sidebar())
         self.splitter.addWidget(self._build_center())
         self.splitter.addWidget(self._build_reader())
         self.splitter.setSizes([316, 400, 526])
         self.splitter.setStretchFactor(0, 0)
-        self.splitter.setStretchFactor(1, 1)
-        self.splitter.setStretchFactor(2, 1)
+        self.splitter.setStretchFactor(1, 0)
+        self.splitter.setStretchFactor(2, 0)
+        # 拉宽窗口时按比例分配（否则列表会把宽度全吃掉，正文只剩一条缝）
+        self._split_ratio = [316 / 1242, 400 / 1242, 526 / 1242]
+        self._split_applying = False
+        self.splitter.splitterMoved.connect(self._on_splitter_moved)
         root.addWidget(self.splitter, 1)
         self.setCentralWidget(central)
 
@@ -241,6 +350,7 @@ class MainWindow(QMainWindow):
         self.tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)   # 行尾 ⋮⋮
         self.tree.setColumnWidth(2, 16)
         self.tree.badge_color = self.p["accent"]   # 名字右上角的未读小字跟着主题色走
+        self.tree.sep_color = self.p["border"]     # 侧栏三块之间的分隔线
         self.tree.currentItemChanged.connect(self._on_tree_select)
         # 手风琴：展开一个账户就把别的收起来
         self.tree.itemExpanded.connect(self._on_tree_expanded)
@@ -379,7 +489,9 @@ class MainWindow(QMainWindow):
         self.btn_star.clicked.connect(self.toggle_star)
         self.btn_translate = QPushButton("翻译")
         self.btn_translate.setObjectName("ghost")
-        self.btn_translate.setToolTip("把正文译成中文（正文是中文就译成英文），译文显示在原文上方")
+        self.btn_translate.setToolTip(
+            "把正文译成中文（正文是中文就译成英文）：译文直接盖在原文的位置上，"
+            "版式不动、只换字，再点「原文」切回来")
         self.btn_translate.clicked.connect(self.translate_current)
         # 行内只留最常用的几个；标为未读 / 稍后处理 / 归档 / 删除 / 备注 / 朗读 / 导出
         # 全收进「更多」，否则一行九个按钮挤成一团，最容易点错
@@ -414,7 +526,8 @@ class MainWindow(QMainWindow):
         head_lay.addWidget(sep)
         lay.addWidget(head)
 
-        self.reader = MailReader(self.p)
+        # 正文优先用 Chromium 排版（邮件原样显示）；没装 WebEngine 才退回 QTextBrowser
+        self.reader = WebMailReader(self.p) if HAVE_WEBENGINE else MailReader(self.p)
         self.reader.internal_link.connect(self._on_thread_link)
         lay.addWidget(self.reader, 1)
 
@@ -435,8 +548,211 @@ class MainWindow(QMainWindow):
         self._set_reader_enabled(False)
         return panel
 
+    # ---------- 无边框窗口：自己管缩放、最大化、拖动 ----------
+    GRIP = 6
+
+    def _build_grips(self):
+        E = Qt.Edge
+        C = Qt.CursorShape
+        self._grips = [
+            _Grip(self, E.LeftEdge, C.SizeHorCursor),
+            _Grip(self, E.RightEdge, C.SizeHorCursor),
+            _Grip(self, E.TopEdge, C.SizeVerCursor),
+            _Grip(self, E.BottomEdge, C.SizeVerCursor),
+            _Grip(self, E.LeftEdge | E.TopEdge, C.SizeFDiagCursor),
+            _Grip(self, E.RightEdge | E.BottomEdge, C.SizeFDiagCursor),
+            _Grip(self, E.RightEdge | E.TopEdge, C.SizeBDiagCursor),
+            _Grip(self, E.LeftEdge | E.BottomEdge, C.SizeBDiagCursor),
+        ]
+        for grip in self._grips:
+            grip.hide()
+
+    def _place_grips(self):
+        if not hasattr(self, "_grips"):
+            return
+        maxed = self.isMaximized() or self._maxed
+        # 原生外挂（kiframe.dll）装上以后，四边缩放由系统负责，抓取条就别挡路了
+        native = getattr(self, "_native_frame", False)
+        for grip in self._grips:
+            grip.setVisible(not maxed and not native)
+        if maxed or native:
+            return
+        w, h, t, c = self.width(), self.height(), self.GRIP, 12
+        left, right, top, bottom = self._grips[0], self._grips[1], self._grips[2], self._grips[3]
+        lt, rb, rt, lb = self._grips[4], self._grips[5], self._grips[6], self._grips[7]
+        left.setGeometry(0, c, t, max(0, h - 2 * c))
+        right.setGeometry(w - t, c, t, max(0, h - 2 * c))
+        top.setGeometry(c, 0, max(0, w - 2 * c), t)
+        bottom.setGeometry(c, h - t, max(0, w - 2 * c), t)
+        lt.setGeometry(0, 0, c, c)
+        rt.setGeometry(w - c, 0, c, c)
+        lb.setGeometry(0, h - c, c, c)
+        rb.setGeometry(w - c, h - c, c, c)
+        for grip in self._grips:
+            grip.raise_()
+
+    def toggle_max_restore(self):
+        if self.isMaximized() or self._maxed:
+            geo = self._normal_geo
+            self._maxed = False
+            self.showNormal()
+            if geo is not None:
+                self.setGeometry(geo)
+        else:
+            self._normal_geo = self.geometry()
+            self._maxed = True
+            self.showMaximized()
+        maxed = self.isMaximized() or self._maxed
+        winframe.set_maximized(self, maxed)
+        self.titlebar.sync_max(maxed)
+        self._place_grips()
+
+    def begin_move(self, global_pos):
+        """标题栏按下时先收拾状态：最大化的话，把窗口还原到光标底下再拖。"""
+        if not (self.isMaximized() or self._maxed):
+            self._drag_from_max = False
+            return
+        geo = self.geometry()
+        ratio = 0.5
+        if geo.width() > 0:
+            ratio = min(0.85, max(0.15, (global_pos.x() - geo.x()) / geo.width()))
+        normal = self._normal_geo or geo
+        self._maxed = False
+        self._drag_from_max = True
+        self.showNormal()
+        width, height = normal.width(), normal.height()
+        self.setGeometry(int(global_pos.x() - width * ratio),
+                         int(global_pos.y() - TitleBar.HEIGHT / 2), width, height)
+        self.titlebar.sync_max(False)
+        self._place_grips()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        if not getattr(self, "_framed", False):
+            self._framed = True
+            # 挂上 Win32 外挂：拖边缩放、贴边分屏、系统阴影都回来了；
+            # 装不上就退回 Qt 自己那套边角抓取条，界面照常能用
+            self._native_frame = winframe.install(self)
+            self._place_grips()
+            # 记住的窗口大小 / 位置 / 最大化，等外挂装好再摆（否则会被重新摆一次）
+            self._apply_window_state()
+
+    # ------------------------------------------------------------ 窗口状态记忆
+    def remember_window_state(self) -> bool:
+        return self.store.get_setting("remember_window", "1") == "1"
+
+    def _read_window_state(self):
+        """读上次关窗时记下的位置；没勾「窗口记忆」就当没有。"""
+        if not self.remember_window_state():
+            return None
+        raw = self.store.get_setting("window_geo", "")
+        try:
+            geo = json.loads(raw) if raw else None
+        except ValueError:
+            geo = None
+        if not (isinstance(geo, list) and len(geo) == 4):
+            geo = None
+        elif not all(isinstance(v, (int, float)) for v in geo):
+            geo = None
+        return {
+            "geo": [int(v) for v in geo] if geo else None,
+            "max": self.store.get_setting("window_max", "0") == "1",
+        }
+
+    def _apply_window_state(self):
+        state = getattr(self, "_saved_window_state", None)
+        if not state:
+            return
+        geo = state.get("geo")
+        if geo:
+            rect = QRect(geo[0], geo[1], max(geo[2], 1020), max(geo[3], 640))
+            if self._rect_on_screen(rect):
+                self.setGeometry(rect)
+        if state.get("max"):
+            self._normal_geo = self.geometry()
+            self._maxed = True
+            self.showMaximized()
+            winframe.set_maximized(self, True)
+            self.titlebar.sync_max(True)
+            self._place_grips()
+
+    @staticmethod
+    def _rect_on_screen(rect: QRect) -> bool:
+        """上次那块屏幕还在不在：拔了副屏、改了分辨率就退回默认位置。"""
+        for screen in QGuiApplication.screens():
+            avail = screen.availableGeometry()
+            if avail.intersects(rect) and rect.width() >= 600 and rect.height() >= 400:
+                return True
+        return False
+
+    def _save_window_state(self):
+        if not self.remember_window_state():
+            return
+        maxed = self.isMaximized() or self._maxed
+        geo = self.geometry()
+        if maxed and self._normal_geo is not None:
+            geo = self._normal_geo
+        self.store.set_setting("window_geo",
+                               json.dumps([geo.x(), geo.y(), geo.width(), geo.height()]))
+        self.store.set_setting("window_max", "1" if maxed else "0")
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._place_grips()
+        # 布局要等这一轮 resize 走完才定下来，延到下一拍再分配
+        QTimer.singleShot(0, self._rebalance_splitter)
+
+    def _on_splitter_moved(self, pos, index):
+        if self._split_applying:
+            return
+        sizes = self.splitter.sizes()
+        total = sum(sizes) or 1
+        self._split_ratio = [s / total for s in sizes]
+
+    def _rebalance_splitter(self):
+        """窗口宽度变化后，侧栏/列表/正文按用户上次的比例重新分配。"""
+        sp = getattr(self, "splitter", None)
+        if sp is None or getattr(self, "_split_applying", False):
+            return
+        avail = sp.width() - (sp.count() - 1) * sp.handleWidth()
+        if avail <= 0:
+            return
+        ratios = getattr(self, "_split_ratio", None)
+        if not ratios:
+            return
+        sizes = [int(avail * r) for r in ratios]
+        # 按各栏自身的上下限夹一下，多退少补给正文栏
+        for i in range(sp.count()):
+            w = sp.widget(i)
+            sizes[i] = max(w.minimumWidth(), min(w.maximumWidth(), sizes[i]))
+        left = avail - sum(sizes)
+        if left > 0:
+            room = sp.widget(2).maximumWidth() - sizes[2]
+            sizes[2] += min(left, max(0, room))
+            left = avail - sum(sizes)
+            if left > 0:
+                sizes[1] += left
+        elif left < 0:
+            sizes[2] += left
+        sizes[2] += avail - sum(sizes)
+        if all(abs(a - b) <= 3 for a, b in zip(sp.sizes(), sizes)):
+            return
+        self._split_applying = True
+        try:
+            sp.setSizes(sizes)
+        finally:
+            self._split_applying = False
+
+    def changeEvent(self, ev):
+        super().changeEvent(ev)
+        if ev.type() == QEvent.Type.WindowStateChange and hasattr(self, "titlebar"):
+            maxed = self.isMaximized() or self._maxed
+            winframe.set_maximized(self, maxed)
+            self.titlebar.sync_max(maxed)
+            self._place_grips()
+
     def _build_menu(self):
-        bar = self.menuBar()
+        bar = self.mb
         m_file = bar.addMenu("文件")
         m_file.addAction(self._action("添加账户…", self.add_account))
         m_file.addAction(self._action("查看账户设置…", self.edit_account))
@@ -486,6 +802,7 @@ class MainWindow(QMainWindow):
         m_tool.addAction(self._action("云附件空间…", self.show_cloud))
         m_tool.addAction(self._action("链接安全检查…", self.check_links_current))
         m_tool.addAction(self._action("恢复隐藏的文件夹…", self.unhide_folders))
+        m_tool.addAction(self._action("把本地删除同步到服务器…", self.push_local_deletes))
         m_tool.addSeparator()
         act_pause = self._action("暂停自动收信", self.toggle_sync_paused)
         act_pause.setCheckable(True)
@@ -611,10 +928,23 @@ class MainWindow(QMainWindow):
     def apply_palette(self, palette: dict):
         self.p = palette
         self.setStyleSheet(theme.stylesheet(palette))
+        # 输入框的占位提示默认是 50% 透明度的灰，暗色主题下几乎看不见；
+        # 调成主题里的次级文字色，既看得清又不抢正式内容
+        app = QApplication.instance()
+        if app is not None:
+            pal = app.palette()
+            pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(palette["text_mid"]))
+            app.setPalette(pal)
+        self.titlebar.apply_palette(palette)
+        # 无边框窗口没有系统阴影，给最外层画一圈 1px 边，跟桌面分得开
+        self.central.setStyleSheet(
+            "QWidget#root { background: %s; border: 1px solid %s; }"
+            % (palette["panel"], palette["border"]))
         self.list.apply_palette(palette)
         self.reader.apply_palette(palette)
         if hasattr(self, "tree"):
             self.tree.badge_color = palette["accent"]
+            self.tree.sep_color = palette["border"]
             self.tree.viewport().update()
         self.status_label.setStyleSheet(f"color:{palette['text_sub']}")
         self.count_label.setStyleSheet(f"color:{palette['text_sub']}")
@@ -724,6 +1054,16 @@ class MainWindow(QMainWindow):
         self.set_group_mode(order[(index + 1) % len(order)])
         self.set_status("列表聚合：" + GROUP_MODE_LABELS[self.group_mode])
 
+    def _sidebar_sep(self) -> QTreeWidgetItem:
+        """侧栏三块（常用 / 所有 / 各邮箱）之间的分隔行：一条细横线，不占点击。"""
+        sep = QTreeWidgetItem(["", ""])
+        sep.setData(0, Qt.ItemDataRole.UserRole, ("sep", 0))
+        sep.setFlags(Qt.ItemFlag.NoItemFlags)
+        sep.setSizeHint(0, QSize(0, 11))
+        self.tree.addTopLevelItem(sep)
+        self.tree.setFirstColumnSpanned(self.tree.indexOfTopLevelItem(sep), QModelIndex(), True)
+        return sep
+
     # ------------------------------------------------------------ 侧栏
     def reload_sidebar(self):
         self.tree.blockSignals(True)
@@ -756,6 +1096,8 @@ class MainWindow(QMainWindow):
             # 点开才铺开——侧栏不会一打开就顶着一长串「所有……」。
             grouped = key != "inbox_all"
             if grouped and group is None:
+                # 常用那一块（常用收件箱）和「所有邮箱」那一块之间来一条分隔线
+                self._sidebar_sep()
                 group = QTreeWidgetItem(["所有邮箱", ""])
                 group.setIcon(0, line_icon("all", self.p["text_sub"], 18))
                 group.setData(0, Qt.ItemDataRole.UserRole, ("all_group", 0))
@@ -823,6 +1165,10 @@ class MainWindow(QMainWindow):
             group.setExpanded(bool(keep_open))
             if keep_open:
                 self._all_group_open = True
+
+        # 「所有邮箱」那一块和各邮箱之间再来一条分隔线
+        if group is not None and accounts:
+            self._sidebar_sep()
 
         for acc in accounts:
             color = acc["color"] or self.p["accent"]
@@ -1011,6 +1357,41 @@ class MainWindow(QMainWindow):
                 return item
         return None
 
+    def _find_folder_item(self, folder_id: int):
+        """在侧栏里找某个文件夹那一行（不重建树，只沿现有节点找）。"""
+        stack = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        while stack:
+            item = stack.pop()
+            if item is None:
+                continue
+            data = item.data(0, Qt.ItemDataRole.UserRole)
+            if data and data[0] == "folder" and int(data[1]) == int(folder_id):
+                return item
+            stack.extend(item.child(i) for i in range(item.childCount()))
+        return None
+
+    def open_account_inbox(self, account_id: int):
+        """展开某个邮箱时，右侧直接切到这个邮箱的收件箱。"""
+        row = self.store.folder_by_role(int(account_id), "inbox")
+        if row is None:
+            return
+        fid = int(row["id"])
+        if self.current_view is None and self.current_folder_id == fid:
+            return
+        self.focus_query = ""
+        self.focus_label = ""
+        self.current_view = None
+        self.current_folder_id = fid
+        self.current_account_id = None
+        self.current_message_id = None
+        self._rendered_id = None
+        item = self._find_folder_item(fid)
+        if item is not None:
+            self.tree.blockSignals(True)
+            self.tree.setCurrentItem(item)
+            self.tree.blockSignals(False)
+        self.reload_messages()
+
     def _on_tree_expanded(self, item: QTreeWidgetItem):
         data = item.data(0, Qt.ItemDataRole.UserRole)
         if data and data[0] == "all_group":
@@ -1031,6 +1412,8 @@ class MainWindow(QMainWindow):
                     grp.setExpanded(False)
                     self.tree.blockSignals(False)
             self.collapse_other_accounts(data[1], keep_open=True)
+            # 点开某个邮箱的箭头，右侧顺手切到它的收件箱
+            self.open_account_inbox(int(data[1]))
         elif data and data[0] == "view":
             self._expanded_views.add(str(data[1]))
         elif data and data[0] == "folder":
@@ -1100,6 +1483,8 @@ class MainWindow(QMainWindow):
             return
         menu.addAction(self._action("收新邮件", lambda *_: self.sync_account(account_id)))
         menu.addAction(self._action("收取历史邮件", lambda *_: self._sync_history(account_id)))
+        menu.addAction(self._action("把本地删除同步到服务器…",
+                                    lambda *_: self.push_local_deletes(account_id)))
         menu.addSeparator()
         pin = self._action("设为常用（收件箱进「常用收件箱」）",
                            lambda *_: self._toggle_account_pinned(account_id))
@@ -2026,8 +2411,9 @@ class MainWindow(QMainWindow):
         menu.addAction(self._action("取消「不重要」" if low else "标为不重要",
                                     lambda *_: self.toggle_label_current("不重要")))
         menu.addSeparator()
-        menu.addAction(self._action("原文" if self._translation else "翻译邮件",
-                                    lambda *_: self.translate_current()))
+        menu.addAction(self._action(
+            "原文" if (self._translation_html or self._translation) else "翻译邮件",
+            lambda *_: self.translate_current()))
         menu.addSeparator()
         group = menu.addMenu("聚合")
         addr = (row.get("from_addr") or "").strip() or (row.get("from_name") or "").strip()
@@ -2230,8 +2616,12 @@ class MainWindow(QMainWindow):
         dialog.setWindowTitle("打印邮件")
         if not dialog.exec():
             return
-        doc = self.reader.document()
-        doc.print(printer)
+        if hasattr(self.reader, "print_to"):
+            if not self.reader.print_to(printer):
+                QMessageBox.warning(self, "打印失败", "当前正文没法交给打印机。")
+                return
+        else:
+            self.reader.document().print(printer)
         self.set_status("已发送到打印机")
 
     # ------------------------------------------------------------ 备注 / 朗读 / 导出 / 解压
@@ -2556,6 +2946,33 @@ class MainWindow(QMainWindow):
         if not silent:
             QMessageBox.warning(self, "查不到空间用量", message)
 
+    # ------------------------------------------------------------ 自动备份（WebDAV）
+    def _maybe_autobackup(self):
+        """到点就把勾选的数据传一份上去；没开、没配、正在传都直接跳过，不打扰人。"""
+        if self._autobackup_busy:
+            return
+        if not autobackup.due(self.store):
+            return
+        self._autobackup_busy = True
+        task = workers.submit(autobackup.run_if_due, self.store)
+        self._track(task)
+        task.signals.done.connect(self._on_autobackup_done)
+        task.signals.failed.connect(self._on_autobackup_failed)
+
+    def _on_autobackup_done(self, info: dict):
+        self._autobackup_busy = False
+        if info.get("skipped"):
+            return
+        size = int(info.get("size") or 0)
+        self.set_status(f"自动备份已上传 {fmt_size(size)}（云端只留最近 "
+                        f"{autobackup.keep_of(self.store)} 份）")
+
+    def _on_autobackup_failed(self, message: str):
+        self._autobackup_busy = False
+        # 自动备份失败不弹框（半夜弹窗更烦人），只在状态栏留一句说明
+        self.set_status(f"自动备份没成功：{message}")
+        self.store.set_setting("autobackup_last_error", f"{int(time.time())}|{message}")
+
     def fetch_cloud_attachment(self, name_hint: str = ""):
         """从自己的 WebDAV 取回附件原件：服务器上的附件过期、被删都不影响。"""
         row = self.current_row
@@ -2711,9 +3128,10 @@ class MainWindow(QMainWindow):
             self._mark_seen(row)
         ids = self._thread_ids_for(row)
         self._translation = ""
+        self._translation_html = ""
         self._translation_lang = ""
         self._load_cached_translation(row)
-        self.btn_translate.setText("原文" if self._translation else "翻译")
+        self.btn_translate.setText("原文" if (self._translation_html or self._translation) else "翻译")
         if self._grouped_read() and len(ids) > 1:
             self._thread_expanded = 0
             self._thread_loading = 0
@@ -2724,9 +3142,9 @@ class MainWindow(QMainWindow):
             html = row.get("body_html") or ""
             text = row.get("body_text") or ""
             if html or text:
+                show_html = self._translation_html or html
                 self.reader.allow_remote = self.auto_images()
-                self.reader.show_mail(row, html, text, translation=self._translation,
-                                      translation_lang=self._translation_lang)
+                self.reader.show_mail(row, show_html, text)
                 self.blocked = bool(_IMG_RE.search(html))
                 self.btn_images.setVisible(self.blocked and not self.reader.allow_remote)
             else:
@@ -2787,7 +3205,8 @@ class MainWindow(QMainWindow):
             colors=self._thread_colors(rows), loading_id=self._thread_loading,
         )
         self.reader.allow_remote = self.auto_images()
-        self.reader.show_mail({"subject": title}, html,
+        # mixed=True：这一页的页头/详情卡/折叠行是程序按主题画的，只有正文才做暗色处理
+        self.reader.show_mail({"subject": title}, html, mixed=True,
                               translation=self._translation, translation_lang=self._translation_lang)
         return len(rows)
 
@@ -2840,6 +3259,14 @@ class MainWindow(QMainWindow):
         if not text:
             return
         lang = translate.pick_target(text)
+        html = row.get("body_html") or ""
+        if html.strip():
+            cached_html = self.store.get_translation(int(row["id"]), f"{lang}:html")
+            if cached_html:
+                self._translation_html = cached_html
+                self._translation = self.store.get_translation(int(row["id"]), lang) or ""
+                self._translation_lang = translate.LANGS.get(lang, lang)
+                return
         cached = self.store.get_translation(int(row["id"]), lang)
         if cached:
             self._translation = cached
@@ -2856,20 +3283,20 @@ class MainWindow(QMainWindow):
         html = row.get("body_html") or ""
         text = row.get("body_text") or ""
         if html or text:
-            self.reader.show_mail(row, html, text, translation=self._translation,
-                                  translation_lang=self._translation_lang)
+            self.reader.show_mail(row, self._translation_html or html, text)
             self.btn_images.setVisible(bool(self.blocked))
         else:
             self.reader.show_mail(row, loading=True)
 
     def translate_current(self):
-        """点「翻译」出译文，再点「原文」收起。译文按邮件缓存，第二次瞬间出来。"""
+        """点「翻译」在原文上就地出译文，再点「原文」切回。译文按邮件缓存，第二次瞬间出来。"""
         row = self.current_row
         if not row:
             self.set_status("先选中一封邮件")
             return
-        if self._translation:
+        if self._translation_html or self._translation:
             self._translation = ""
+            self._translation_html = ""
             self._translation_lang = ""
             self.btn_translate.setText("翻译")
             self._rerender_reader()
@@ -2881,13 +3308,16 @@ class MainWindow(QMainWindow):
             return
         msg_id = int(row["id"])
         lang = translate.pick_target(text)
+        html = row.get("body_html") or ""
+        cached_html = self.store.get_translation(msg_id, f"{lang}:html") if html.strip() else ""
         cached = self.store.get_translation(msg_id, lang)
-        if cached:
-            self._translation = cached
+        if cached_html or cached:
+            self._translation_html = cached_html
+            self._translation = cached or ""
             self._translation_lang = translate.LANGS.get(lang, lang)
             self.btn_translate.setText("原文")
             self._rerender_reader()
-            self.set_status(f"译文已在上方 · 译成{translate.LANGS.get(lang, lang)}（缓存）")
+            self.set_status(f"译文已直接显示在原文位置 · 译成{self._translation_lang}（缓存）")
             return
         task = workers.submit(workers.translate_mail, self.store, msg_id, "")
         self._track(task)
@@ -2898,11 +3328,12 @@ class MainWindow(QMainWindow):
         def done(res):
             if self.current_message_id != msg_id:
                 return
+            self._translation_html = res.get("html") or ""
             self._translation = res.get("text") or ""
             self._translation_lang = translate.LANGS.get(res.get("lang") or lang, lang)
-            self.btn_translate.setText("原文" if self._translation else "翻译")
+            self.btn_translate.setText("原文" if (self._translation_html or self._translation) else "翻译")
             self._rerender_reader()
-            self.set_status(f"译文已在上方 · 译成{self._translation_lang}（点「原文」收起）")
+            self.set_status(f"译文已直接显示在原文位置 · 译成{self._translation_lang}（点「原文」切回）")
 
         def failed(message):
             self.btn_translate.setText("翻译")
@@ -3183,27 +3614,48 @@ class MainWindow(QMainWindow):
             self.set_status("已取消")
             return
         moved = purged = 0
+        self.set_status(f"正在删除这一组的 {len(targets)} 封…")
+        trash_of: dict[int, dict | None] = {}
+        to_move: dict[int, list[int]] = {}        # 目标文件夹 id（各账户的「已删除」）→ 邮件 id
+        to_move_uids: dict[int, list[int]] = {}   # 原文件夹 id → 要搬到服务器的 uid
+        to_purge: list[int] = []                  # 本地直接删掉的邮件 id
+        purge_uids: dict[int, list[int]] = {}     # 原文件夹 id → 要彻底删掉的 uid
         for sid in targets:
             rec = self.store.message(sid)
             if rec is None:
                 continue
-            trash = self.store.folder_by_role(int(rec["account_id"]), "trash")
-            if trash is not None and int(rec["folder_id"]) != int(trash["id"]):
-                self.store.move_message(sid, trash["id"])
-                if int(rec["uid"] or 0) > 0:
-                    self._track(workers.submit(workers.server_action, self.store, sid,
-                                               "move", trash["name"]))
+            acc_id = int(rec["account_id"])
+            if acc_id not in trash_of:
+                trash_of[acc_id] = self.store.folder_by_role(acc_id, "trash")
+            trash = trash_of[acc_id]
+            fid = int(rec["folder_id"])
+            uid = int(rec["uid"] or 0)
+            if trash is not None and fid != int(trash["id"]):
+                to_move.setdefault(int(trash["id"]), []).append(sid)
+                if uid > 0:
+                    to_move_uids.setdefault(fid, []).append(uid)
                 moved += 1
             else:
-                folder = self.store.folder(rec["folder_id"])
-                uid = int(rec["uid"] or 0)
-                if folder is not None and uid > 0:
-                    # 记墓碑：本地删掉的这封，下次收信不许再拉回来
-                    self.store.add_deleted_uid(int(rec["account_id"]), folder["name"], uid)
-                    self._track(workers.submit(workers.purge_message, self.store,
-                                               int(rec["account_id"]), folder["name"], uid))
-                self.store.delete_message(sid)
+                to_purge.append(sid)
+                if uid > 0:
+                    purge_uids.setdefault(fid, []).append(uid)
                 purged += 1
+        # 本地一次性改完（一条事务），界面先对上，服务器那边随后按文件夹批量做
+        for trash_id, ids in to_move.items():
+            self.store.move_messages(ids, trash_id)
+        self.store.delete_messages(to_purge)
+        for fid, uids in purge_uids.items():
+            folder = self.store.folder(fid)
+            if folder is None:
+                continue
+            self.store.add_deleted_uids(int(folder["account_id"]), folder["name"], uids)
+        # 服务器同步：一个文件夹一次连接、一次批量，别一封一个 IMAP 会话（上千封必卡死）
+        for fid, uids in to_move_uids.items():
+            for chunk in _chunks(uids, 200):
+                self._track(workers.submit(workers.bulk_trash, self.store, fid, chunk))
+        for fid, uids in purge_uids.items():
+            for chunk in _chunks(uids, 200):
+                self._track(workers.submit(workers.bulk_purge, self.store, fid, chunk))
         self.store.refresh_counts()
         self.current_row = None
         self.current_message_id = None
@@ -3433,6 +3885,47 @@ class MainWindow(QMainWindow):
         task.signals.done.connect(cleanup)
         task.signals.failed.connect(cleanup)
 
+    def push_local_deletes(self, account_id: int | None = None):
+        """把「本地已经删了、服务器上还留着」的邮件，在服务器上也删掉。
+
+        本地删除如果只落本地，服务器收件箱就一直比本地多一大截，每轮同步都要重新比对
+        同一批（看着就是反复全量收取）。这里按墓碑对账，把差异推给服务器。
+        """
+        targets = [int(account_id)] if account_id else [int(a["id"]) for a in self.store.accounts()]
+        plan: list[tuple[int, int, str]] = []
+        for aid in targets:
+            groups = self.store.deleted_uid_groups(aid, only_unpushed=True)
+            n = sum(len(v) for v in groups.values())
+            if n > 0:
+                acc = self.store.account(aid)
+                plan.append((aid, n, (acc or {}).get("email") or f"账户 {aid}"))
+        if not plan:
+            self.set_status("本地删除和服务器已经一致，没有要补的")
+            return
+        total = sum(n for _, n, _ in plan)
+        lines = "\n".join(f"· {email}：{n} 封" for _, n, email in plan)
+        text = (f"把本地已删除的邮件在服务器上也删掉？\n\n{lines}\n\n一共 {total} 封。\n"
+                "服务器上会先搬进「已删除」回收站（还能捞回来）；本来就在回收站里的会被彻底删掉。")
+        if QMessageBox.question(self, "同步本地删除到服务器", text,
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            self.set_status("已取消")
+            return
+        self.set_status(f"正在把 {total} 封的删除同步到服务器…")
+        for aid, _n, _email in plan:
+            task = workers.submit(workers.push_deleted, self.store, aid)
+            self._track(task)
+            task.signals.progress.connect(self.set_status)
+            task.signals.done.connect(self._on_push_deletes_done)
+
+    def _on_push_deletes_done(self, result: dict):
+        moved = int(result.get("moved") or 0)
+        failed = int(result.get("failed") or 0)
+        text = f"已把 {moved} 封的删除同步到服务器"
+        if failed:
+            text += f"（{failed} 封没成功，下次收信再试）"
+        self.set_status(text)
+
     def sync_account(self, account_id: int):
         acc = self.store.account(account_id)
         if acc is None:
@@ -3606,6 +4099,7 @@ class MainWindow(QMainWindow):
             self._show_from_tray()
 
     def _quit(self):
+        self._save_window_state()
         if self.tray is not None:
             self.tray.hide()
         QApplication_quit()
@@ -3616,6 +4110,7 @@ class MainWindow(QMainWindow):
             self.hide()
             self.notify(APP_NAME, "已最小化到托盘，仍在后台收取邮件。", 2500)
             return
+        self._save_window_state()
         super().closeEvent(event)
 
 
@@ -3623,3 +4118,4 @@ def QApplication_quit():
     from PyQt6.QtWidgets import QApplication
 
     QApplication.quit()
+

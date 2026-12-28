@@ -7,14 +7,17 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /** SQLite 存储，表结构与 Windows 端保持一致。 */
 public class Db extends SQLiteOpenHelper {
 
     public static final String DB_NAME = "kikimail.db";
-    public static final int DB_VERSION = 3;
+    public static final int DB_VERSION = 4;
 
     public static class Account {
         public long id;
@@ -81,7 +84,14 @@ public class Db extends SQLiteOpenHelper {
                 + " priority INTEGER, match_all INTEGER, account_id INTEGER, conditions TEXT, actions TEXT,"
                 + " source TEXT)");
         db.execSQL("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)");
+        db.execSQL(DELETED_UIDS_DDL);
     }
+
+    /** 墓碑：本地已经删掉的邮件（账号 + 原文件夹 + uid），收信时别再拉回来，也要推到服务器。 */
+    private static final String DELETED_UIDS_DDL =
+            "CREATE TABLE IF NOT EXISTS deleted_uids (account_id INTEGER NOT NULL,"
+                    + " folder_name TEXT NOT NULL, uid INTEGER NOT NULL, pushed INTEGER DEFAULT 0,"
+                    + " ts INTEGER DEFAULT 0, PRIMARY KEY(account_id, folder_name, uid))";
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
@@ -100,6 +110,13 @@ public class Db extends SQLiteOpenHelper {
             // 老库补上 rules.source（规则包用）
             try {
                 db.execSQL("ALTER TABLE rules ADD COLUMN source TEXT");
+            } catch (Exception ignored) {
+            }
+        }
+        if (oldVersion < 4) {
+            // 老库补上墓碑表（本地已删的邮件，收信别拉回来，也要同步到服务器）
+            try {
+                db.execSQL(DELETED_UIDS_DDL);
             } catch (Exception ignored) {
             }
         }
@@ -390,6 +407,81 @@ public class Db extends SQLiteOpenHelper {
         ContentValues v = new ContentValues();
         v.put("folder_id", folderId);
         getWritableDatabase().update("messages", v, "id=?", new String[]{String.valueOf(id)});
+    }
+
+    // ------------------------------------------------------------ 墓碑（本地已删）
+    public void addDeletedUid(long accountId, String folderName, int uid) {
+        if (uid <= 0) return;
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues v = new ContentValues();
+        v.put("account_id", accountId);
+        v.put("folder_name", folderName);
+        v.put("uid", uid);
+        v.put("pushed", 0);
+        v.put("ts", System.currentTimeMillis());
+        db.insertWithOnConflict("deleted_uids", null, v, SQLiteDatabase.CONFLICT_REPLACE);
+    }
+
+    public void addDeletedUids(long accountId, String folderName, List<Integer> uids) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            for (Integer uid : uids) addDeletedUid(accountId, folderName, uid);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public java.util.Set<Integer> deletedUids(long accountId, String folderName) {
+        java.util.Set<Integer> out = new java.util.HashSet<>();
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT uid FROM deleted_uids WHERE account_id=? AND folder_name=?",
+                new String[]{String.valueOf(accountId), folderName});
+        while (c.moveToNext()) out.add(c.getInt(0));
+        c.close();
+        return out;
+    }
+
+    /** 按原文件夹分组的墓碑：这些邮件本地已经删了，服务器上可能还留着。 */
+    public LinkedHashMap<String, List<Integer>> deletedUidGroups(long accountId, boolean onlyUnpushed) {
+        LinkedHashMap<String, List<Integer>> out = new LinkedHashMap<>();
+        String sql = "SELECT folder_name, uid FROM deleted_uids WHERE account_id=?"
+                + (onlyUnpushed ? " AND COALESCE(pushed,0)=0" : "") + " ORDER BY folder_name, uid";
+        Cursor c = getReadableDatabase().rawQuery(sql, new String[]{String.valueOf(accountId)});
+        while (c.moveToNext()) {
+            String name = c.getString(0);
+            if (!out.containsKey(name)) out.put(name, new ArrayList<Integer>());
+            out.get(name).add(c.getInt(1));
+        }
+        c.close();
+        return out;
+    }
+
+    public void markDeletedPushed(long accountId, String folderName, List<Integer> uids) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            for (Integer uid : uids) {
+                db.execSQL("UPDATE deleted_uids SET pushed=1 WHERE account_id=? AND folder_name=? AND uid=?",
+                        new Object[]{accountId, folderName, uid});
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    /** 同一封（同 Message-ID）在本地是不是已经躺在「已删除 / 垃圾邮件」里了。 */
+    public boolean isDeletedLocally(long accountId, String messageId) {
+        if (messageId == null || messageId.trim().isEmpty()) return false;
+        Cursor c = getReadableDatabase().rawQuery(
+                "SELECT 1 FROM messages m JOIN folders f ON m.folder_id=f.id"
+                        + " WHERE m.account_id=? AND m.message_id=? AND f.role IN ('trash','junk') LIMIT 1",
+                new String[]{String.valueOf(accountId), messageId});
+        boolean hit = c.moveToFirst();
+        c.close();
+        return hit;
     }
 
     public int unreadTotal() {

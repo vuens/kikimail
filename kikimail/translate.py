@@ -186,3 +186,136 @@ def body_text_of(row: dict) -> str:
     if not html.strip():
         return ""
     return html_to_text(html).strip()
+
+
+def html_to_text_of(html: str) -> str:
+    """HTML 压成纯文本（译文缓存里那份 text 就是它，线程视图、朗读还要用）。"""
+    from .mailparse import html_to_text
+
+    return html_to_text(html or "").strip()
+
+
+# ---------------------------------------------------------------- 原位翻译（HTML）
+# 「直接在原文上翻译」：只替换 HTML 里的文字，标签、表格、按钮、内联样式全留着，
+# 排出来的版式跟原文一模一样，只是字变了。做法是按标签把 HTML 切成碎片，
+# 只翻纯文本碎片，然后把译文填回原来的位置。
+SEP = "\u241f"                      # 单元分隔符：一段拼一起翻，回来再按它切开
+_TAG_SPLIT = re.compile(r"(<[^>]*>)")
+_TAG_NAME = re.compile(r"<\s*(/?)\s*([a-zA-Z0-9]+)")
+_SKIP_TAGS = {"style", "script", "head", "title", "noscript", "template"}
+_ENTITY = re.compile(r"&[a-zA-Z#0-9]{1,8};")
+_URLISH = re.compile(r"^(?:https?://|www\.|mailto:|\S+@\S+\.\S+$)", re.IGNORECASE)
+_HAS_LETTER = re.compile(r"[A-Za-z\u4e00-\u9fff]")
+
+
+def html_text_parts(html: str) -> tuple[list[str], list[int]]:
+    """按标签把 HTML 切成碎片，返回 (碎片, 可翻译的文本碎片下标)。
+
+    跳过 style/script/head/title 里的内容（CSS、JS 不是给人读的），
+    跳过纯符号、纯数字、`&nbsp;` 这类实体、URL、邮箱地址。
+    """
+    parts = _TAG_SPLIT.split(html or "")
+    skip = 0
+    idxs: list[int] = []
+    for i, part in enumerate(parts):
+        if i % 2:                                  # 奇数位是标签
+            m = _TAG_NAME.match(part)
+            if m and m.group(2).lower() in _SKIP_TAGS:
+                skip = max(0, skip + (-1 if m.group(1) else 1))
+            continue
+        if skip or not part.strip():
+            continue
+        core = part.strip()
+        if len(core) < 2 or not _HAS_LETTER.search(_ENTITY.sub("", core)):
+            continue        # 纯 `&nbsp;` 之类的空白实体、纯符号：不翻
+        if _ENTITY.fullmatch(core) or _URLISH.match(core):
+            continue
+        idxs.append(i)
+    return parts, idxs
+
+
+def _needs_translation(text: str, target: str) -> bool:
+    """这段文字是否「该被翻掉」：译成中文却仍是纯英文 / 译成英文却仍是纯中文。"""
+    if not text.strip():
+        return False
+    has_latin = bool(re.search(r"[A-Za-z]", text))
+    has_cjk = bool(CJK.search(text))
+    if target.startswith("zh"):
+        return has_latin and not has_cjk
+    return has_cjk
+
+
+def translate_html(html: str, target: str = "zh-CN", timeout: float = 12.0,
+                   progress=None) -> str:
+    """在原 HTML 上就地翻：只换文字，不动结构。返回翻好的 HTML。
+
+    一段一段翻太慢、也容易被限流，所以把相邻文本碎片用分隔符拼成一批（1400 字以内）
+    发一次；分隔符没带回来（极少见）就退回逐段翻。某段彻底翻不动就保留原文，
+    不让整封邮件废掉。
+    """
+    html = html or ""
+    if not html.strip():
+        return ""
+    from .mailparse import html_to_text
+
+    if target.startswith("zh") and looks_chinese(html_to_text(html)):
+        return html
+    parts, idxs = html_text_parts(html)
+    if not idxs:
+        return html
+
+    batches: list[list[int]] = []
+    cur: list[int] = []
+    size = 0
+    for i in idxs:
+        n = len(parts[i])
+        if cur and size + n > 1400:
+            batches.append(cur)
+            cur, size = [], 0
+        cur.append(i)
+        size += n + 1
+    if cur:
+        batches.append(cur)
+
+    done = 0
+    total = len(idxs)
+    for batch in batches:
+        texts = [parts[i].strip() for i in batch]
+        joined = (" " + SEP + " ").join(texts)
+        pieces: list[str] = []
+        try:
+            out = translate_text(joined, target, timeout)
+            pieces = [p.strip() for p in out.split(SEP)]
+            if len(pieces) != len(batch):
+                pieces = []
+        except TranslateError:
+            pieces = []
+        if not pieces:                            # 分隔符被吃掉：逐段翻
+            for t in texts:
+                try:
+                    pieces.append(translate_text(t, target, timeout))
+                except TranslateError:
+                    pieces.append(t)
+                done += 1
+                if progress:
+                    progress(done, total)
+        else:
+            done += len(batch)
+            if progress:
+                progress(done, total)
+        # 批量发过去时，个别短句会被原样抄回来（接口偷懒）。这类单独补翻一次。
+        fixed: list[str] = []
+        for text, piece in zip(texts, pieces):
+            if piece and piece.strip() == text.strip() and _needs_translation(text, target):
+                try:
+                    piece = translate_text(text, target, timeout)
+                except TranslateError:
+                    piece = text
+            fixed.append(piece)
+        pieces = fixed
+        for idx, piece in zip(batch, pieces):
+            original = parts[idx]
+            lead = original[:len(original) - len(original.lstrip())]
+            trail = original[len(original.rstrip()):]
+            parts[idx] = lead + (piece or original.strip()) + trail
+    return "".join(parts)

@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .. import backup, lock, netproxy, oauth, rulepack, secret, urlsafe, workers
+from .. import autobackup, backup, lock, netproxy, oauth, rulepack, secret, urlsafe, workers
 from ..config import DEFAULT_COLORS, PROVIDERS, guess_provider, pick_account_color
 from ..mailparse import fmt_full_date
 from ..netmail import ROLE_LABEL
@@ -2462,6 +2462,13 @@ class PreferencesDialog(QDialog):
         self.sync_start.setChecked(self.store.get_setting("sync_on_start", "0") == "1")
         form.addRow("启动", self.sync_start)
 
+        self.remember_window = QCheckBox("记住手动调整窗口状态（大小 / 位置 / 最大化）")
+        self.remember_window.setChecked(self.store.get_setting("remember_window", "1") == "1")
+        self.remember_window.setToolTip(
+            "勾上：关窗口时把当前大小、位置、是否最大化记下来，下次启动照原样开。\n"
+            "不勾：每次启动都用默认的 1320×820 居中。")
+        form.addRow("窗口记忆", self.remember_window)
+
         # 配色方案（网易那位「自定义皮肤」卖的就是这个，本地零成本）
         self.variant = QComboBox()
         for key, label, _color in theme.VARIANTS:
@@ -2485,13 +2492,13 @@ class PreferencesDialog(QDialog):
         form.addRow("", self.urlsafe_cloud)
         self.vt_key = QLineEdit(self.store.get_setting("vt_key", ""))
         self.vt_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.vt_key.setPlaceholderText("可选：virustotal.com 免费申请后填这里，用来判恶意/钓鱼")
+        self.vt_key.setPlaceholderText("可选：virustotal.com 免费申请（判恶意/钓鱼）")
         self.vt_key.setToolTip("VirusTotal 的 API Key（virustotal.com → 头像 → API key，免费注册即得）。\n"
                                "填了才会把邮件里的域名送去查「多少个引擎判它恶意」，这是真正的恶意网站拦截。")
         form.addRow("VirusTotal key", self.vt_key)
         self.boce_key = QLineEdit(self.store.get_setting("boce_key", ""))
         self.boce_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.boce_key.setPlaceholderText("可选：boce.com 的 key，只看是否被墙 / 备案黑名单")
+        self.boce_key.setPlaceholderText("可选：boce.com 的 key（只看被墙/备案）")
         self.boce_key.setToolTip("BOCE（拨测）的 API Key。勾了上面那项才会把域名送去查"
                                  "「是否被墙 / 是否在备案黑名单」，按次扣波点；它没有钓鱼/木马查杀能力。")
         form.addRow("BOCE key", self.boce_key)
@@ -2662,6 +2669,7 @@ class PreferencesDialog(QDialog):
         self.store.set_setting("notify_tray", "1" if self.notify.isChecked() else "0")
         self.store.set_setting("sync_paused", "1" if self.paused.isChecked() else "0")
         self.store.set_setting("sync_on_start", "1" if self.sync_start.isChecked() else "0")
+        self.store.set_setting("remember_window", "1" if self.remember_window.isChecked() else "0")
         self.store.set_setting("theme_variant", str(self.variant.currentData() or theme.DEFAULT_VARIANT))
         self.store.set_setting("vt_key", (self.vt_key.text() or "").strip())
         self.store.set_setting("boce_key", (self.boce_key.text() or "").strip())
@@ -2975,15 +2983,14 @@ class WebDavDialog(QDialog):
         super().__init__(parent)
         self.store = store
         self.setWindowTitle("WebDAV 同步 · " + APP_NAME)
-        self.resize(600, 640)
-        self._task = None
+        self.resize(620, 730)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 16)
         root.setSpacing(10)
 
         tip = QLabel("同步到你自己能控制的服务器（坚果云、Nextcloud、群晖、宝塔都行），"
-                     "不经过任何第三方。账号密码只存本机，上传的是这一个备份文件。")
+                     "不经过任何第三方。账号密码默认只存本机，勾了「连同密码一起备份」才会跟着备份走。")
         tip.setObjectName("sub")
         tip.setWordWrap(True)
         root.addWidget(tip)
@@ -2996,10 +3003,11 @@ class WebDavDialog(QDialog):
         self.user.setPlaceholderText("用户名 / 邮箱")
         self.password = QLineEdit()
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
-        self.password.setPlaceholderText("应用密码 / 密码（已保存过就留空不改）")
+        self.password.setPlaceholderText("应用密码 / 密码（留空不改）")
+        self.password.setToolTip("第一次填了就存本机；之后再改就重填，留空表示沿用已保存的那个。")
         saved_pass = self.store.get_setting("webdav_pass", "")
         if saved_pass:
-            self.password.setPlaceholderText("已保存，留空表示不改")
+            self.password.setPlaceholderText("已保存（留空不改）")
         self.no_password = QCheckBox("服务器不需要密码（同步时不发送认证信息）")
         self.no_password.setToolTip("勾上之后不再发 Authorization：适合局域网里开了匿名读写的 WebDAV，"
                                    "或者只想上传、不想在本机存密码的情况。")
@@ -3043,6 +3051,64 @@ class WebDavDialog(QDialog):
             self.parts[key] = box
             root.addWidget(box)
 
+        # 账号那一行下面挂一个子选项：备份里要不要连密码一起走
+        self.part_secret = QCheckBox("连同密码一起备份（还原后不用再逐个授权）")
+        self.part_secret.setToolTip(
+            "勾上：备份文件里会带账户密码的明文，换台机器恢复后能直接收信。\n"
+            "不勾：只备份邮箱地址、服务器、显示名这些，恢复后要重新填密码。\n"
+            "注意：带密码的备份就是一个「谁拿到谁能用」的文件，只放在自己信得过的服务器上。")
+        self.part_secret.setChecked(self.store.get_setting("webdav_part_accounts_secret", "0") == "1")
+        secret_row = QWidget()
+        secret_layout = QHBoxLayout(secret_row)
+        secret_layout.setContentsMargins(26, 0, 0, 0)
+        secret_layout.addWidget(self.part_secret)
+        root.addWidget(secret_row)
+        acc_box = self.parts.get("accounts")
+        if acc_box is not None:
+            self.part_secret.setEnabled(acc_box.isChecked())
+            acc_box.toggled.connect(self._sync_secret_row)
+
+        line2 = QFrame()
+        line2.setFrameShape(QFrame.Shape.HLine)
+        root.addWidget(line2)
+
+        head2 = QLabel("自动备份")
+        head2.setObjectName("section")
+        root.addWidget(head2)
+
+        self.auto_on = QCheckBox("开启自动备份（到点自动把上面勾选的数据传上去）")
+        self.auto_on.setChecked(self.store.get_setting("autobackup_on", "0") == "1")
+        root.addWidget(self.auto_on)
+
+        auto_row = QHBoxLayout()
+        auto_row.setSpacing(10)
+        self.auto_hours = QSpinBox()
+        self.auto_hours.setRange(1, 168)
+        self.auto_hours.setSuffix(" 小时")
+        self.auto_hours.setValue(autobackup.hours_of(self.store))
+        self.auto_hours.setMinimumWidth(110)
+        self.auto_keep = QSpinBox()
+        self.auto_keep.setRange(1, 50)
+        self.auto_keep.setSuffix(" 份")
+        self.auto_keep.setValue(autobackup.keep_of(self.store))
+        self.auto_keep.setMinimumWidth(100)
+        auto_row.addWidget(QLabel("每隔"))
+        auto_row.addWidget(self.auto_hours)
+        auto_row.addWidget(QLabel("云端只留最近"))
+        auto_row.addWidget(self.auto_keep)
+        auto_row.addStretch(1)
+        root.addLayout(auto_row)
+
+        self.auto_tip = QLabel("")
+        self.auto_tip.setObjectName("sub")
+        self.auto_tip.setWordWrap(True)
+        root.addWidget(self.auto_tip)
+        self.auto_on.toggled.connect(self._sync_auto_rows)
+        self.auto_hours.valueChanged.connect(self._sync_auto_rows)
+        self.auto_keep.valueChanged.connect(self._sync_auto_rows)
+        self._sync_auto_rows()
+        self._sync_secret_row()
+
         self.status = QLabel("")
         self.status.setObjectName("sub")
         self.status.setWordWrap(True)
@@ -3071,6 +3137,32 @@ class WebDavDialog(QDialog):
         box.setLayout(layout)
         layout.setContentsMargins(0, 0, 0, 0)
         return box
+
+    def _sync_secret_row(self, *_args):
+        acc = self.parts.get("accounts")
+        on = bool(acc and acc.isChecked())
+        self.part_secret.setEnabled(on)
+        if not on:
+            self.part_secret.setChecked(False)
+
+    def _sync_auto_rows(self, *_args):
+        on = self.auto_on.isChecked()
+        self.auto_hours.setEnabled(on)
+        self.auto_keep.setEnabled(on)
+        last = self.store.get_setting("webdav_last_upload", "")
+        if on:
+            when = ""
+            try:
+                if last:
+                    when = "；上次上传 " + time.strftime("%Y-%m-%d %H:%M", time.localtime(int(last)))
+            except ValueError:
+                when = ""
+            self.auto_tip.setText(
+                f"开了之后每隔 {self.auto_hours.value()} 小时自动传一次，云端只保留最近 "
+                f"{self.auto_keep.value()} 份，手机/另一台机器恢复时读 kikimail-latest.json.gz"
+                f"{when}。上传走的是上面这个服务器，程序不在线时不会补传。")
+        else:
+            self.auto_tip.setText("不开也行，「上传备份」按钮随时可以手动传一次。")
 
     # --- 读取界面上的设置
     def _password(self) -> str:
@@ -3106,6 +3198,12 @@ class WebDavDialog(QDialog):
         self.store.set_setting("webdav_public_base", (self.public_base.text() or "").strip().rstrip("/"))
         for key, box in self.parts.items():
             self.store.set_setting(f"webdav_part_{key}", "1" if box.isChecked() else "0")
+        acc_on = bool(self.parts.get("accounts") and self.parts["accounts"].isChecked())
+        self.store.set_setting("webdav_part_accounts_secret",
+                               "1" if acc_on and self.part_secret.isChecked() else "0")
+        self.store.set_setting("autobackup_on", "1" if self.auto_on.isChecked() else "0")
+        self.store.set_setting("autobackup_hours", str(self.auto_hours.value()))
+        self.store.set_setting("autobackup_keep", str(self.auto_keep.value()))
 
     # --- 三个动作
     def on_test(self):
@@ -3142,23 +3240,17 @@ class WebDavDialog(QDialog):
         if not parts:
             self.status.setText("⚠ 至少勾一项要同步的数据")
             return
-        folder = self._folder_path()
         try:
-            client = self._client()
-            client.test()
-            if folder:
-                client.mkcol(folder)
-            data = backup.build_payload(self.store, parts)
-            stamp = time.strftime("%Y%m%d-%H%M%S")
-            target = f"{folder}/kikimail-{stamp}.json.gz" if folder else f"kikimail-{stamp}.json.gz"
-            latest = f"{folder}/kikimail-latest.json.gz" if folder else "kikimail-latest.json.gz"
-            client.put(target, data)
-            client.put(latest, data)
+            out = autobackup.upload(self.store, parts=parts,
+                                    with_secret=self.part_secret.isChecked(),
+                                    keep=self.auto_keep.value())
         except (WebDavError, OSError, ValueError) as exc:
             self.status.setText(f"⚠ 上传失败：{exc}")
             return
-        self.store.set_setting("webdav_last_upload", str(int(time.time())))
-        self.status.setText(f"✅ 已上传 {len(data) // 1024} KB（{target}，同时更新 kikimail-latest.json.gz）")
+        extra = f"；顺手删了 {out['pruned']} 份旧备份" if out.get("pruned") else ""
+        self.status.setText(
+            f"✅ 已上传 {out['size'] // 1024} KB（{out['target']}，同时更新 {autobackup.LATEST_NAME}）{extra}")
+        self._sync_auto_rows()
 
     def on_restore(self):
         self._save_settings()
@@ -3173,10 +3265,13 @@ class WebDavDialog(QDialog):
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(int(payload.get("exported_at") or 0)))
         parts = self._selected_parts() or (payload.get("parts") or [])
         names = "、".join(backup.PART_LABELS.get(p, p) for p in parts)
+        has_pass = bool(payload.get("with_secret"))
         answer = QMessageBox.question(
             self, "从云端恢复",
-            f"云端备份时间：{when}\n要恢复：{names}\n\n"
-            "恢复规则：账户按邮箱地址认（已存在就只补空字段，不动本机密码）；"
+            f"云端备份时间：{when}\n要恢复：{names}\n"
+            f"备份里{'带' if has_pass else '不带'}账户密码\n\n"
+            "恢复规则：账户按邮箱地址认（已存在就只补空字段，不动本机密码；"
+            "本机没密码而这个备份带密码时才用备份里的）；"
             "邮件按 Message-ID 认，已有的跳过，不会重复。\n\n继续？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -3189,7 +3284,8 @@ class WebDavDialog(QDialog):
             self.status.setText(f"⚠ 恢复失败：{exc}")
             return
         detail = "，".join(f"{k} {v}" for k, v in stat.items() if v)
-        self.status.setText(f"✅ 恢复完成：{detail or '没有可恢复的内容'}；账户密码需要重新授权一次")
+        tail = "" if has_pass else "；备份里没带密码，账户要重新授权一次"
+        self.status.setText(f"✅ 恢复完成：{detail or '没有可恢复的内容'}{tail}")
         self.restored.emit()
 
 

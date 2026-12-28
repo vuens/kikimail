@@ -140,6 +140,16 @@ _HEADER_PREFIX = re.compile(
 _NOW = "CAST(strftime('%s','now') AS INTEGER)"
 _QUERY_TOKEN = re.compile(r'(from|to|subject|snippet|label|has|is):("[^"]*"|\S+)', re.IGNORECASE)
 
+# Gmail 的「所有邮件 / 重要邮件 / 已加星标 / 已延后」不是真正的文件夹，是标签视图：
+# 同一封邮件同时属于收件箱和这些标签。真按文件夹去收，后收的那个会把邮件从先收的
+# 那个手里搬走（同一封 Message-ID 只留一份），收件箱就会每轮都是空的。
+LABEL_VIEW_ROLES = ("archive", "important", "starred", "snoozed")
+
+
+def is_label_view(name: str, role: str) -> bool:
+    """是不是「标签视图」文件夹：Gmail 命名空间下的 archive/important/starred/snoozed。"""
+    return str(role or "") in LABEL_VIEW_ROLES and str(name or "").startswith("[Gmail]/")
+
 
 def parse_query(text: str) -> tuple[str, list[str]]:
     """把搜索框里的语法拆成 SQL 条件。
@@ -246,6 +256,10 @@ class Store:
         rule_cols = {r[1] for r in c.execute("PRAGMA table_info(rules)").fetchall()}
         if "source" not in rule_cols:
             c.execute("ALTER TABLE rules ADD COLUMN source TEXT DEFAULT ''")
+        # pushed=1 表示这笔「本地已删」已经在服务器上也删掉了，不用每轮同步再推一遍
+        du_cols = {r[1] for r in c.execute("PRAGMA table_info(deleted_uids)").fetchall()}
+        if "pushed" not in du_cols:
+            c.execute("ALTER TABLE deleted_uids ADD COLUMN pushed INTEGER DEFAULT 0")
         # 一次性：老账户的「最近 30 天」统一放宽成「全部邮件」，否则服务器上的历史邮件永远收不下来。
         # 用 user_version 记版本，保证只放宽一次；之后用户自己选 30 天不会被改回去。
         if c.execute("PRAGMA user_version").fetchone()[0] < 1:
@@ -593,7 +607,33 @@ class Store:
                  unread = (SELECT COUNT(*) FROM messages m WHERE m.folder_id=folders.id AND m.seen=0),
                  total  = (SELECT COUNT(*) FROM messages m WHERE m.folder_id=folders.id)"""
         )
+        # 标签视图（[Gmail]/所有邮件 这类）不是真文件夹，数量按账户实时算
+        for row in c.execute("SELECT id, account_id, name, role FROM folders").fetchall():
+            if not is_label_view(row["name"], row["role"]):
+                continue
+            cond = self.label_view_cond(row["role"])
+            if not cond:
+                continue
+            base = ("SELECT COUNT(*) FROM messages m JOIN folders f ON m.folder_id=f.id "
+                    "WHERE m.account_id=? AND " + cond)
+            c.execute(
+                f"UPDATE folders SET unread=({base} AND m.seen=0), total=({base}) WHERE id=?",
+                (int(row["account_id"]), int(row["account_id"]), int(row["id"])),
+            )
         c.commit()
+
+    def label_view_cond(self, role: str) -> str:
+        """标签视图对应的过滤条件（配合 m / f 两个别名用）。"""
+        role = str(role or "")
+        if role == "archive":
+            return "f.role NOT IN ('trash', 'junk')"
+        if role == "starred":
+            return "COALESCE(m.flagged,0)=1 AND f.role<>'trash'"
+        if role == "important":
+            return "COALESCE(m.labels,'') LIKE '%Important%' AND f.role<>'trash'"
+        if role == "snoozed":
+            return "COALESCE(m.snooze_until,0)>" + _NOW + " AND f.role<>'trash'"
+        return ""
 
     def folder_stats(self) -> dict[int, tuple[int, int]]:
         rows = self.conn().execute(
@@ -637,12 +677,48 @@ class Store:
         )
         c.commit()
 
+    def add_deleted_uids(self, account_id: int, folder_name: str, uids: list[int]):
+        """批量记墓碑：一次事务写完，别一封一 commit（上千封会把界面卡住）。"""
+        rows = [(int(account_id), str(folder_name), int(u), int(time.time()))
+                for u in uids if int(u) > 0]
+        if not rows:
+            return
+        c = self.conn()
+        c.executemany(
+            "INSERT OR REPLACE INTO deleted_uids (account_id, folder_name, uid, ts) VALUES (?,?,?,?)",
+            rows,
+        )
+        c.commit()
+
     def deleted_uids(self, account_id: int, folder_name: str) -> set[int]:
         rows = self.conn().execute(
             "SELECT uid FROM deleted_uids WHERE account_id=? AND folder_name=?",
             (int(account_id), str(folder_name)),
         ).fetchall()
         return {int(r["uid"]) for r in rows}
+
+    def deleted_uid_groups(self, account_id: int, only_unpushed: bool = False) -> dict[str, list[int]]:
+        """按原文件夹分组的墓碑：这些邮件本地已经删了，服务器上可能还留着。"""
+        sql = "SELECT folder_name, uid FROM deleted_uids WHERE account_id=?"
+        if only_unpushed:
+            sql += " AND COALESCE(pushed,0)=0"
+        sql += " ORDER BY folder_name, uid"
+        out: dict[str, list[int]] = {}
+        for r in self.conn().execute(sql, (int(account_id),)).fetchall():
+            out.setdefault(str(r["folder_name"]), []).append(int(r["uid"]))
+        return out
+
+    def mark_deleted_pushed(self, account_id: int, folder_name: str, uids: list[int]):
+        """这批量已经在服务器上也删掉了，标记一下，别每轮同步再推一遍。"""
+        rows = [(int(account_id), str(folder_name), int(u)) for u in uids if int(u) > 0]
+        if not rows:
+            return
+        c = self.conn()
+        c.executemany(
+            "UPDATE deleted_uids SET pushed=1 WHERE account_id=? AND folder_name=? AND uid=?",
+            rows,
+        )
+        c.commit()
 
     # ------------------------------------------------------------ 待补做的服务器操作
     def queue_op(self, kind: str, account_id: int, folder_name: str,
@@ -693,6 +769,12 @@ class Store:
                 if hit["role"] in ("trash", "junk") and int(hit["folder_id"]) != int(m["folder_id"]):
                     # 用户已经在本地把这封挪进「已删除」/「垃圾邮件」，服务器上那份可能还没搬干净。
                     # 这时候只同步已读、星标，绝不把文件夹改回去——否则就是「删了过一会又回来」。
+                    frow = c.execute("SELECT name FROM folders WHERE id=?",
+                                     (int(m["folder_id"]),)).fetchone()
+                    if frow is not None:
+                        # 顺手记一笔墓碑：服务器这个文件夹里还留着这封，但本地已经删了，
+                        # 下次收信连它的 header 都不用再抓——不然每轮同步都要把整箱重收一遍
+                        self.add_deleted_uid(m["account_id"], frow["name"], uid)
                     flags = {k: m.get(k) for k in ("seen", "flagged") if m.get(k) is not None}
                     if flags:
                         sets = ", ".join(f"{k}=?" for k in flags)
@@ -781,9 +863,27 @@ class Store:
         c.execute("UPDATE messages SET folder_id=? WHERE id=?", (folder_id, msg_id))
         c.commit()
 
+    def move_messages(self, msg_ids: list[int], folder_id: int):
+        """批量挪文件夹：一条事务搞定，避免逐封 commit 把界面拖死。"""
+        ids = [int(m) for m in msg_ids]
+        if not ids:
+            return
+        c = self.conn()
+        c.executemany("UPDATE messages SET folder_id=? WHERE id=?",
+                      [(int(folder_id), m) for m in ids])
+        c.commit()
+
     def delete_message(self, msg_id: int):
         c = self.conn()
         c.execute("DELETE FROM messages WHERE id=?", (msg_id,))
+        c.commit()
+
+    def delete_messages(self, msg_ids: list[int]):
+        ids = [int(m) for m in msg_ids]
+        if not ids:
+            return
+        c = self.conn()
+        c.executemany("DELETE FROM messages WHERE id=?", [(m,) for m in ids])
         c.commit()
 
     def save_body(self, msg_id: int, text: str, html: str, snippet: str = "", attach_names: str | None = None):
@@ -818,8 +918,17 @@ class Store:
                        limit: int = 400) -> list[dict]:
         where, args = [], []
         if folder_id is not None:
-            where.append("m.folder_id=?")
-            args.append(folder_id)
+            frow = self.folder(folder_id)
+            if frow is not None and is_label_view(frow["name"], frow["role"]):
+                # 标签视图：改成「这个账户里符合该标签的邮件」，不是某个文件夹里的行
+                where.append("m.account_id=?")
+                args.append(int(frow["account_id"]))
+                cond = self.label_view_cond(frow["role"])
+                if cond:
+                    where.append(cond)
+            else:
+                where.append("m.folder_id=?")
+                args.append(folder_id)
         elif view:
             cond = self._view_cond(view)
             if cond:

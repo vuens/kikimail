@@ -9,6 +9,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
@@ -264,6 +265,7 @@ public class CoreTest {
     private static class FakeImap implements Runnable {
         final ServerSocket server;
         final List<String> commands = Collections.synchronizedList(new ArrayList<String>());
+        final List<String> moved = Collections.synchronizedList(new ArrayList<String>());
         volatile byte[] appended;
         volatile String error;
 
@@ -325,6 +327,10 @@ public class CoreTest {
                         write(out, ")\r\n" + tag + " OK FETCH completed\r\n");
                     } else if (upper.startsWith("UID STORE")) {
                         write(out, "* 1 FETCH (UID 101 FLAGS (\\Seen \\Flagged))\r\n" + tag + " OK STORE completed\r\n");
+                    } else if (upper.startsWith("UID MOVE")) {
+                        // 这台假服务器认 UID MOVE（跟 Seznam / Gmail 一样），把搬走的命令记下来给用例断言
+                        moved.add(cmd);
+                        write(out, tag + " OK MOVE completed\r\n");
                     } else if (upper.startsWith("UID COPY")) {
                         write(out, tag + " OK COPY completed\r\n");
                     } else if (upper.startsWith("APPEND")) {
@@ -404,6 +410,11 @@ public class CoreTest {
         ok("IMAP APPEND 内容", server.appended != null
                 && server.appended.length == sampleMessage().getBytes(StandardCharsets.UTF_8).length);
         imap.deleteUid(101);
+        ok("UID MOVE 批量搬进回收站", imap.moveUids(Arrays.asList(201, 202, 203), "Trash"));
+        ok("MOVE 命令带上了三个 uid 和目标文件夹",
+                !server.moved.isEmpty() && server.moved.get(0).contains("201,202,203")
+                        && server.moved.get(0).contains("Trash"));
+        ok("批量删除（STORE \\Deleted + EXPUNGE）", imap.deleteUids(Arrays.asList(301, 302)));
         imap.logout();
         ok("IMAP 假服务器无异常", server.error == null);
     }

@@ -11,6 +11,8 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 
+from .darkmail import darken_html
+
 SHOW_PREFIX = "km-show:"
 HIDE_PREFIX = "km-hide:"
 
@@ -86,10 +88,11 @@ def _detail_card(p: dict, row: dict) -> str:
     )
 
 
-def _body_of(row: dict) -> str:
+def _body_of(row: dict, p: dict | None = None) -> str:
     html = (row.get("body_html") or "").strip()
     if html:
-        return html
+        # 聚合页的正文也走暗色处理，否则白底深字会直接糊在深色页面上
+        return darken_html(html, p) if p else html
     text = (row.get("body_text") or "").strip()
     if text:
         return f"<div style='white-space:pre-wrap;'>{escape(text)}</div>"
@@ -115,7 +118,7 @@ def _expanded(p: dict, row: dict, color: str, loading: bool) -> str:
         f"<font color='{p['text_sub']}' size='2'>{escape(when)}</font></td>"
         f"</tr></table>"
     )
-    body = _body_of(row)
+    body = _body_of(row, p)
     if body:
         content = f"<div style='margin:2px 0 4px 0;'>{body}</div>"
     elif loading:

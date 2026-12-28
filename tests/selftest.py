@@ -2177,6 +2177,383 @@ def test_1254():
     check("版本推进到 7", store2.conn().execute("PRAGMA user_version").fetchone()[0] == 7)
 
 
+def test_1255():
+    print("▶ test_1255")
+    import pathlib
+    import tempfile
+    from kikimail.db import Store, is_label_view
+    from kikimail.workers import flags_of
+
+    # Gmail 的「所有邮件 / 重要 / 已加星标 / 已延后」是标签视图，不是真文件夹
+    check("[Gmail]/所有邮件 认成标签视图", is_label_view("[Gmail]/所有邮件", "archive"))
+    check("[Gmail]/重要 认成标签视图", is_label_view("[Gmail]/重要", "important"))
+    check("[Gmail]/已加星标 认成标签视图", is_label_view("[Gmail]/已加星标", "starred"))
+    check("收件箱不是标签视图", is_label_view("INBOX", "inbox") is False)
+    check("已删除（真文件夹）不是标签视图", is_label_view("[Gmail]/已删除邮件", "trash") is False)
+    check("非 Gmail 的存档仍当真文件夹", is_label_view("存档", "archive") is False)
+    check("Gmail 的「重要」标记记成标签", "Important" in flags_of("\\Seen \\Important").get("labels", ""))
+
+    # 标签视图按账户实时查：同一封邮件既在收件箱又在「所有邮件」里，两边都能看到
+    db = pathlib.Path(tempfile.mkdtemp()) / "p1255.db"
+    store = Store(db)
+    acc = store.save_account({"email": "a@gmail.com", "display_name": "a@gmail.com"})
+    inbox = store.ensure_folder(acc, "INBOX", "收件箱", "inbox")
+    allmail = store.ensure_folder(acc, "[Gmail]/所有邮件", "所有邮件", "archive")
+    trash = store.ensure_folder(acc, "[Gmail]/已删除邮件", "已删除邮件", "trash")
+    for i in range(3):
+        store.upsert_message({"account_id": acc, "folder_id": inbox, "uid": 100 + i,
+                              "message_id": f"m{i}@x", "subject": f"信{i}", "seen": 1 if i else 0,
+                              "flagged": 1 if i == 1 else 0, "date_ts": 1000 + i})
+    # 已删除里放一封，不该被「所有邮件」算进去
+    store.upsert_message({"account_id": acc, "folder_id": trash, "uid": 900,
+                          "message_id": "gone@x", "subject": "已删除的", "date_ts": 2000})
+    store.refresh_counts()
+    rows_all = store.query_messages(folder_id=allmail)
+    check("「所有邮件」列出账户里全部非垃圾/非已删邮件", len(rows_all) == 3, str(len(rows_all)))
+    check("「所有邮件」不把已删除的算进来", all(r["subject"] != "已删除的" for r in rows_all))
+    star_id = store.ensure_folder(acc, "[Gmail]/已加星标", "已加星标", "starred")
+    starred = store.query_messages(folder_id=star_id)
+    check("「已加星标」按星标查", [r["subject"] for r in starred] == ["信1"],
+          str([r["subject"] for r in starred]))
+    counts = {r["name"]: (int(r["unread"]), int(r["total"])) for r in store.folders(acc)}
+    check("标签视图的数量也按账户算", counts["[Gmail]/所有邮件"] == (1, 3), str(counts))
+    check("收件箱数量不受影响", counts["INBOX"] == (1, 3), str(counts))
+
+
+def test_1256():
+    print("▶ test_1256")
+    from kikimail import translate
+
+    # 原位翻译：只挑文本碎片，标签、样式、空白实体都不碰
+    html = ("<div style='color:#333'>Hello world.</div>"
+            "<table><tr><td>Cell one</td><td>&nbsp;&nbsp;</td></tr></table>"
+            "<style>.a{content:'Hi'}</style>")
+    parts, idxs = translate.html_text_parts(html)
+    picked = [parts[i].strip() for i in idxs]
+    check("只挑出该翻的文本", picked == ["Hello world.", "Cell one"], str(picked))
+    check("样式表内容不翻", all("content" not in p for p in picked))
+    check("纯 &nbsp; 不翻", all(p.strip("&nbsp;") != "" for p in picked))
+
+    # 用桩替掉翻译接口：标签数一个不变，文字全换
+    orig = translate.translate_text
+    translate.translate_text = (
+        lambda text, target="zh-CN", timeout=12.0, progress=None:
+        text.replace("Hello world.", "你好，世界。").replace("Cell one", "第一格"))
+    try:
+        out = translate.translate_html(html, "zh-CN")
+    finally:
+        translate.translate_text = orig
+    check("原位翻译后标签一个不少",
+          out.count("<") == html.count("<") and out.count(">") == html.count(">"))
+    check("文字换了、样式还在",
+          "你好，世界。" in out and "第一格" in out and "color:#333" in out)
+    check("结构位置没挪", out.index("你好，世界。") < out.index("第一格"))
+
+    # 批量时短句被原样抄回来 → 单独补翻
+    calls = []
+
+    def echo_then_translate(text, target="zh-CN", timeout=12.0, progress=None):
+        calls.append(text)
+        return "已翻" if text.strip() == "Cell one" else text
+
+    translate.translate_text = echo_then_translate
+    try:
+        out2 = translate.translate_html("<div>Hello world.</div><div>Cell one</div>", "zh-CN")
+    finally:
+        translate.translate_text = orig
+    check("漏翻的短句会单独补一次", "已翻" in out2, out2)
+
+    check("译成中文时纯英文才算要翻", translate._needs_translation("Third cell", "zh-CN"))
+    check("已经是中文就不再翻", translate._needs_translation("第三格", "zh-CN") is False)
+
+
+def test_1257():
+    print("▶ test_1257")
+    from kikimail import autobackup, backup, secret
+
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="kikimail-bksecret-"))
+    store = Store(tmp / "a.db")
+    store.save_account({"email": "c@x.com", "provider": "custom", "imap_host": "h",
+                        "imap_port": 993, "smtp_host": "h", "smtp_port": 465,
+                        "username": "c@x.com", "secret": secret.encrypt("pw-123456"),
+                        "sync_days": 0, "display_name": "c@x.com"})
+    plain = backup.parse_payload(backup.build_payload(store, ["accounts"]))
+    check("默认备份里不带密码",
+          all("secret" not in r and "secret_plain" not in r
+              for r in plain["tables"]["accounts"]))
+    withpw = backup.parse_payload(backup.build_payload(store, ["accounts"], with_secret=True))
+    row = withpw["tables"]["accounts"][0]
+    check("勾了就把密码带进备份", row.get("secret_plain") == "pw-123456",
+          str(row.get("secret_plain")))
+    check("备份里换成本机解不开的明文、不留原密文", "secret" not in row)
+    check("备份记下了「带密码」", withpw.get("with_secret") is True)
+
+    # 恢复到新库：用新机器的密钥重新加密，能解回原密码
+    store2 = Store(tmp / "b.db")
+    backup.restore(store2, withpw, ["accounts"])
+    got = [a for a in store2.accounts() if a["email"] == "c@x.com"]
+    check("恢复出的账户带密码", got and secret.decrypt(got[0]["secret"]) == "pw-123456")
+
+    # 本机已有密码的账户：恢复不能覆盖
+    store2.save_account({"id": got[0]["id"], "email": "c@x.com", "provider": "custom",
+                         "imap_host": "h", "imap_port": 993, "smtp_host": "h",
+                         "smtp_port": 465, "username": "c@x.com",
+                         "secret": secret.encrypt("本机密码"), "sync_days": 0,
+                         "display_name": "c@x.com"})
+    backup.restore(store2, withpw, ["accounts"])
+    got = [a for a in store2.accounts() if a["email"] == "c@x.com"]
+    check("恢复不覆盖本机已有密码", secret.decrypt(got[0]["secret"]) == "本机密码")
+
+    # 自动备份：开没开、到没到点
+    check("没开自动备份就不传", autobackup.due(store) is False)
+    store.set_setting("autobackup_on", "1")
+    check("没填 WebDAV 地址也不传", autobackup.due(store) is False)
+    store.set_setting("webdav_url", "https://dav.example.com/dav")
+    store.set_setting("autobackup_hours", "6")
+    store.set_setting("webdav_last_upload", "0")
+    check("开了且从没传过就该传", autobackup.due(store) is True)
+    store.set_setting("webdav_last_upload", str(int(time.time()) - 3600))
+    check("没到点不传", autobackup.due(store) is False)
+    store.set_setting("webdav_last_upload", str(int(time.time()) - 7 * 3600))
+    check("过了设定小时数就传", autobackup.due(store) is True)
+    check("保留份数默认 7", autobackup.keep_of(store) == 7)
+    store.set_setting("autobackup_keep", "30")
+    check("保留份数跟着设置走", autobackup.keep_of(store) == 30)
+    store.set_setting("autobackup_keep", "999")
+    check("保留份数有上限", autobackup.keep_of(store) == 50)
+    store.set_setting("autobackup_keep", "7")
+
+    # 清理旧备份：只留最近 N 份，latest 不动
+    class _FakeDav:
+        def __init__(self, names):
+            self.names = list(names)
+            self.deleted = []
+
+        def list_dir(self, path=""):
+            return list(self.names)
+
+        def delete(self, path):
+            self.deleted.append(path)
+            self.names.remove(path.rsplit("/", 1)[-1])
+
+    names = ["kikimail-latest.json.gz", "其他文件.txt"] + [
+        f"kikimail-2026120{d}-1000{d:02d}.json.gz" for d in range(1, 8)]
+    dav = _FakeDav(names)
+    removed = autobackup.prune(dav, "KikiMail", 3)
+    check("旧备份按份数清掉", removed == 4, str(removed))
+    check("最新的 3 份留着",
+          sorted(n for n in dav.names if n.startswith("kikimail-2026"))[-3:] ==
+          sorted([n for n in names if n.startswith("kikimail-2")])[-3:])
+    check("latest 不会被删", "kikimail-latest.json.gz" in dav.names)
+    check("不相关文件不动", "其他文件.txt" in dav.names)
+    check("删除的是远端完整路径", all(d.startswith("KikiMail/") for d in dav.deleted))
+    store.close()
+    store2.close()
+
+
+def test_1258():
+    print("▶ test_1258")
+    from kikimail import darkmail
+    from kikimail.ui import theme
+
+    dk = dict(theme.DARK)
+    lt = dict(theme.LIGHT)
+    check("色值解析：#fff", darkmail.parse_color("#fff") == (255, 255, 255))
+    check("色值解析：#1F232C", darkmail.parse_color("#1F232C") == (31, 35, 44))
+    check("色值解析：rgb()", darkmail.parse_color("rgb(10, 20, 30)") == (10, 20, 30))
+    check("色值解析：rgba() 只取前三段", darkmail.parse_color("rgba(10,20,30,0.5)") == (10, 20, 30))
+    check("色值解析：色名", darkmail.parse_color("White") == (255, 255, 255))
+    check("色值解析：透明/继承不算颜色", darkmail.parse_color("transparent") is None
+          and darkmail.parse_color("inherit") is None)
+
+    check("白底算浅色", darkmail.is_light("#ffffff") is True)
+    check("#f6f8fc 算浅色", darkmail.is_light("#f6f8fc") is True)
+    check("#ccc 算浅色", darkmail.is_light("#cccccc") is True)
+    check("#0078d4 不算浅色", darkmail.is_light("#0078d4") is False)
+    check("#000 不算浅色", darkmail.is_light("#000000") is False)
+
+    check("浅色底改成透明", darkmail.map_bg_value("#ffffff") == "transparent")
+    check("浅色底带 !important 也认",
+          darkmail.map_bg_value("#fff !important") == "transparent !important")
+    check("深色底留着但压暗", darkmail.map_bg_value("#0078d4").startswith("#")
+          and darkmail.map_bg_value("#0078d4") != "#0078d4")
+    dimmed = darkmail.map_bg_value("#0078d4").lstrip("#")
+    dl = darkmail._linear((int(dimmed[0:2], 16), int(dimmed[2:4], 16), int(dimmed[4:6], 16)))
+    check("压暗后的底够深", dl <= 0.06, str(round(dl, 3)))
+    check("图片背景只去掉垫底色",
+          darkmail.map_bg_value("#ffffff url(https://x/y.png)") == "url(https://x/y.png)")
+    check("全浅的渐变整块去掉",
+          darkmail.map_bg_value("linear-gradient(#ffffff, #f2f2f2)") == "transparent")
+    check("带品牌色的渐变留着",
+          darkmail.map_bg_value("linear-gradient(#ff0000, #00ff00)").startswith("linear-gradient"))
+
+    src = ('<div style="background-color:#fff; color:#000">白底黑字</div>'
+           '<table bgcolor="#FFFFFF"><tr><td style="background:#f6f8fc; '
+           'border:1px solid #e5e5e5">格子</td></tr></table>'
+           '<a href="x" style="background:#0078d4; color:#fff">按钮</a>')
+    out = darkmail.darken_html(src, dk)
+    check("暗色处理包一层 km-body", out.startswith('<div class="km-body">'))
+    check("白底 style 变透明", "background-color: transparent" in out)
+    check("浅色 bgcolor 属性被删掉", 'bgcolor="#FFFFFF"' not in out)
+    check("浅色边框换成主题线色", dk["border_strong"] in out)
+    check("按钮底色被压暗", "#0078d4" not in out)
+    check("原文内容一个字没丢", "白底黑字" in out and "格子" in out and "按钮" in out)
+
+    again = darkmail.darken_html(out, dk)
+    check("已经处理过的不重复包一层", again == out)
+    check("亮色主题原样返回", darkmail.darken_html(src, lt) == src)
+
+    css = darkmail.dark_css(dk)
+    check("暗色 CSS 强制正文色", f".km-body, .km-body * {{ color: {dk['text']} !important; }}" in css)
+    check("暗色 CSS 链接用亮一点的强调色", f"color: {dk['accent_dark']} !important" in css)
+    check("暗色 CSS 不再给图片调色", "filter: none" in css)
+
+
+def test_1259():
+    print("▶ test_1259")
+    from kikimail.db import Store
+
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="kikimail-dupguard-"))
+    store = Store(tmp / "a.db")
+    aid = store.save_account({"email": "x@y.com", "provider": "custom", "imap_host": "h",
+                              "imap_port": 993, "smtp_host": "h", "smtp_port": 465,
+                              "username": "x@y.com", "secret": "", "sync_days": 0,
+                              "display_name": "x@y.com"})
+    inbox = store.ensure_folder(aid, "INBOX", "收件箱", "inbox")
+    trash = store.ensure_folder(aid, "trash", "已删除", "trash")
+
+    def rec(folder_id, uid):
+        return {"account_id": aid, "folder_id": folder_id, "uid": uid,
+                "message_id": "<same@x>", "subject": "同一封", "from_name": "",
+                "from_addr": "a@b", "to_addrs": "", "cc_addrs": "", "date_ts": 1,
+                "size": 1, "seen": 0, "flagged": 0, "answered": 0}
+
+    mid, is_new = store.upsert_message(rec(trash, 100))
+    check("本地已删的那封先进了已删除", is_new is True)
+    mid2, is_new2 = store.upsert_message(rec(inbox, 200))
+    check("服务器收件箱里还留着的那封不新增副本", is_new2 is False and mid2 == mid)
+    row = store.message(mid)
+    check("也不会被搬回收件箱", int(row["folder_id"]) == int(trash))
+    check("顺手给服务器那个 uid 记了墓碑", 200 in store.deleted_uids(aid, "INBOX"))
+
+    # 下一轮同步：这封既不在本地收件箱、又有墓碑，fresh 里就不该再出现
+    have = store.existing_uids(inbox)
+    dead = store.deleted_uids(aid, "INBOX")
+    fresh = [u for u in (200,) if u not in have and u not in dead]
+    check("下一轮不再重复抓它的 header", fresh == [], str(fresh))
+
+    # 同一封在服务器上换了新 uid（被搬走又搬回来）：仍然是本地已删状态，不复活
+    store.upsert_message(rec(inbox, 201))
+    row = store.message(mid)
+    check("换了 uid 也不复活到收件箱", int(row["folder_id"]) == int(trash))
+    check("新 uid 也记了墓碑", 201 in store.deleted_uids(aid, "INBOX"))
+
+    # 别人的新邮件（不同 Message-ID）照常进收件箱
+    other = dict(rec(inbox, 300), message_id="<new@x>", subject="新邮件")
+    mid3, is_new3 = store.upsert_message(other)
+    check("真正的新邮件照常收进来", is_new3 is True)
+    check("新邮件落在收件箱", int(store.message(mid3)["folder_id"]) == int(inbox))
+    store.close()
+
+
+class _FakeSess:
+    """假 IMAP 会话：只记下被叫了什么，验证「把本地删除推到服务器」的流程。"""
+
+    def __init__(self, moves_ok: bool = True, copy_ok: bool = True):
+        self.moves_ok = moves_ok
+        self.copy_ok = copy_ok
+        self.selected: list[str] = []
+        self.moved: list[int] = []
+        self.copied: list[tuple[int, str]] = []
+        self.deleted: list[int] = []
+
+    def select(self, name, readonly=False):
+        self.selected.append(name)
+
+    def move_many(self, uids, folder):
+        if not self.moves_ok:
+            return False
+        self.moved.extend(int(u) for u in uids)
+        return True
+
+    def copy_to(self, uid, folder):
+        if not self.copy_ok:
+            return False
+        self.copied.append((int(uid), folder))
+        return True
+
+    def delete_many(self, uids):
+        self.deleted.extend(int(u) for u in uids)
+
+    def close(self):
+        pass
+
+
+def test_1260():
+    print("▶ test_1260")
+    import tempfile
+    from kikimail.db import Store
+    from kikimail import workers
+
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="kikimail-pushdel-"))
+    store = Store(tmp / "a.db")
+    aid = store.save_account({"email": "x@y.com", "provider": "custom", "imap_host": "h",
+                              "imap_port": 993, "smtp_host": "h", "smtp_port": 465,
+                              "username": "x@y.com", "secret": "", "sync_days": 0,
+                              "display_name": "x@y.com"})
+    store.ensure_folder(aid, "INBOX", "收件箱", "inbox")
+    trash = store.ensure_folder(aid, "trash", "已删除", "trash")
+
+    store.add_deleted_uids(aid, "INBOX", [5, 6])
+    store.add_deleted_uids(aid, "trash", [9])
+    groups = store.deleted_uid_groups(aid, only_unpushed=True)
+    check("墓碑按原文件夹分组", groups == {"INBOX": [5, 6], "trash": [9]}, str(groups))
+
+    sess = _FakeSess()
+    res = workers.push_deleted(store, aid, sess=sess)
+    check("INBOX 的那两封被 MOVE 进服务器回收站", sess.moved == [5, 6], str(sess.moved))
+    check("已删除里的那封直接在服务器上彻底删掉", sess.deleted == [9], str(sess.deleted))
+    check("按文件夹逐个选中", sess.selected == ["INBOX", "trash"], str(sess.selected))
+    check("结果计数对得上", res["moved"] == 3 and res["failed"] == 0, str(res))
+    check("推完就打 pushed 标记", store.deleted_uid_groups(aid, only_unpushed=True) == {})
+    check("墓碑本身还留着（防回拉）", 5 in store.deleted_uids(aid, "INBOX"))
+
+    sess2 = _FakeSess()
+    res2 = workers.push_deleted(store, aid, sess=sess2)
+    check("第二轮没有可推的，不会再动服务器", res2["total"] == 0 and not sess2.moved and not sess2.deleted)
+
+    # 服务器不认 UID MOVE：回退成 COPY 到回收站 + 删原件
+    store.add_deleted_uids(aid, "INBOX", [7])
+    sess3 = _FakeSess(moves_ok=False)
+    workers.push_deleted(store, aid, sess=sess3)
+    check("不支持 MOVE 时逐封 COPY 到回收站", sess3.copied == [(7, "trash")], str(sess3.copied))
+    check("COPY 之后删掉原件", sess3.deleted == [7], str(sess3.deleted))
+    check("回退路径也打了 pushed 标记", store.deleted_uid_groups(aid, only_unpushed=True) == {})
+
+    # 服务器上早就没这封了（COPY 失败）：不报错，也不无限重推
+    store.add_deleted_uids(aid, "INBOX", [8])
+    sess4 = _FakeSess(moves_ok=False, copy_ok=False)
+    res4 = workers.push_deleted(store, aid, sess=sess4)
+    check("服务器上已经没有的那封算处理完", res4["moved"] == 1 and res4["failed"] == 0, str(res4))
+    check("也不会留下来反复重推", store.deleted_uid_groups(aid, only_unpushed=True) == {})
+    store.close()
+
+
+def test_1261():
+    print("▶ test_1261")
+    from kikimail.ui.webreader import wrap_web
+
+    pal = {"name": "dark", "panel": "#1b1d22", "reader_bg": "#17191d", "text": "#e6e6e6",
+           "text_sub": "#9aa0a6", "border": "#31343a", "accent": "#5b8def",
+           "accent_dark": "#8ab4ff", "panel_alt": "#22252b", "text_mid": "#c2c7cd",
+           "border_strong": "#3b3f46"}
+    agg = wrap_web("<div>x</div>", pal, mixed=True)
+    one = wrap_web("<div>x</div>", pal, mixed=False)
+    check("聚合页正文左右不再贴边", "padding: 6px 20px 22px 20px" in agg, agg[:260])
+    check("单封邮件正文保持原样（不加左右留白）",
+          "#km-mail { background: #17191d; padding: 0; }" in one, one[:260])
+
+
 def main() -> int:
     for fn in (test_parse, test_thread_key, test_rules, test_utf7, test_secret,
                test_store, test_build_message, test_provider, test_theme,
@@ -2187,7 +2564,8 @@ def main() -> int:
                test_labels_and_folders, test_todo_and_autolabel, test_backup_and_webdav,
                test_p4_extras, test_cloud_and_urlsafe, test_p3_and_dark, test_1243, test_1244,
                test_1245, test_1246, test_1247, test_1248, test_1249, test_1250,
-               test_1251, test_1252, test_1253, test_1254):
+               test_1251, test_1252, test_1253, test_1254, test_1255, test_1256,
+               test_1257, test_1258, test_1259, test_1260, test_1261):
         print(f"▶ {fn.__name__}")
         fn()
     print()

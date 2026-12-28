@@ -346,11 +346,16 @@ public class MainActivity extends Activity {
     }
 
     private void deleteMail(Db.Mail mail) {
+        Db.Folder current = db.folder(mail.folderId);
         Db.Folder trash = db.folderByRole(mail.accountId, "trash");
+        // 记一笔墓碑：本地删了，下次收信时把服务器那份也删掉（先搬回收站，还能捞回来）
+        if (current != null) db.addDeletedUid(mail.accountId, current.name, mail.uid);
         if (trash != null && trash.id != mail.folderId) {
             db.moveMessage(mail.id, trash.id);
+            Ui.toast(this, "已移到「已删除」，收信时同步到服务器");
         } else {
             db.deleteMessage(mail.id);
+            Ui.toast(this, "已删除，收信时同步到服务器");
         }
         reload();
     }

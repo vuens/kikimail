@@ -3,6 +3,9 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 
+# Rust 外挂的编译中间件（cargo 产物，dll 由 native/build-kiframe.ps1 复制出来）
+native/kiframe/target/
+
 # 打包产物
 build/
 dist/
