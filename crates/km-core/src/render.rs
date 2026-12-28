@@ -39,13 +39,24 @@ fn wrap_html(html: &str, dark: bool) -> String {
     let (bg, fg) = if dark { ("#1b1f27", "#e6eaf2") } else { ("#ffffff", "#222222") };
     let body = if html.trim().is_empty() {
         format!("<pre style=\"white-space:pre-wrap\">{}</pre>", escape(html))
+    } else if dark {
+        // 暗色导出：跟阅读区一样先去掉邮件自带的浅色底，否则白底白字
+        format!(
+            r#"<style>
+  .km-body, .km-body *:not(a):not(a *){{color:{fg} !important}}
+  .km-body a, .km-body a *{{color:#6aa9ff !important}}
+</style>{}"#,
+            crate::darkmail::darken_html(html, "#3b4352")
+        )
     } else {
         html.to_string()
     };
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8">
 <style>
-  html,body{{margin:0;padding:0;background:{bg};color:{fg}}}
+  /* 邮件正文里常带 <body style="background:white">，内联样式会盖掉页面背景，
+     所以这两个必须 !important（正文自己的 body 已被改成 transparent） */
+  html, body{{margin:0;padding:0;background:{bg} !important;color:{fg}}}
   body{{font:14px/1.75 "Microsoft YaHei UI","Segoe UI",sans-serif;padding:28px 32px}}
   .km-wrap{{max-width:880px;margin:0 auto}}
   img{{max-width:100%}}

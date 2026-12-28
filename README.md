@@ -1,8 +1,10 @@
-# KikiMail 奇奇邮 · Rust 版
+# KikiMail 奇奇邮 · RS版
+
+两版叫法：PyQt6 那个叫**普通版**，这个 Rust + Tauri 的叫**RS版**。
 
 把奇奇邮用 Rust 重写了一遍：**Tauri 2（HTML/CSS/JS 前端 + Rust 后端）**，核心层（账号、SQLite、MIME、IMAP、SMTP、WebDAV、OAuth…）是一个可单独测试的 Rust crate，不依赖任何 Python 运行时。
 
-跟现有的 Python/PyQt6 版**并存**：各自一份数据库、各自一个应用名，可以同时装在一台机器上互不干扰。
+跟普通版**并存**：各自一份数据库、各自一个应用名，可以同时装在一台机器上互不干扰，账号密码的加密格式（DPAPI `dpapi:<base64>`）也互通 —— 同一台机器上把一个号的密码抄过来就能直接用。
 
 ## 为什么这么选
 
@@ -24,9 +26,13 @@
 - 附件：附件条直接打开 / 另存 / **传云**（传到 WebDAV）
 - 快捷键：Ctrl+N 写信、Ctrl+R 收信、Ctrl+F 搜索、Ctrl+, 设置
 
-**收信**：IMAP（明文 / STARTTLS / 隐式 TLS），支持增量拉取（按文件夹记录 UID 水位）、规则自动执行（命中就归档 / 移动 / 标已读 / 打标签）、验证码自动识别并在右下角弹气泡（一键复制、12 秒自动收起）。
+**收信**：IMAP（明文 / STARTTLS / 隐式 TLS），支持增量拉取（按文件夹记录 UID 水位）、规则自动执行（命中就归档 / 移动 / 标已读 / 打标签）、验证码自动识别并在右下角弹气泡（一键复制、12 秒自动收起）。**国内直连 imap.gmail.com 不通**，所以收信会走系统代理（Clash 的 HTTP 端口）的 CONNECT 隧道；代理在设置里可选，留空自动读系统代理。
 
-**发信**：lettre，465 走隐式 TLS、其它端口 STARTTLS，自动生成 Message-ID、纯文本 + HTML 双份正文、附件。
+**发信**：SMTP 协议层是自己写的（`smtp_wire`），不靠 lettre 建连接 —— 原因同上：lettre 的传输没法塞进已经穿好隧道的 socket。465 走隐式 TLS、587/25 走 STARTTLS，AUTH 支持 PLAIN / LOGIN / XOAUTH2，正文做 dot-stuffing。MIME 组装仍然交给 lettre（纯文本 + HTML 双份、附件挂 mixed 外层）。
+
+**暗色阅读**：邮件自带的浅色底（白卡片、`bgcolor="#fff"`）会被重映射成透明，文字统一成阅读色、链接用强调色，**不做整页反色**（反色会把品牌色、logo 全弄脏）。长截图 / 导出 PDF 走同一套处理。
+
+**搜索**：不带文件夹范围就是全库搜（跨账号跨文件夹），支持 `from:` / `subject:` / `has:attachment` / `is:unread` / `is:read` / `is:flagged` 语法。
 
 **授权登录**：微软设备码流程（live.com / outlook / hotmail）。点一下给一串 8 位码，浏览器里输码同意即可，**不需要密码、不需要 client_secret、不需要本地回调服务器**；拿到的 refresh_token 存本地库，IMAP/SMTP 走 XOAUTH2。Gmail 走「应用专用密码」（Google 的 device flow 不开放 `mail.google.com` 这个受限 scope），界面上有获取说明。
 
@@ -40,16 +46,20 @@
 kikimail-rs/
 ├── Cargo.toml                # workspace
 ├── crates/
-│   ├── km-core/              # 核心层，纯 Rust，40 个单测
+│   ├── km-core/              # 核心层，纯 Rust，59 个单测
 │   │   └── src/
 │   │       ├── db.rs         # SQLite 读写（账号/文件夹/邮件/规则/设置/翻译缓存…）
-│   │       ├── imap.rs       # 收信（含 XOAUTH2）
-│   │       ├── smtp.rs       # 发信
+│   │       ├── secret.rs     # 密码落库加密（Windows DPAPI，跟普通版同格式）
+│   │       ├── proxyconn.rs  # 代理隧道（HTTP CONNECT），收信/发信共用
+│   │       ├── imap.rs       # 收信（含 XOAUTH2、UTF-7 文件夹名）
+│   │       ├── smtp.rs       # 组信（lettre）
+│   │       ├── smtp_wire.rs  # SMTP 协议层，走代理隧道投递
 │   │       ├── mime.rs       # 解析、附件、正文转文本
 │   │       ├── sync.rs       # 增量同步 + 规则执行
-│   │       ├── webdav.rs     # 云附件客户端
+│   │       ├── webdav.rs     # 云附件客户端（本机/内网地址自动绕过代理）
 │   │       ├── oauth.rs      # 微软设备码 + token 刷新
 │   │       ├── translate.rs  # 翻译
+│   │       ├── darkmail.rs   # 暗色正文重映射（浅底透明 + 深底保留）
 │   │       ├── render.rs     # 导出 PDF / 长图（调 Edge/Chrome 无头模式）
 │   │       ├── tts.rs        # 朗读
 │   │       ├── rules.rs      # 规则引擎
@@ -91,7 +101,7 @@ cargo test -p km-core
 - 数据库：`%APPDATA%\KikiMail-RS\mail.db`（SQLite，`SCHEMA_VERSION = 8`）
 - 附件：`%APPDATA%\KikiMail-RS\attachments\<account_id>\<uid>\<序号>-<文件名>`
 - 想换位置：设环境变量 `KIKIMAIL_RS_HOME` 指向别的目录
-- 跟 Python 版的 `%LOCALAPPDATA%\KikiMail` 完全分开，互不影响
+- 跟普通版的 `%LOCALAPPDATA%\KikiMail` 完全分开，互不影响
 
 ## 发布
 
@@ -107,6 +117,8 @@ pwsh tools\publish.ps1 -Version 1.0.1 -Message "..." -DryRun     # 只演练
 ## 已知限制
 
 - 只在 Windows 上验过（Linux/macOS 理论上能编，但导出 PDF/长图依赖本机 Edge/Chrome、朗读依赖 SAPI，得另做适配）
-- 规则的编辑界面目前是单条件单动作（跟 Python 版一致）
+- **发信受出口网络限制**：很多代理节点封 SMTP 的 465/587（表现为「TLS 握手被掐断」或「连上没问候」），换节点或换成能发信的线路即可；协议层本身已实测能走到服务器认证那一步
+- 规则的编辑界面目前是单条件单动作（跟普通版一致）
 - Gmail 只能用应用专用密码
 - 导出长图按 CSS 像素估高（clamp 700–30000），超长邮件会被截断到上限
+- 还没有桌面新邮件通知（未读数体现在托盘提示与窗口标题）

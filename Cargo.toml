@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/km-core", "crates/km-cli", "app/src-tauri"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 rust-version = "1.80"
 license = "MIT"
@@ -27,6 +27,7 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 percent-encoding = "2"
 # 系统代理：本机常挂 Clash，环境变量往往是空的、注册表里才有
 winreg = "0.55"
+base64 = "0.22"
 # 长截图裁剪：渲染出来是整屏高，底部空白要按像素裁掉
 image = { version = "0.25", default-features = false, features = ["png"] }
 # 发信：lettre 的同步 SMTP 传输，TLS 用 rustls（跟收信那条链保持一致，不依赖 OpenSSL）

@@ -68,7 +68,7 @@ if (-not $DryRun) {
     New-Item -ItemType Directory -Force -Path $packDir | Out-Null
     Copy-Item -LiteralPath $exe -Destination (Join-Path $packDir 'KikiMail-RS.exe')
     $readme = @"
-KikiMail 奇奇邮 · Rust 版 $Version
+KikiMail 奇奇邮 · RS版 $Version
 
 双击 KikiMail-RS.exe 直接运行，无需安装（Win10/11 自带 WebView2）。
 
@@ -81,7 +81,7 @@ KikiMail 奇奇邮 · Rust 版 $Version
   IMAP / SMTP 服务器留空会自动按域名推断。
 
 数据在哪
-  %APPDATA%\KikiMail-RS\ 下，与 Python 版（%LOCALAPPDATA%\KikiMail）分开，
+  %APPDATA%\KikiMail-RS\ 下，与普通版（%LOCALAPPDATA%\KikiMail）分开，
   两版可以同时用。想换位置：设环境变量 KIKIMAIL_RS_HOME。
 
 快捷键
@@ -120,7 +120,7 @@ else {
 # 5. 建 Release（两端各含带版本号的正身 + 不带版本号的 latest 副本）
 if (-not $SkipRelease -and -not $DryRun) {
     Say "建 Release $tag"
-    $notes = "$Message`n`n包内含 KikiMail-RS.exe（双击即用，Win10/11 自带 WebView2）与 说明.txt。数据在 %APPDATA%\KikiMail-RS\，与 Python 版分开。"
+    $notes = "$Message`n`n包内含 KikiMail-RS.exe（双击即用，Win10/11 自带 WebView2）与 说明.txt。数据在 %APPDATA%\KikiMail-RS\，与普通版分开。"
     $ghHeaders = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; 'User-Agent' = 'vuens'; Accept = 'application/vnd.github+json' }
     $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$ghRepo/releases" -Headers $ghHeaders `
         -Body (@{ tag_name = $tag; name = $tag; body = $notes; target_commitish = 'main' } | ConvertTo-Json) -ContentType 'application/json'

@@ -3,9 +3,68 @@
 //! 规则来自 Python 版 `netmail.detect_role / folder_display`：先看服务器给的
 //! special-use 属性，再看名字里的关键词，最后才当成自建文件夹。
 
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+
+/// IMAP 修改版 UTF-7 解码（`&XfJSIJZkkK5O9g-` → `Sent Mail`）。
+///
+/// Gmail 的 `[Gmail]/&V4NXPpCuTvY-` 这种名字直接显示就是一串乱码，必须先解。
+/// 只用于显示和角色识别，跟服务器对话时仍然用原始名字。
+pub fn utf7_decode(value: &str) -> String {
+    if !value.contains('&') {
+        return value.to_string();
+    }
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '&' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < chars.len() && chars[j] != '-' {
+            j += 1;
+        }
+        if j >= chars.len() {
+            // 结尾孤零零一个 &：原样留着
+            out.extend(&chars[i..]);
+            break;
+        }
+        let chunk: String = chars[i + 1..j].iter().collect();
+        if chunk.is_empty() {
+            out.push('&');
+        } else {
+            let mut b64 = chunk.replace(',', "/");
+            let pad = (4 - b64.len() % 4) % 4;
+            b64.push_str(&"=".repeat(pad));
+            match B64.decode(b64.as_bytes()) {
+                Ok(raw) => out.push_str(&utf16be_to_string(&raw)),
+                Err(_) => {
+                    out.push('&');
+                    out.push_str(&chunk);
+                    out.push('-');
+                }
+            }
+        }
+        i = j + 1;
+    }
+    out
+}
+
+fn utf16be_to_string(raw: &[u8]) -> String {
+    let units: Vec<u16> = raw
+        .chunks(2)
+        .map(|c| if c.len() == 2 { u16::from_be_bytes([c[0], c[1]]) } else { c[0] as u16 })
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
 /// 服务器给出的属性（转成字符串再判断，免得跟着 async-imap 的枚举变体名到处改）
 pub fn role_for(name: &str, attrs_debug: &str) -> String {
-    let n = name.to_ascii_lowercase();
+    let decoded = utf7_decode(name);
+    let n = decoded.to_ascii_lowercase();
     let a = attrs_debug.to_ascii_lowercase();
 
     // 1) special-use 属性最可信
@@ -66,7 +125,9 @@ pub fn display_for(name: &str, role: &str) -> String {
         "archive" => "归档".into(),
         "all" => "所有邮件".into(),
         _ => {
-            let last = name.rsplit('/').next().unwrap_or(name);
+            // 先解 IMAP 的 UTF-7，再取最后一段（`INBOX/&XfJT0ZAB-` 这种也能读）
+            let decoded = utf7_decode(name);
+            let last = decoded.rsplit('/').next().unwrap_or(&decoded);
             last.rsplit('.').next().unwrap_or(last).to_string()
         }
     }
@@ -94,5 +155,18 @@ mod tests {
     fn 自建文件夹显示名取最后一段() {
         assert_eq!(display_for("INBOX/项目/割接", "custom"), "割接");
         assert_eq!(display_for("INBOX", "inbox"), "收件箱");
+    }
+
+    #[test]
+    fn utf7_名字能解开() {
+        // 这四个就是本机 Gmail 账号服务器上真回来的名字
+        assert_eq!(utf7_decode("&XfJSIJZkkK5O9g-"), "已删除邮件");
+        assert_eq!(utf7_decode("&V4NXPpCuTvY-"), "垃圾邮件");
+        assert_eq!(utf7_decode("&XfJT0ZCuTvY-"), "已发邮件");
+        assert_eq!(utf7_decode("&g0l6Pw-"), "草稿");
+        // 不带 & 的原样返回，"&-" 是字面量 &
+        assert_eq!(utf7_decode("plain/name"), "plain/name");
+        assert_eq!(utf7_decode("a&-b"), "a&b");
+        assert_eq!(display_for("[Gmail]/&XfJT0ZCuTvY-", "custom"), "已发邮件");
     }
 }

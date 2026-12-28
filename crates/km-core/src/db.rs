@@ -198,7 +198,7 @@ pub fn upsert_account(conn: &Connection, a: &NewAccount) -> Result<i64> {
             a.smtp_host,
             a.smtp_port,
             if a.username.is_empty() { a.email.clone() } else { a.username.clone() },
-            a.secret,
+            crate::secret::protect(&a.secret),
             now
         ],
     )?;
@@ -229,7 +229,7 @@ pub fn accounts(conn: &Connection) -> Result<Vec<Account>> {
             smtp_ssl: r.get::<_, i64>(8)? != 0,
             starttls: r.get::<_, i64>(9)? != 0,
             username: r.get(10)?,
-            secret: r.get(11)?,
+            secret: crate::secret::reveal(&r.get::<_, String>(11)?),
             oauth: r.get(12)?,
             color: r.get(13)?,
             signature: r.get(14)?,
@@ -496,26 +496,31 @@ pub fn message_body(conn: &Connection, id: i64) -> Result<(String, String)> {
 /// 值一律走参数绑定，不拼 SQL 字符串。
 pub fn search_messages(
     conn: &Connection,
-    folder_id: i64,
+    folder_id: Option<i64>,
     query: &str,
     limit: i64,
 ) -> Result<Vec<MessageRow>> {
     let mut sql = String::from(
         "SELECT id, account_id, folder_id, uid, subject, from_name, from_addr, date_ts,
                 seen, flagged, has_attachment, snippet, labels
-         FROM messages WHERE folder_id = ?",
+         FROM messages WHERE (?1 IS NULL OR folder_id = ?1)",
     );
-    let mut args: Vec<String> = vec![folder_id.to_string()];
+    // 不带 folder_id 就是全库搜（跨账号、跨文件夹），跟网易邮箱大师的全局搜索一致
+    let folder_val = match folder_id {
+        Some(v) => rusqlite::types::Value::Integer(v),
+        None => rusqlite::types::Value::Null,
+    };
+    let mut args: Vec<rusqlite::types::Value> = vec![folder_val];
 
     for tok in query.split_whitespace() {
         let low = tok.to_lowercase();
         if let Some(v) = low.strip_prefix("from:") {
             sql.push_str(" AND (lower(from_addr) LIKE ? OR lower(from_name) LIKE ?)");
-            args.push(format!("%{v}%"));
-            args.push(format!("%{v}%"));
+            args.push(rusqlite::types::Value::Text(format!("%{v}%")));
+            args.push(rusqlite::types::Value::Text(format!("%{v}%")));
         } else if let Some(v) = low.strip_prefix("subject:") {
             sql.push_str(" AND lower(subject) LIKE ?");
-            args.push(format!("%{v}%"));
+            args.push(rusqlite::types::Value::Text(format!("%{v}%")));
         } else if low == "has:attachment" || low == "has:att" {
             sql.push_str(" AND has_attachment = 1");
         } else if low == "is:unread" {
@@ -531,12 +536,12 @@ pub fn search_messages(
             );
             let v = format!("%{low}%");
             for _ in 0..4 {
-                args.push(v.clone());
+                args.push(rusqlite::types::Value::Text(v.clone()));
             }
         }
     }
     sql.push_str(" ORDER BY date_ts DESC, id DESC LIMIT ?");
-    args.push(limit.to_string());
+    args.push(rusqlite::types::Value::Integer(limit));
 
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
@@ -712,7 +717,7 @@ pub fn account_by_id(conn: &Connection, id: i64) -> Result<Option<Account>> {
                 smtp_ssl: r.get::<_, i64>(8)? != 0,
                 starttls: r.get::<_, i64>(9)? != 0,
                 username: r.get(10)?,
-                secret: r.get(11)?,
+                secret: crate::secret::reveal(&r.get::<_, String>(11)?),
                 oauth: r.get(12)?,
                 color: r.get(13)?,
                 signature: r.get(14)?,

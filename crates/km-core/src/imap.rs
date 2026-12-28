@@ -25,6 +25,9 @@ pub struct ImapConfig {
     pub pass: String,
     /// 微软 OAuth 账号的 refresh_token；有值就用 XOAUTH2 认证，不用密码
     pub refresh: Option<String>,
+    /// HTTP 代理（`http://127.0.0.1:7897`）。国内网络直连 993 一律超时，
+    /// 收信必须靠它打隧道；None 表示直连。
+    pub proxy: Option<String>,
 }
 
 impl ImapConfig {
@@ -36,6 +39,7 @@ impl ImapConfig {
             user: if a.username.is_empty() { a.email.clone() } else { a.username.clone() },
             pass: if refresh.is_some() { String::new() } else { a.secret.clone() },
             refresh,
+            proxy: crate::proxyconn::active_proxy(),
         }
     }
 }
@@ -89,7 +93,14 @@ async fn connect(cfg: &ImapConfig) -> Result<TlsStream> {
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(tls_cfg));
 
-    let tcp = TcpStream::connect((cfg.host.as_str(), cfg.port)).await?;
+    let tcp = crate::proxyconn::open(
+        cfg.proxy.as_deref(),
+        &cfg.host,
+        cfg.port,
+        std::time::Duration::from_secs(25),
+    )
+    .await
+    .map_err(|e| Error::Imap(format!("连不上 {}:{}：{e}", cfg.host, cfg.port)))?;
     let _ = tcp.set_nodelay(true);
     let server_name = rustls::pki_types::ServerName::try_from(cfg.host.clone())
         .map_err(|_| Error::Config(format!("服务器名不合法：{}", cfg.host)))?;

@@ -68,10 +68,15 @@ impl WebDav {
     }
 
     fn client(&self) -> Result<Client, String> {
-        Client::builder()
+        let mut b = Client::builder()
             .timeout(Duration::from_secs(self.timeout))
-            .user_agent("KikiMail-WebDAV/1.0")
-            .build()
+            .user_agent("KikiMail-WebDAV/1.0");
+        // 本机/内网的 DAV（127.0.0.1:8899 这种）不能走系统代理：
+        // reqwest 默认吃 HTTP_PROXY，代理再去连 127.0.0.1 就变成「一直在列目录」。
+        if is_local_host(&self.base) {
+            b = b.no_proxy();
+        }
+        b.build()
             .map_err(|e| format!("HTTP 客户端起不来：{e}"))
     }
 
@@ -319,6 +324,38 @@ fn explain(status: u16) -> String {
     }
 }
 
+/// 这个 DAV 地址是不是本机 / 内网（这类不该走系统代理）
+fn is_local_host(base: &str) -> bool {
+    let host = base
+        .split("://")
+        .nth(1)
+        .unwrap_or(base)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1")
+        || host.starts_with("127.")
+        || host.starts_with("10.")
+        || host.starts_with("192.168.")
+        || host.starts_with("169.254.")
+        || host
+            .strip_prefix("172.")
+            .and_then(|r| r.split('.').next())
+            .and_then(|o| o.parse::<u8>().ok())
+            .map(|o| (16..=31).contains(&o))
+            .unwrap_or(false)
+}
+
 fn percent_encode(seg: &str) -> String {
     let mut out = String::new();
     for b in seg.as_bytes() {
@@ -408,6 +445,18 @@ fn tag_text(xml: &str, tag: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_host_skips_proxy() {
+        // 本机/内网不能走系统代理，外网正常走
+        assert!(is_local_host("http://127.0.0.1:8899/dav"));
+        assert!(is_local_host("http://localhost/dav"));
+        assert!(is_local_host("https://192.168.3.10:5006/dav"));
+        assert!(is_local_host("http://172.16.0.5/dav"));
+        assert!(!is_local_host("https://dav.jianguoyun.com/dav"));
+        assert!(!is_local_host("http://172.32.0.5/dav"));
+        assert!(!is_local_host(""));
+    }
 
     #[test]
     fn 中文路径按段编码() {

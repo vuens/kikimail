@@ -366,7 +366,8 @@ async function loadRows() {
   const q = state.q.trim();
   if (state.scope.kind === 'folder') {
     const args = { folderId: Number(state.scope.id), limit: 500 };
-    state.allRows = (q ? await api('search', { ...args, q }) : await api('messages', args)) ?? [];
+    // 有搜索词就不带 folderId：全库搜（跨账号跨文件夹），跟邮箱大师一样
+    state.allRows = (q ? await api('search', { q, limit: 500 }) : await api('messages', args)) ?? [];
   } else {
     // 侧栏的固定视图（未读/红旗/草稿/备注/待办…）走 view / view_extra 命令，跨账号跨文件夹查
     const kind = String(state.scope.id);
@@ -436,7 +437,8 @@ function closeGroup(silent = false) {
 const LANGS = [['zh-CN', '中文'], ['en', '英文'], ['ja', '日文'], ['ko', '韩文'], ['ru', '俄文']];
 
 async function openMail(id) {
-  const m = await api('mail', { id: Number(id) });
+  // dark 交给后端：暗色主题下先把邮件自带的浅色底去掉，不然白底白字看不清
+  const m = await api('mail', { id: Number(id), dark: !!state.dark });
   if (!m) return;
   const extra = await api('mail_extra', { id: Number(m.id) }).catch(() => null);
   state.extra = extra;
@@ -502,12 +504,29 @@ async function openMail(id) {
   if (html.trim()) {
     const frame = document.createElement('iframe');
     frame.setAttribute('sandbox', '');           // 邮件里的脚本一律不跑
+    // 暗色下邮件自带的「浅灰小字 / 白卡片」会糊成一片看不清：跟普通版一样，
+    // 只做两件事——文字统一成阅读色（链接单独用强调色），浅色底去掉。
+    // 绝不整页反色：品牌色、logo、图表都保持原样。
+    const darkCss = state.dark ? `
+      html, body{background:transparent !important}
+      .km-body, .km-body *:not(a):not(a *){color:#e6eaf2 !important}
+      .km-body a, .km-body a *{color:#6aa9ff !important}
+      .km-body blockquote, .km-body blockquote *{color:#aab6c8 !important}
+      .km-body [bgcolor="white"], .km-body [bgcolor="#fff"], .km-body [bgcolor="#ffffff"],
+      .km-body [bgcolor="#FFFFFF"], .km-body [bgcolor="#FFF"],
+      .km-body [style*="background:#fff"], .km-body [style*="background:#ffffff"],
+      .km-body [style*="background-color:#fff"], .km-body [style*="background-color:#ffffff"],
+      .km-body [style*="background: #fff"], .km-body [style*="background-color: #fff"],
+      .km-body [style*="background: #ffffff"], .km-body [style*="background-color: #ffffff"]{
+        background: transparent !important}
+    ` : '';
     frame.srcdoc = `<base target="_blank"><style>
       body{font:14px/1.7 "Microsoft YaHei UI",sans-serif;color:${state.dark ? '#e6eaf2' : '#222'};margin:0;background:transparent}
       /* 超宽屏上正文别拉成一整行，读起来累：限宽后居中 */
       .km-wrap{max-width:860px;margin:0 auto}
       img{max-width:100%}
-    </style><div class="km-wrap">${html}</div>`;
+      ${darkCss}
+    </style><div class="km-wrap"><div class="km-body">${html}</div></div>`;
     body.innerHTML = '';
     body.appendChild(frame);
   } else {

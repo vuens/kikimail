@@ -3,10 +3,12 @@
 //! 跟 Python 版一样按账号自己的 smtp_host / smtp_port 走：
 //! 465 是隐式 TLS（连上就加密），587/25 走 STARTTLS。
 //! 密码从账号的 secret 里读，不进日志。
+//!
+//! 分工：lettre 只负责组 MIME（`build_message`），真正的投递在 `smtp_wire`，
+//! 因为要穿 HTTP CONNECT 代理隧道（lettre 的传输自己直连，注入不进去）。
 
 use lettre::message::{header::ContentType, Attachment, MultiPart};
-use lettre::transport::smtp::authentication::{Credentials, Mechanism};
-use lettre::{Message, SmtpTransport, Transport};
+use lettre::Message;
 
 use crate::error::{Error, Result};
 use crate::model::Account;
@@ -81,6 +83,10 @@ pub fn build_message(account: &Account, mail: &OutgoingMail) -> Result<Message> 
 }
 
 /// 发出去。成功返回 true；失败带上服务器原话，界面上直接提示。
+///
+/// 不再用 lettre 自己的 SMTP 传输：它直连 host:port，穿不了代理隧道（国内直连
+/// smtp.gmail.com 实测不通）。这里 lettre 只负责把 MIME 组好，投递交给
+/// `smtp_wire::deliver`，跟收信共用 `proxyconn` 的 HTTP CONNECT 隧道。
 pub fn send(account: &Account, mail: &OutgoingMail) -> Result<bool> {
     if account.smtp_host.trim().is_empty() {
         return Err(Error::Other(format!(
@@ -89,41 +95,48 @@ pub fn send(account: &Account, mail: &OutgoingMail) -> Result<bool> {
         )));
     }
     let email = build_message(account, mail)?;
+    let raw = email.formatted();
 
-    // OAuth 账号（微软）用 XOAUTH2：密码位放 access token，并锁定只用这个机制
+    // OAuth 账号（微软 / 谷歌）用 XOAUTH2：口令位放 payload，并锁定只用这个机制
     let refresh = crate::oauth::refresh_of(&account.oauth, &account.oauth_secret);
     let is_oauth = refresh.is_some();
-    let creds = match &refresh {
+    let pass = match &refresh {
         Some(rt) => {
             let token = crate::oauth::token_from_refresh(rt).map_err(Error::Config)?;
-            Credentials::new(account.username.clone(), token.access_token)
+            crate::oauth::xoauth2_string(&account.username, &token.access_token)
         }
-        None => Credentials::new(account.username.clone(), account.secret.clone()),
-    };
-    // 网络不通时 lettre 默认会一直等（实测连不通的 465 要挂 4 分钟），
-    // 界面会一直卡在「正在发送」，这里压到 20 秒。
-    let timeout = std::time::Duration::from_secs(20);
-    let transport = if account.smtp_port == 465 || account.smtp_ssl {
-        SmtpTransport::relay(&account.smtp_host)
-            .map_err(|e| Error::Other(format!("连 SMTP 失败：{e}")))?
-            .port(account.smtp_port)
-            .timeout(Some(timeout))
-            .credentials(creds)
-            .authentication(if is_oauth { vec![Mechanism::Xoauth2] } else { Vec::new() })
-            .build()
-    } else {
-        SmtpTransport::starttls_relay(&account.smtp_host)
-            .map_err(|e| Error::Other(format!("连 SMTP 失败：{e}")))?
-            .port(account.smtp_port)
-            .timeout(Some(timeout))
-            .credentials(creds)
-            .authentication(if is_oauth { vec![Mechanism::Xoauth2] } else { Vec::new() })
-            .build()
+        None => account.secret.clone(),
     };
 
-    transport
-        .send(&email)
-        .map_err(|e| Error::Other(format!("发送失败：{e}")))?;
+    let mut rcpts: Vec<String> = mail.to.clone();
+    rcpts.extend(mail.cc.clone());
+    rcpts.sort();
+    rcpts.dedup();
+
+    // 网络不通时默认会挂好几分钟，界面会一直卡在「正在发送」，这里压到 25 秒
+    let timeout = std::time::Duration::from_secs(25);
+    let implicit = account.smtp_port == 465 || account.smtp_ssl;
+    let proxy = crate::proxyconn::active_proxy();
+
+    // 调用点在 spawn_blocking 线程里（见 app/src-tauri/src/main.rs），
+    // 所以这里自带一个单线程 runtime 跑完就丢。
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| Error::Other(format!("启动网络 runtime 失败：{e}")))?;
+    rt.block_on(crate::smtp_wire::deliver(
+        &account.smtp_host,
+        account.smtp_port,
+        implicit,
+        proxy.as_deref(),
+        &account.username,
+        &pass,
+        is_oauth,
+        &account.email,
+        &rcpts,
+        &raw,
+        timeout,
+    ))?;
     Ok(true)
 }
 

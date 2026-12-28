@@ -15,6 +15,7 @@
 //! OAuth/WebDAV → 朗读/PDF/长截图/通知。
 
 pub mod codes;
+pub mod darkmail;
 pub mod db;
 pub mod error;
 pub mod folders;
@@ -22,9 +23,12 @@ pub mod imap;
 pub mod mime;
 pub mod model;
 pub mod oauth;
+pub mod proxyconn;
 pub mod render;
 pub mod rules;
+pub mod secret;
 pub mod smtp;
+pub mod smtp_wire;
 pub mod sync;
 pub mod translate;
 pub mod tts;

@@ -50,7 +50,12 @@ struct MailView {
 #[tauri::command]
 fn tree(state: tauri::State<'_, App>) -> Result<Tree, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    let accounts = db::accounts(&conn).map_err(|e| e.to_string())?;
+    let mut accounts = db::accounts(&conn).map_err(|e| e.to_string())?;
+    // 账号密码只在后端用，别跟着界面数据一起发到前端（剪贴板、DevTools、
+    // 崩溃转储都能看到）。前端需要的字段一个不少，密码一律清空。
+    for a in &mut accounts {
+        a.secret.clear();
+    }
     let mut folders = Vec::new();
     for a in &accounts {
         folders.extend(db::folders(&conn, a.id).map_err(|e| e.to_string())?);
@@ -79,14 +84,18 @@ fn search(
     q: String,
     limit: Option<i64>,
 ) -> Result<Vec<MessageRow>, String> {
-    let Some(fid) = folder_id else { return Ok(Vec::new()) };
+    // 不带 folder_id 就是全库搜：网易邮箱大师那种「在所有邮件里搜」的体验
+    let _ = folder_id;
     if q.trim().is_empty() {
         let conn = state.conn.lock().map_err(|e| e.to_string())?;
-        return db::recent_messages(&conn, fid, limit.unwrap_or(500))
-            .map_err(|e| e.to_string());
+        if let Some(fid) = folder_id {
+            return db::recent_messages(&conn, fid, limit.unwrap_or(500))
+                .map_err(|e| e.to_string());
+        }
+        return Ok(Vec::new());
     }
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    db::search_messages(&conn, fid, &q, limit.unwrap_or(500)).map_err(|e| e.to_string())
+    db::search_messages(&conn, folder_id, &q, limit.unwrap_or(500)).map_err(|e| e.to_string())
 }
 
 /// 批量标记已读/未读
@@ -98,7 +107,7 @@ fn mark_seen(state: tauri::State<'_, App>, ids: Vec<i64>, seen: bool) -> Result<
 
 /// 读信：单封的全部字段 + 正文
 #[tauri::command]
-fn mail(state: tauri::State<'_, App>, id: i64) -> Result<Option<MailView>, String> {
+fn mail(state: tauri::State<'_, App>, id: i64, dark: Option<bool>) -> Result<Option<MailView>, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare(
@@ -131,6 +140,13 @@ fn mail(state: tauri::State<'_, App>, id: i64) -> Result<Option<MailView>, Strin
     // 记一笔「最近查看」，侧栏那个视图要靠它排序
     if row.is_some() {
         let _ = db::touch_viewed(&conn, id);
+    }
+    // 暗色主题下先把邮件自带的浅色底去掉（白卡片/白表格），否则就是白底白字
+    let mut row = row;
+    if let Some(view) = row.as_mut() {
+        if dark.unwrap_or(false) {
+            view.body_html = km_core::darkmail::darken_html(&view.body_html, "#3b4352");
+        }
     }
     Ok(row)
 }

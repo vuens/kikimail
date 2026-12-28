@@ -81,6 +81,42 @@ input {
 
 input:focus { border-color: var(--accent); }
 
+/* 复选框：默认样式在暗色下就是一块白板，跟主题完全不搭，这里自画
+   （勾号用 inline SVG，才在两套配色里都清楚） */
+input[type="checkbox"] {
+  appearance: none;
+  /* .crow input 有 width:100% / flex:1，会把方块拉成一条，这里必须压回去 */
+  width: 18px !important;
+  height: 18px !important;
+  flex: 0 0 18px !important;
+  padding: 0 !important;
+  min-width: 0 !important;
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: 5px;
+  background: var(--bg-input, transparent);
+  cursor: pointer;
+  position: relative;
+  transition: background .12s, border-color .12s;
+  flex: none;
+}
+input[type="checkbox"]:hover { border-color: var(--accent); }
+input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 2px;
+  width: 5px;
+  height: 9px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent-soft); }
+
 input::placeholder { color: var(--text-sub); }
 
 .grow { flex: 1; }
