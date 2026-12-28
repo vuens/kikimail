@@ -100,8 +100,17 @@ if ($geToken) {
 # ------------------------------------------------------------------ 1. 版本
 if ($Version) {
     Step "改版本号 → $Version"
-    $stamp = (Get-Date).ToString("yyyyMMdd") + "a"
+    # 构建号 = 日期 + 字母序号；同一天连续发布就从上一版的字母往后顺延，不要每次都回到 a
+    $today = (Get-Date).ToString("yyyyMMdd")
     $vp = Join-Path $here "kikimail\version.py"
+    $oldBuild = Get-BuildTag
+    $letter = "a"
+    if ($oldBuild -like "$today*" -and $oldBuild.Length -eq 9) {
+        $c = $oldBuild.Substring(8, 1).ToCharArray()[0]
+        if ($c -ge [char]'a' -and $c -lt [char]'z') { $letter = [string][char]([int]$c + 1) }
+        elseif ($c -eq [char]'z') { $letter = "z1" }
+    }
+    $stamp = $today + $letter
     $text = Get-Content -LiteralPath $vp -Raw
     $text = [regex]::Replace($text, 'APP_VERSION = "[^"]+"', "APP_VERSION = `"$Version`"")
     $text = [regex]::Replace($text, 'APP_BUILD = "[^"]+"', "APP_BUILD = `"$stamp`"")
