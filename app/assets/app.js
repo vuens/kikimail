@@ -2016,6 +2016,32 @@ function textToHtml(text) {
   return `<div style="font:14px/1.7 'Microsoft YaHei UI',sans-serif">${paras.join('')}</div>`;
 }
 
+/* 正文编辑区是富文本（普通版的写信窗口也能加粗 / 改字号 / 插链接），
+   这里统一拼一份「正文 + 分隔线 + 签名」的 HTML。 */
+function sigBlock(sign) {
+  if (!sign) return '';
+  return `<div class="sigsep" contenteditable="false" style="margin:14px 0 0;padding-top:8px;border-top:1px solid #ccc;color:#888">--</div><div class="sigpart">${signToHtml(sign)}</div>`;
+}
+
+function composeHtml(userBody, sign) {
+  const head = /<\/?[a-z][\s\S]*>/i.test(String(userBody || ''))
+    ? String(userBody || '')
+    : textToHtml(String(userBody || ''));
+  return head + sigBlock(sign);
+}
+
+/* 光标放到正文最前面（回复时别让用户从引用末尾往上敲） */
+function caretToStart(el) {
+  if (!el) return;
+  el.focus();
+  const r = document.createRange();
+  r.selectNodeContents(el);
+  r.collapse(true);
+  const s = window.getSelection();
+  s.removeAllRanges();
+  s.addRange(r);
+}
+
 function openCompose(init = {}) {
   compose.files = [];
   $('cTitle').textContent = init.title || '写邮件';
@@ -2024,13 +2050,25 @@ function openCompose(init = {}) {
     .map((a) => `<option value="${a.id}">${esc(a.email)}</option>`)
     .join('');
   if (init.accountId) sel.value = String(init.accountId);
+  // 换发件人时签名跟着换（普通版也是这个行为）：把旧的签名块摘掉换成新账户的
+  if (!sel.dataset.boundSign) {
+    sel.dataset.boundSign = '1';
+    sel.addEventListener('change', () => {
+      const ed = $('cBody');
+      ed.querySelectorAll('.sigsep, .sigpart').forEach((x) => x.remove());
+      const next = String(state.accounts.find((a) => Number(a.id) === Number(sel.value))?.signature ?? '').trim();
+      state.composeSign = next;
+      if (next) ed.insertAdjacentHTML('beforeend', sigBlock(next));
+    });
+  }
   $('cTo').value = init.to || '';
   $('cCc').value = init.cc || '';
   $('cSubject').value = init.subject || '';
-  // 账户资料里配了签名就自动加到正文末尾（跟普通版一样）
+  // 账户资料里配了签名就自动加到正文末尾（跟普通版一样），格式原样带过去
   const sign = String(state.accounts.find((a) => Number(a.id) === Number(sel.value))?.signature ?? '').trim();
-  const baseBody = init.body || '';
-  $('cBody').value = sign ? `${baseBody}\n\n--\n${sign}` : baseBody;
+  state.composeSign = sign;
+  $('cBody').innerHTML = composeHtml(init.body || '', sign);
+  bindComposeTools();
   $('cStatus').textContent = '';
   $('cFiles').textContent = '';
   compose.replyTo = init.replyTo || null;
@@ -2071,17 +2109,18 @@ async function sendCompose() {
   const to = splitAddrs($('cTo').value);
   const cc = splitAddrs($('cCc').value);
   const subject = $('cSubject').value.trim();
-  const raw = $('cBody').value;
+  const ed = $('cBody');
+  const html_ = String(ed.innerHTML || '').trim();
+  const plain = String(ed.innerText || '').trim();
 
   if (!accountId) { $('cStatus').textContent = '先选一个发件邮箱'; return; }
   if (!to.length) { $('cStatus').textContent = '收件人地址不对'; return; }
   if (!subject) { $('cStatus').textContent = '主题不能空'; return; }
-  if (!raw.trim()) { $('cStatus').textContent = '正文是空的'; return; }
+  if (!plain) { $('cStatus').textContent = '正文是空的'; return; }
 
-  // 写了标签就当 HTML 发，纯文字就按段落转一次，两边都带上
-  const isHtml = /<\/?[a-z][\s\S]*>/i.test(raw);
-  const bodyHtml = isHtml ? raw : textToHtml(raw);
-  const bodyText = isHtml ? raw.replace(/<[^>]+>/g, '') : raw;
+  // 编辑区本来就是 HTML：签名块、加粗、字号、链接都已经在里面了，原样发出去
+  const bodyHtml = /<\/?[a-z][\s\S]*>/i.test(html_) ? html_ : textToHtml(html_);
+  const bodyText = plain;
   const payload = {
     account_id: accountId, to, cc, subject, body_text: bodyText,
     body_html: bodyHtml, attachments: compose.files.slice(),
@@ -2164,9 +2203,7 @@ function replyMail(m) {
   });
   // 光标放到最前面，别让用户从引用末尾往上敲
   setTimeout(() => {
-    const b = $('cBody');
-    b.focus();
-    b.setSelectionRange(0, 0);
+    caretToStart($('cBody'));
   }, 60);
 }
 
@@ -2178,9 +2215,7 @@ function forwardMail(m) {
     body: `\n\n—— 转发的邮件 ——\n发件人：${m.from_name || ''} <${m.from_addr || ''}>\n时间：${fmtDate(m.date_ts)}\n\n${m.body_text || ''}`,
   });
   setTimeout(() => {
-    const b = $('cBody');
-    b.focus();
-    b.setSelectionRange(0, 0);
+    caretToStart($('cBody'));
   }, 60);
 }
 
@@ -2338,8 +2373,8 @@ async function saveAcct() {
 async function saveDraft() {
   const accountId = Number($('cFrom').value);
   if (!accountId) { $('cStatus').textContent = '先选一个发件邮箱'; return; }
-  const raw = $('cBody').value;
-  const isHtml = /<\/?[a-z][\s\S]*>/i.test(raw);
+  const raw = String($('cBody').innerHTML || '').trim();
+  const plain = String($('cBody').innerText || '').trim();
   $('cStatus').textContent = '正在存草稿…';
   try {
     await api('save_draft', {
@@ -2347,8 +2382,8 @@ async function saveDraft() {
       to: splitAddrs($('cTo').value),
       cc: splitAddrs($('cCc').value),
       subject: $('cSubject').value.trim(),
-      bodyText: isHtml ? raw.replace(/<[^>]+>/g, '') : raw,
-      bodyHtml: isHtml ? raw : textToHtml(raw),
+      bodyText: plain,
+      bodyHtml: /<\/?[a-z][\s\S]*>/i.test(raw) ? raw : textToHtml(plain),
     });
     $('cStatus').textContent = '草稿已存到草稿箱';
     await loadTree();
@@ -2358,11 +2393,24 @@ async function saveDraft() {
 }
 
 /* ------------------------------------------------------------------ 主题 */
+const VARIANTS = [
+  ['classic', '经典蓝'], ['violet', '紫罗兰'], ['teal', '青绿'], ['amber', '琥珀'], ['rose', '玫红'],
+];
+
 function applyTheme() {
   document.body.classList.toggle('dark', state.dark);
   document.body.classList.toggle('light', !state.dark);
   const v = String(state.settings?.theme_variant ?? 'classic');
   document.body.dataset.variant = ['classic', 'violet', 'teal', 'amber', 'rose'].includes(v) ? v : 'classic';
+}
+
+/* 视图菜单里直接换配色（普通版是「视图 → 主题」子菜单，这里菜单是扁平的，就铺平列出来） */
+async function setVariant(v) {
+  state.settings = { ...(state.settings ?? {}), theme_variant: v };
+  applyTheme();
+  try { await api('set_settings', { values: { theme_variant: v } }); } catch (e) { toast(`配色没存上：${e}`); }
+  const label = VARIANTS.find((x) => x[0] === v)?.[1] ?? v;
+  toast(`配色已切到${label}`);
 }
 
 /* ------------------------------------------------------------------ 规则 */
@@ -3293,6 +3341,7 @@ function menuDefs() {
       ['退出', () => quitApp(), 'Ctrl+Q'],
     ],
     mail: [
+      ['写邮件', () => openCompose(), 'Ctrl+N'],
       ['回复', () => (cur ? replyMail(cur) : toast('先选一封邮件')), 'Ctrl+R'],
       ['回复全部', () => (cur ? replyMail(cur, true) : toast('先选一封邮件')), 'Ctrl+Shift+R'],
       ['转发', () => (cur ? forwardMail(cur) : toast('先选一封邮件')), 'Ctrl+Shift+F'],
@@ -3309,6 +3358,18 @@ function menuDefs() {
       }, 'S'],
       '-',
       ['移动到…', () => n ? moveTo(ids) : toast('先选一封邮件')],
+      ['添加 / 编辑备注…', async () => {
+        if (!cur) return toast('先选一封邮件');
+        const ex = await api('mail_extra', { id: Number(cur.id) }).catch(() => null);
+        const v = await ask('备注', ex?.note || '', '只存在本机，不写进邮件');
+        if (v === undefined) return;
+        await api('set_note', { id: Number(cur.id), note: String(v) });
+        if (state.current?.id) await openMail(state.current.id);
+        toast(v ? '备注已保存' : '备注已清空');
+      }],
+      ['下一封', () => stepRow(1), 'J'],
+      ['上一封', () => stepRow(-1), 'K'],
+      ['快速回复发送', () => quickReply(), 'Ctrl+Enter'],
       ['归档', async () => {
         if (!n) return toast('先选一封邮件');
         await api('archive_messages', { ids });
@@ -3334,6 +3395,11 @@ function menuDefs() {
       ['导出邮件（.eml）…', () => cur ? exportEml(cur) : toast('先选一封邮件')],
       ['打印…', () => cur ? printCurrent(cur) : toast('先选一封邮件')],
     ],
+    rules: [
+      ['管理过滤规则…', () => openRules()],
+      ['规则包…', () => openPacks()],
+      ['立即收取并应用', () => syncAllFolders()],
+    ],
     view: [
       [`${state.mode === 'none' ? '✓ ' : ''}不聚合`, () => setGroupMode('none'), ''],
       [`${state.mode === 'sender' ? '✓ ' : ''}按发件人聚合`, () => setGroupMode('sender'), ''],
@@ -3356,9 +3422,12 @@ function menuDefs() {
         if (state.current) openMail(state.current.id);
         toast('读信区固定亮色');
       }],
+      '-',
+      ...VARIANTS.map(([v, label, color]) => [`${(state.settings?.theme_variant ?? 'classic') === v ? '✓ ' : ''}配色：${label}`, () => setVariant(v)]),
     ],
     tools: [
       ['附件中心…', () => openAttCenter()],
+      ['最近查看的邮件…', () => goView('recent_all')],
       ['标签管理…', () => openLabMgr()],
       ['过滤规则…', () => openRules()],
       ['规则包…', () => openPacks()],
@@ -3395,6 +3464,14 @@ async function openTodoDir() {
   } catch (e) {
     toast(`打不开：${e}`);
   }
+}
+
+/* 从菜单直接跳到某个快捷视图（菜单里「最近查看的邮件…」这类入口用），
+   复用侧栏那一行的点击逻辑，免得两处各写一套状态处理 */
+function goView(id) {
+  const el = document.querySelector(`.qrow[data-scope="${id}"]`);
+  if (!el) return toast('这个视图没找到');
+  el.click();
 }
 
 function setGroupMode(mode) {
@@ -3991,6 +4068,110 @@ async function newFolder(accId) {
 /* 编辑账户：显示名 / 颜色 / 签名 / 同步天数 */
 let editAccId = null;
 
+/* ------------------------------------------------------------ 签名编辑器 */
+/* 签名沿用账户 signature 那一列：带标签就当富文本，纯文字就当纯文本（跟普通版一个口径，
+   老数据照旧能显示）。这里把「可视化编辑」的那一排按钮接上 execCommand。 */
+function signToHtml(s) {
+  const t = String(s || '');
+  if (!t.trim()) return '';
+  if (/<\/?[a-z][\s\S]*>/i.test(t)) return t;
+  return t.split(/\n/).map((x) => esc(x)).join('<br>');
+}
+
+function signPlain(s) {
+  return String(s || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function signFromEditor() {
+  const el = $('eSign');
+  if (!el) return '';
+  const html = String(el.innerHTML || '').trim();
+  if (!html || html === '<br>' || !el.textContent.trim()) return '';
+  // 一个标签都没有就当纯文本存（老签名、只打几行字的都走这条）
+  if (!/<[a-z/][\s\S]*>/i.test(html)) return el.textContent.trim();
+  return html;
+}
+
+function bindSignTools() {
+  const box = $('eSign')?.parentElement;
+  if (!box || box.dataset.bound) return;
+  box.dataset.bound = '1';
+  // 点工具条别把编辑区的选区抢走，否则 execCommand 作用不到正文上
+  box.querySelector('.signtools')?.addEventListener('mousedown', (e) => {
+    if (e.target.closest('button')) e.preventDefault();
+  });
+  box.querySelectorAll('.signtools [data-cmd]').forEach((b) => {
+    b.addEventListener('click', () => {
+      $('eSign').focus();
+      document.execCommand(b.dataset.cmd, false, null);
+    });
+  });
+  $('eSignSize')?.addEventListener('change', (e) => {
+    $('eSign').focus();
+    document.execCommand('fontSize', false, e.target.value);
+  });
+  $('eSignColor')?.addEventListener('input', (e) => {
+    $('eSign').focus();
+    document.execCommand('foreColor', false, e.target.value);
+  });
+  $('eSignLink')?.addEventListener('click', async () => {
+    const url = await ask('链接地址', 'https://', '选中要加链接的文字，再插地址');
+    if (!url) return;
+    $('eSign').focus();
+    document.execCommand('createLink', false, url);
+  });
+  $('eSignClear')?.addEventListener('click', () => {
+    $('eSign').focus();
+    document.execCommand('removeFormat', false, null);
+    document.execCommand('unlink', false, null);
+  });
+}
+
+/* 写信正文的富文本工具条（普通版写信窗口也能加粗 / 改字号 / 插链接） */
+function bindComposeTools() {
+  const box = document.querySelector('.cbodybox');
+  if (!box || box.dataset.bound) return;
+  box.dataset.bound = '1';
+  box.querySelector('.signtools')?.addEventListener('mousedown', (e) => {
+    if (e.target.closest('button')) e.preventDefault();
+  });
+  box.querySelectorAll('.signtools [data-cmd]').forEach((b) => {
+    b.addEventListener('click', () => {
+      $('cBody').focus();
+      document.execCommand(b.dataset.cmd, false, null);
+    });
+  });
+  $('cSize')?.addEventListener('change', (e) => {
+    $('cBody').focus();
+    document.execCommand('fontSize', false, e.target.value);
+  });
+  $('cColor')?.addEventListener('input', (e) => {
+    $('cBody').focus();
+    document.execCommand('foreColor', false, e.target.value);
+  });
+  $('cLink')?.addEventListener('click', async () => {
+    const url = await ask('链接地址', 'https://', '选中要加链接的文字，再插地址');
+    if (!url) return;
+    $('cBody').focus();
+    document.execCommand('createLink', false, url);
+  });
+  $('cClearFmt')?.addEventListener('click', () => {
+    $('cBody').focus();
+    document.execCommand('removeFormat', false, null);
+    document.execCommand('unlink', false, null);
+  });
+}
+
 function openAccEdit(accId) {
   const acc = state.accounts.find((a) => Number(a.id) === Number(accId));
   if (!acc) return;
@@ -3999,7 +4180,7 @@ function openAccEdit(accId) {
   $('eName').value = acc.display_name && acc.display_name !== acc.email ? acc.display_name : '';
   $('eColor').value = /^#[0-9a-f]{6}$/i.test(acc.color || '') ? acc.color : '#2f6fed';
   $('eDays').value = String(acc.sync_days ?? 30);
-  $('eSign').value = acc.signature || '';
+  $('eSign').innerHTML = signToHtml(acc.signature || '');
   // 自动转发 / 自动回复是账户级设置：键名带 .账户id，没单独设过就继承全局
   const per = (k) => {
     const own = state.settings?.[`${k}.${editAccId}`];
@@ -4011,6 +4192,7 @@ function openAccEdit(accId) {
   $('eArSubject').value = per('autoreply_subject');
   $('eArBody').value = per('autoreply_body');
   $('eStatus').textContent = '改完点保存，下次写信就生效。';
+  bindSignTools();
   $('accEditDlg').hidden = false;
 }
 
@@ -4025,7 +4207,7 @@ async function saveAccEdit() {
       id: Number(editAccId),
       displayName: name || acc?.email || '',
       color: $('eColor').value,
-      signature: $('eSign').value,
+      signature: signFromEditor(),
       syncDays: days,
     });
     // 这三块是账户级设置，单独写进 settings（键名带账户 id）

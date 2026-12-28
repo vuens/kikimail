@@ -147,7 +147,23 @@
       <label>主题</label>
       <input id="cSubject" placeholder="主题">
     </div>
-    <textarea id="cBody" spellcheck="false" placeholder="正文…（直接写文字就好；粘贴带标签的 HTML 会按 HTML 发）"></textarea>
+    <div class="cbodybox">
+      <div class="signtools" id="cTools">
+        <button class="iconbtn" data-cmd="bold" title="加粗"><b>B</b></button>
+        <button class="iconbtn" data-cmd="italic" title="斜体"><i>I</i></button>
+        <button class="iconbtn" data-cmd="underline" title="下划线"><u>U</u></button>
+        <select id="cSize" title="字号">
+          <option value="2">小</option><option value="3" selected>正常</option><option value="4">大</option><option value="5">更大</option>
+        </select>
+        <input type="color" id="cColor" value="#222222" title="文字颜色">
+        <button class="iconbtn" data-cmd="justifyLeft" title="左对齐">≡</button>
+        <button class="iconbtn" data-cmd="justifyCenter" title="居中">≣</button>
+        <button class="iconbtn" data-cmd="insertUnorderedList" title="无序列表">•</button>
+        <button class="iconbtn" id="cLink" title="插入链接">🔗</button>
+        <button class="iconbtn" id="cClearFmt" title="清除格式">清</button>
+      </div>
+      <div id="cBody" class="signedit cbody" contenteditable="true" data-ph="正文…（可以直接加粗、改字号、插链接）"></div>
+    </div>
     <div class="cfoot">
       <button class="ghost" id="cAttach">＋ 附件</button>
       <span class="sub" id="cFiles"></span>
@@ -202,7 +218,23 @@
     <div class="crow"><label>颜色</label><input id="eColor" type="color" style="max-width:70px;padding:2px"></div>
     <div class="crow"><label>收取范围</label><input id="eDays" placeholder="30" style="max-width:80px"><span class="sub">天（新账户默认 30）</span></div>
     <div class="crow" style="align-items:flex-start"><label>签名</label></div>
-    <textarea id="eSign" spellcheck="false" placeholder="写邮件时自动加到正文后面；留空就不加"></textarea>
+    <div class="signbox">
+      <div class="signtools">
+        <button class="iconbtn" data-cmd="bold" title="加粗"><b>B</b></button>
+        <button class="iconbtn" data-cmd="italic" title="斜体"><i>I</i></button>
+        <button class="iconbtn" data-cmd="underline" title="下划线"><u>U</u></button>
+        <select id="eSignSize" title="字号">
+          <option value="2">小</option><option value="3" selected>正常</option><option value="4">大</option><option value="5">更大</option>
+        </select>
+        <input type="color" id="eSignColor" value="#2f6fed" title="文字颜色">
+        <button class="iconbtn" data-cmd="justifyLeft" title="左对齐">≡</button>
+        <button class="iconbtn" data-cmd="justifyCenter" title="居中">≣</button>
+        <button class="iconbtn" data-cmd="insertUnorderedList" title="无序列表">•</button>
+        <button class="iconbtn" id="eSignLink" title="插入链接">🔗</button>
+        <button class="iconbtn" id="eSignClear" title="清除格式">清</button>
+      </div>
+      <div id="eSign" class="signedit" contenteditable="true" data-ph="写邮件时自动加到正文后面；留空就不加"></div>
+    </div>
     <div class="sgroup">
       <b>自动转发</b>
       <div class="crow"><label>收到新邮件就转发</label><input type="checkbox" id="eFwdOn"></div>

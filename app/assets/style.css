@@ -764,6 +764,25 @@ input::placeholder { color: var(--text-sub); }
 .sgroup .crow { padding: 3px 0; }
 .sgroup .crow label { width: 110px; }
 
+/* 签名可视化编辑器（跟普通版的 SignatureEditor 一样：一排小按钮 + 可编辑区） */
+.signbox { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg-soft, transparent); }
+.signtools { display: flex; align-items: center; gap: 3px; padding: 4px 6px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.signtools .iconbtn { width: 26px; height: 26px; }
+.signtools select, .signtools input[type="color"] {
+  height: 26px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg, #fff); color: var(--text); font-size: 12px; padding: 1px 3px;
+}
+.signtools input[type="color"] { width: 30px; padding: 1px; }
+.signedit {
+  min-height: 92px; max-height: 170px; overflow: auto; padding: 9px 11px;
+  font: 14px/1.7 'Microsoft YaHei UI', sans-serif; color: var(--text); outline: none;
+}
+.signedit:empty::before { content: attr(data-ph); color: var(--text-dim); }
+.signedit a { color: var(--accent); }
+.cbodybox { border: 1px solid var(--border); border-radius: 10px; margin: 2px 0 6px; overflow: hidden; }
+.cbodybox .signedit { min-height: 210px; max-height: none; flex: 1 1 auto; font: 14px/1.75 'Microsoft YaHei UI', sans-serif; }
+.cbodybox { display: flex; flex-direction: column; flex: 1 1 auto; }
+
 /* 验证码气泡：固定在右下角，不挡中间的列表 */
 .codepop {
   position: fixed;
