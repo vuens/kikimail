@@ -3764,7 +3764,7 @@ class MainWindow(QMainWindow):
             if html or text:
                 show_html = self._translation_html or html
                 self.reader.allow_remote = self.auto_images()
-                self.reader.show_mail(row, show_html, text)
+                self.reader.show_mail(row, show_html, self._reader_text(html, text))
                 self.blocked = bool(_IMG_RE.search(html))
                 self.btn_images.setVisible(self.blocked and not self.reader.allow_remote)
             else:
@@ -3904,6 +3904,16 @@ class MainWindow(QMainWindow):
             self._translation = cached
             self._translation_lang = translate.LANGS.get(lang, lang)
 
+    def _reader_text(self, html: str, text: str) -> str:
+        """纯文本邮件没有 HTML 可「就地替换」，译文直接顶掉纯文本正文。
+
+        netcup 这类纯文本通知信以前就是这里的问题：译文翻好了、状态栏也说
+        「译文已显示在原位置」，但阅读区拿到的还是原文 text。
+        """
+        if (html or "").strip():
+            return text
+        return self._translation or text
+
     def _rerender_reader(self):
         row = self.current_row
         if not row:
@@ -3915,7 +3925,7 @@ class MainWindow(QMainWindow):
         html = row.get("body_html") or ""
         text = row.get("body_text") or ""
         if html or text:
-            self.reader.show_mail(row, self._translation_html or html, text)
+            self.reader.show_mail(row, self._translation_html or html, self._reader_text(html, text))
             self.btn_images.setVisible(bool(self.blocked))
         else:
             self.reader.show_mail(row, loading=True)

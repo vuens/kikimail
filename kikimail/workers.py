@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import time
@@ -78,7 +79,15 @@ class Task(QRunnable):
 
     def run(self):
         try:
-            result = self.fn(*self.args, progress=self.signals.progress.emit, **self.kwargs)
+            # 只有真的声明了 progress 的函数才塞这个关键字：像 dav_quota(store)
+            # 这种不收 progress 的一直在后台静默 TypeError（配额那行永远出不来）
+            kwargs = dict(self.kwargs)
+            try:
+                if "progress" in inspect.signature(self.fn).parameters:
+                    kwargs["progress"] = self.signals.progress.emit
+            except (TypeError, ValueError):
+                pass
+            result = self.fn(*self.args, **kwargs)
         except MailError as exc:
             self.signals.failed.emit(str(exc))
         except Exception as exc:  # noqa: BLE001

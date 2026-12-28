@@ -1279,6 +1279,27 @@ def main() -> int:
     check("聚合页的页头按主题色画、不被当正文改",
           theme.DARK["panel_alt"] in thtml and theme.DARK["text"] in thtml)
 
+    # 纯文本邮件的译文：没有 HTML 可「就地替换」，译文必须顶掉纯文本正文
+    plain = {"id": 2, "from_name": "netcup", "from_addr": "n@netcup.de", "to_addrs": "本人",
+             "subject": "Action required", "date_ts": 1, "body_html": "",
+             "body_text": "Guten Tag, bitte schalten Sie den Server aus."}
+    win.current_row = plain
+    win._translation = ""
+    win._translation_html = ""
+    check("纯文本邮件没译文时显示原文",
+          win._reader_text("", plain["body_text"]) == plain["body_text"])
+    win._translation = "您好，请关闭服务器。"
+    win._translation_lang = "中文"
+    check("纯文本邮件有译文时显示译文",
+          win._reader_text("", plain["body_text"]) == "您好，请关闭服务器。")
+    win.reader.show_mail(plain, "", win._reader_text("", plain["body_text"]))
+    check("阅读区真的拿到的是译文", win.reader._last[2] == "您好，请关闭服务器。")
+    check("有 HTML 的邮件仍走原位替换，不加纯文本译文",
+          win._reader_text("<div>x</div>", "x") == "x")
+    win._translation = ""
+    win._translation_lang = ""
+    win.current_row = None
+
     win.close()
     print()
     if FAILS:
