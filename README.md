@@ -93,6 +93,17 @@ cargo test -p km-core
 - 想换位置：设环境变量 `KIKIMAIL_RS_HOME` 指向别的目录
 - 跟 Python 版的 `%LOCALAPPDATA%\KikiMail` 完全分开，互不影响
 
+## 发布
+
+仓库里的 `tools\publish.ps1` 一条命令跑完：提版本号（Cargo.toml / tauri.conf.json / 界面那行小字）→ 编译 → 打包（exe + 说明）→ 推 GitHub 与 Gitee 同一 commit → 打 tag → 两端建 Release（带版本号的正身 + 不带版本号的 latest 副本）。
+
+```powershell
+pwsh tools\publish.ps1 -Version 1.0.1 -Message "1.0.1: 修 xxx"
+pwsh tools\publish.ps1 -Version 1.0.1 -Message "..." -DryRun     # 只演练
+```
+
+凭据只读用户级环境变量 `GITHUB_TOKEN` / `GITEE_USER` / `GITEE_TOKEN`，令牌不会出现在命令行、remote URL 或仓库文件里。发布完按惯例清理老 Release（GitHub 留 6 个、Gitee 留 4 个，latest 副本只挂最新那版）。
+
 ## 已知限制
 
 - 只在 Windows 上验过（Linux/macOS 理论上能编，但导出 PDF/长图依赖本机 Edge/Chrome、朗读依赖 SAPI，得另做适配）
