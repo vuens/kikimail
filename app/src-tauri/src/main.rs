@@ -46,7 +46,14 @@ struct MailView {
     body_text: String,
 }
 
-/// 左侧：账号 + 它们各自的文件夹（已经是 roles 归一化过的中文显示名）
+/// 侧栏账号拖动排序：前端把新的 id 顺序整包传过来，写进 settings 就持久了
+#[tauri::command]
+fn set_account_order(state: tauri::State<'_, App>, ids: Vec<i64>) -> Result<(), String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::set_account_order(&conn, &ids).map_err(|e| e.to_string())
+}
+
+/// 侧栏：账号 + 它们各自的文件夹（已经是 roles 归一化过的中文显示名）
 #[tauri::command]
 fn tree(state: tauri::State<'_, App>) -> Result<Tree, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
@@ -188,6 +195,44 @@ async fn sync_folder(app: tauri::AppHandle, folder_id: i64) -> Result<String, St
             if !hits.is_empty() {
                 codes_note = format!("，{} 封带验证码", hits.len());
                 let _ = app.emit("km-codes", &hits);
+            }
+
+            // 桌面通知：设置里没关（默认开）就弹 Windows 通知，窗口收进托盘时也看得到。
+            // 前端同时收一条 km-newmail，用来刷新列表、闪一下任务栏。
+            let latest = db::recent_messages(&conn, folder_id, 3).unwrap_or_default();
+            let _ = app.emit("km-newmail", &latest);
+            let notify_on = db::get_setting(&conn, "notify_new_mail")
+                .ok()
+                .flatten()
+                .as_deref()
+                != Some("0");
+            if notify_on {
+                use tauri_plugin_notification::NotificationExt;
+                let title = format!("{} · {} 封新邮件", folder.display, report.inserted);
+                let body = latest
+                    .iter()
+                    .take(3)
+                    .map(|m| {
+                        let who = if m.from_name.trim().is_empty() {
+                            m.from_addr.clone()
+                        } else {
+                            m.from_name.clone()
+                        };
+                        let subj = if m.subject.trim().is_empty() {
+                            "（无主题）".to_string()
+                        } else {
+                            m.subject.clone()
+                        };
+                        format!("{who}：{subj}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let _ = app
+                    .notification()
+                    .builder()
+                    .title(title)
+                    .body(if body.is_empty() { "点开看看吧".to_string() } else { body })
+                    .show();
             }
         }
         drop(conn);
@@ -956,6 +1001,7 @@ fn main() {
     let conn = km_core::open_db().expect("打不开数据库");
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(App { conn: Mutex::new(conn), speaking: Mutex::new(None) })
         .setup(|app| {
             // 托盘：左键显示主窗口，右键菜单里能收取和退出
@@ -1017,6 +1063,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             tree,
+            set_account_order,
             messages,
             search,
             mail,

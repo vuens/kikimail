@@ -241,7 +241,29 @@ pub fn accounts(conn: &Connection) -> Result<Vec<Account>> {
     for row in rows {
         out.push(row?);
     }
+    // 侧栏账号顺序：用户在界面上拖动过就按 settings 里记的顺序排，
+    // 没记过的（新加的账号）按 id 排在后面。拖完不用重启、也不用等到下次收信。
+    if let Some(raw) = get_setting(conn, "account_order")? {
+        let want: Vec<i64> = raw
+            .split(',')
+            .filter_map(|s| s.trim().parse::<i64>().ok())
+            .collect();
+        if !want.is_empty() {
+            let rank = |id: i64| want.iter().position(|x| *x == id).unwrap_or(usize::MAX);
+            out.sort_by_key(|a| (rank(a.id), a.id));
+        }
+    }
     Ok(out)
+}
+
+/// 保存侧栏账号顺序（界面上拖动排序后用 id 列表记一笔）
+pub fn set_account_order(conn: &Connection, ids: &[i64]) -> Result<()> {
+    let v = ids
+        .iter()
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    set_setting(conn, "account_order", &v)
 }
 
 pub fn account_by_email(conn: &Connection, email: &str) -> Result<Option<Account>> {

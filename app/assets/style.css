@@ -742,3 +742,52 @@ input::placeholder { color: var(--text-sub); }
 .oauthbox { margin: 4px 14px 10px; padding: 10px 12px; border-radius: 10px; border: 1px dashed var(--border-strong); }
 .ocode { font: 700 24px/1.3 ui-monospace,Consolas,monospace; letter-spacing: 3px; color: var(--accent, #4c8dff); }
 .oauthbox .sub { font-size: 12px; margin-top: 4px; }
+
+/* ------------------------------------------------------------ 右键菜单 */
+/* 列表里某一行上点右键弹出。WebView2 里半透明浮层底色会发虚，
+   这里给实底 + 实阴影，别用 backdrop-filter。 */
+.ctxmenu {
+  position: fixed;
+  z-index: 4000;
+  min-width: 208px;
+  max-width: 280px;
+  padding: 5px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .28);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ctxmenu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ctxmenu button:hover { background: var(--hover); }
+.ctxmenu button.danger { color: var(--danger); }
+.ctxmenu .ctxsep { height: 1px; margin: 4px 6px; background: var(--border); }
+.ctxmenu .ctxhead {
+  padding: 4px 9px 6px;
+  color: var(--text-sub);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 侧栏账号拖动排序时，落点那条画一条蓝线提示插到哪 */
+.acc.dragging { opacity: .45; }
+.acc.dropbefore { box-shadow: inset 0 2px 0 var(--accent); }
+.acc.dropafter { box-shadow: inset 0 -2px 0 var(--accent); }

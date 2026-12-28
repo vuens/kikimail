@@ -257,6 +257,51 @@ function renderSidebar() {
     el.classList.toggle('on', state.scope.kind === 'folder' && Number(el.dataset.folder) === Number(state.scope.id));
     el.addEventListener('click', () => selectFolder(Number(el.dataset.folder)));
   });
+
+  // 账号名可以拖着排顺序：拖到某条的上/下半区决定插在它前还是后，
+  // 松手就把新顺序整包写给后端存进 settings，下次启动还是这个顺序。
+  tree.querySelectorAll('[data-acc]').forEach((el) => {
+    el.setAttribute('draggable', 'true');
+    el.addEventListener('dragstart', (e) => {
+      state.dragAcc = Number(el.dataset.acc);
+      el.classList.add('dragging');
+      if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', el.dataset.acc); }
+    });
+    el.addEventListener('dragend', () => {
+      state.dragAcc = null;
+      el.classList.remove('dragging');
+      tree.querySelectorAll('[data-acc]').forEach((x) => x.classList.remove('dropbefore', 'dropafter'));
+    });
+    el.addEventListener('dragover', (e) => {
+      const from = state.dragAcc;
+      if (!from || from === Number(el.dataset.acc)) return;
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      const after = e.clientY - r.top > r.height / 2;
+      el.classList.toggle('dropafter', after);
+      el.classList.toggle('dropbefore', !after);
+    });
+    el.addEventListener('dragleave', () => el.classList.remove('dropbefore', 'dropafter'));
+    el.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      const from = state.dragAcc ?? Number(e.dataTransfer?.getData('text/plain'));
+      const to = Number(el.dataset.acc);
+      el.classList.remove('dropbefore', 'dropafter');
+      if (!from || from === to) return;
+      const r = el.getBoundingClientRect();
+      const after = e.clientY - r.top > r.height / 2;
+      const order = state.accounts.map((a) => Number(a.id)).filter((id) => id !== from);
+      const at = order.indexOf(to);
+      order.splice(after ? at + 1 : at, 0, from);
+      try {
+        await api('set_account_order', { ids: order });
+        await loadTree();
+        $('listSub').textContent = '账号顺序已保存';
+      } catch (err) {
+        $('listSub').textContent = `保存顺序失败：${err}`;
+      }
+    });
+  });
 }
 
 /* ------------------------------------------------------------------ 列表 */
@@ -323,6 +368,12 @@ function renderList() {
     el.addEventListener('click', () => {
       const row = rows.find((x) => Number(x.id) === Number(el.dataset.id));
       if (row) selectRow(row);
+    });
+    // 右键：不动当前阅读区，只弹这一行的菜单
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      const row = rows.find((x) => Number(x.id) === Number(el.dataset.id));
+      if (row) openContextMenu(e, row);
     });
   });
 }
@@ -808,6 +859,7 @@ async function openSettings() {
   $('sLimit').value = s.sync_limit ?? '50';
   $('sSyncStart').checked = s.sync_on_start === '1';
   $('sCloseTray').checked = s.close_to_tray === '1';
+  $('sNotifyNew').checked = s.notify_new_mail !== '0';
   $('sProxy').value = s.proxy_url ?? '';
   $('sUrlSafe').checked = s.urlsafe_enabled !== '0';
   $('sVt').value = s.vt_key ?? '';
@@ -830,6 +882,7 @@ async function saveSettings() {
     sync_limit: $('sLimit').value.trim() || '50',
     sync_on_start: $('sSyncStart').checked ? '1' : '0',
     close_to_tray: $('sCloseTray').checked ? '1' : '0',
+    notify_new_mail: $('sNotifyNew').checked ? '1' : '0',
     proxy_url: $('sProxy').value.trim(),
     urlsafe_enabled: $('sUrlSafe').checked ? '1' : '0',
     vt_key: $('sVt').value.trim(),
@@ -1019,6 +1072,8 @@ function bindShortcuts() {
     if (ctrl && e.key.toLowerCase() === 'r') { e.preventDefault(); $('btnSync').click(); return; }
     if (ctrl && e.key.toLowerCase() === 'f') { e.preventDefault(); $('search').focus(); $('search').select(); return; }
     if (ctrl && e.key.toLowerCase() === 'd') { e.preventDefault(); $('btnCompose') && toggleTheme(); return; }
+    if (ctrl && e.key === ',') { e.preventDefault(); openSettings(); return; }
+    if (ctrl && e.key.toLowerCase() === 'q') { e.preventDefault(); $('quickReply').focus(); return; }
     if (inInput) return;
 
     if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); stepRow(1); return; }
@@ -1044,6 +1099,109 @@ function toggleTheme() {
 
 
 /* --------------------------------------------------------------- 小菜单 */
+/* 列表某一行上右键：弹出这一行能干的事（打开、已读、星标、移动、归档、删除、翻译、导出…）。
+   网易邮箱大师、普通版都是这么用的。 */
+function hideCtxMenu() {
+  const m = $('ctxMenu');
+  if (m) { m.hidden = true; m.innerHTML = ''; }
+}
+
+function showCtxMenu(ev, items, headText) {
+  const m = $('ctxMenu');
+  m.innerHTML = '';
+  if (headText) {
+    const h = document.createElement('div');
+    h.className = 'ctxhead';
+    h.textContent = headText;
+    m.appendChild(h);
+  }
+  for (const it of items) {
+    if (it === '-') {
+      const s = document.createElement('div');
+      s.className = 'ctxsep';
+      m.appendChild(s);
+      continue;
+    }
+    const [label, fn, cls] = it;
+    const b = document.createElement('button');
+    b.textContent = label;
+    if (cls) b.className = cls;
+    b.addEventListener('click', () => { hideCtxMenu(); fn(); });
+    m.appendChild(b);
+  }
+  m.hidden = false;
+  // 先量再贴边：右键点在右下角的时候菜单也不会跑出窗口
+  const w = m.offsetWidth;
+  const h = m.offsetHeight;
+  let x = ev.clientX;
+  let y = ev.clientY;
+  if (x + w > window.innerWidth - 8) x = window.innerWidth - w - 8;
+  if (y + h > window.innerHeight - 8) y = window.innerHeight - h - 8;
+  m.style.left = `${Math.max(8, x)}px`;
+  m.style.top = `${Math.max(8, y)}px`;
+}
+
+function openContextMenu(ev, row) {
+  const ids = (row.ids && row.ids.length ? row.ids : [row.id]).map(Number);
+  const many = ids.length > 1;
+  const after = async (fn) => { await fn(); await loadTree(); await loadRows(); };
+  const items = [];
+  if (many) {
+    items.push(['展开这一组', () => {
+      const cur = currentRows().find((x) => Number(x.id) === Number(row.id));
+      if (cur) openGroup(cur);
+    }]);
+  }
+  items.push([row.seen ? '标为未读' : '标为已读', async () => {
+    await markMany(ids, !row.seen);
+    refreshTitle();
+  }]);
+  items.push([row.flagged ? '取消星标' : '加星标', async () => {
+    try {
+      await api('set_flagged', { ids, flagged: !row.flagged });
+      ids.forEach((id) => { const r = state.allRows.find((x) => Number(x.id) === id); if (r) r.flagged = row.flagged ? 0 : 1; });
+      renderList();
+    } catch (e) { $('listSub').textContent = `星标失败：${e}`; }
+  }]);
+  items.push('-');
+  items.push(['移动到…', async () => { await moveTo(ids); }]);
+  items.push(['归档', async () => {
+    try {
+      await api('archive_messages', { ids });
+      state.current = null;
+      await after(() => {});
+      $('listSub').textContent = `已归档 ${ids.length} 封`;
+    } catch (e) { $('listSub').textContent = `归档失败：${e}`; }
+  }]);
+  items.push(['删除', async () => {
+    const tip = many
+      ? `删除这一组里的 ${ids.length} 封邮件？本地直接删掉，之后再收取也不会拉回来。`
+      : '删除这封邮件？本地直接删掉，之后再收取也不会拉回来。';
+    if (!window.confirm(tip)) return;
+    try {
+      const done = await api('delete_messages', { ids });
+      if (state.current && ids.includes(Number(state.current.id))) state.current = null;
+      if (state.group) state.group.ids = state.group.ids.filter((x) => !ids.includes(Number(x)));
+      await after(() => {});
+      $('listSub').textContent = `已删除 ${done} 封`;
+    } catch (e) { $('listSub').textContent = `删除失败：${e}`; }
+  }, 'danger']);
+  items.push('-');
+  items.push(['翻译', async () => { await selectRow(row); await translateCurrent(row); }]);
+  items.push(['朗读', async () => { await selectRow(row); await toggleSpeak(row); }]);
+  items.push(['长截图', async () => { await selectRow(row); await exportCurrent(row, 'image'); }]);
+  items.push(['导出 PDF', async () => { await selectRow(row); await exportCurrent(row, 'pdf'); }]);
+  items.push('-');
+  items.push([many ? '复制这一组的主题' : '复制主题', async () => {
+    try {
+      await navigator.clipboard.writeText(String(row.subject || ''));
+      $('listSub').textContent = '主题已复制';
+    } catch { $('listSub').textContent = '复制没成功，可以手动选中'; }
+  }]);
+  const head = many ? `${row.from_name || row.from_addr} · ${ids.length} 封` : (row.subject || '（无主题）');
+  showCtxMenu(ev, items, head);
+}
+
 /* 标题行 ⋯：在列表头下面摊开一条操作条。
    之前试过浮层（fixed / absolute 都试了），WebView2 里那块区域合成得不对、底色总是反的，
    摊成一条既躲开这个坑，也比浮层好点——不用点两次。 */
@@ -1788,6 +1946,16 @@ async function quickReply() {
 async function main() {
   applyTheme();
   bind();
+  // 右键菜单：点别处、滚轮、切窗口、按 Esc 都收起来，别糊在界面上
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest?.('#ctxMenu')) hideCtxMenu();
+  });
+  document.addEventListener('contextmenu', (e) => {
+    if (!e.target.closest?.('.row')) hideCtxMenu();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideCtxMenu(); });
+  window.addEventListener('blur', hideCtxMenu);
+  window.addEventListener('resize', hideCtxMenu);
   // 先把本地设置读出来（主题、代理这些），读不到就按默认走
   try {
     state.settings = (await api('get_settings')) ?? {};
@@ -1801,6 +1969,11 @@ async function main() {
     });
     window.__TAURI__?.event?.listen?.('km-sync-inbox', () => {
       $('btnSync').click();
+    });
+    // 收信落了新邮件：后端顺手发过 Windows 通知了，界面这边把树和列表刷一下
+    window.__TAURI__?.event?.listen?.('km-newmail', async () => {
+      await loadTree();
+      if (state.scope.id) await loadRows();
     });
   } catch { /* 没有事件系统就算了 */ }
   await loadTree();
@@ -1818,4 +1991,4 @@ main().catch((e) => {
 });
 
 /* 调试/自动化用的出口：module 作用域里的函数外面调不到，挂一份到 window.km 上 */
-window.km = { state, api, showCode, openMail, selectRow, loadTree, loadRows, openSettings, scanLinks };
+window.km = { state, api, showCode, openMail, selectRow, loadTree, loadRows, openSettings, scanLinks, openContextMenu, hideCtxMenu };

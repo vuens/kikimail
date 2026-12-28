@@ -45,7 +45,7 @@ if (-not $DryRun) {
         Set-Content -LiteralPath $conf -NoNewline -Encoding utf8
 
     $idx = Join-Path $root 'app\index.html'
-    (Get-Content -LiteralPath $idx -Raw) -replace '(id="ver">Rust )[0-9][^<]*(<)', "`${1}$Version`${2}" |
+    (Get-Content -LiteralPath $idx -Raw) -replace '(id="ver">RS )[0-9][^<]*(<)', "`${1}$Version`${2}" |
         Set-Content -LiteralPath $idx -NoNewline -Encoding utf8
 }
 
@@ -86,6 +86,13 @@ KikiMail 奇奇邮 · RS版 $Version
 
 快捷键
   Ctrl+N 写信   Ctrl+R 收信   Ctrl+F 搜索   Ctrl+, 设置
+  Ctrl+Q 快速回复   Ctrl+D 切主题   j / k 上下走一封
+
+能干什么
+  · 列表里任意一行点右键：已读、星标、移动到…、归档、删除（删整组也行）、
+    翻译、朗读、长截图、导出 PDF、复制主题
+  · 侧栏账号名可以拖着换顺序，松手就记住
+  · 收信有新邮件时弹 Windows 通知（设置里能关）
 "@
     Set-Content -LiteralPath (Join-Path $packDir '说明.txt') -Value $readme -Encoding utf8
     Remove-Item -LiteralPath $zipVer, $zipLatest -Force -ErrorAction SilentlyContinue

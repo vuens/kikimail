@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>奇奇邮 KikiMail · Rust 版</title>
+  <title>奇奇邮 KikiMail · RS版</title>
   <link rel="stylesheet" href="assets/style.css">
 </head>
 <body class="light">
@@ -12,7 +12,7 @@
   <aside class="side">
     <div class="brand">
       <span class="logo">K</span>
-      <div class="brandtext"><b>KikiMail</b><small id="ver">Rust 1.1.0</small></div>
+      <div class="brandtext"><b>KikiMail</b><small id="ver">RS 1.2.0</small></div>
     </div>
     <button class="primary wide" id="btnCompose">＋ 写邮件</button>
 
@@ -232,6 +232,7 @@
         <b>收信</b>
         <div class="crow"><label>每次收取</label><input id="sLimit" placeholder="50"><span class="sub">封</span></div>
         <div class="crow"><label>启动时自动收取</label><input type="checkbox" id="sSyncStart"></div>
+        <div class="crow"><label>新邮件弹桌面通知</label><input type="checkbox" id="sNotifyNew"></div>
         <div class="crow"><label>关窗口时收到托盘</label><input type="checkbox" id="sCloseTray"></div>
       </div>
       <div class="sgroup">
@@ -285,6 +286,9 @@
     </div>
   </div>
 </div>
+
+<!-- 右键菜单：列表某一封邮件上点右键弹出来 -->
+<div class="ctxmenu" id="ctxMenu" hidden></div>
 
 <!-- 验证码提示：收信时右下角弹一条，带复制按钮 -->
 <div class="codepop" id="codePop" hidden>
