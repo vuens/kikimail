@@ -185,7 +185,7 @@ IMAP/SMTP 侧用的是标准 `XOAUTH2`：IMAP `AUTHENTICATE XOAUTH2`、SMTP `AUT
 
 ## Windows 版
 
-**直接用**：解压 `KikiMail-1.4.51-win64.zip`，得到一整个 `KikiMail-1.4.51-win64` 文件夹，双击里面的 `KikiMail.exe`。免安装，数据在 `%LOCALAPPDATA%\KikiMail`；`KikiMail.exe` 和 `_internal` 目录必须放在一起，别只拷 exe 出去。想放到固定位置（比如 `D:\Green_Softs\KikiMail`）就把文件夹内容整体挪过去，桌面快捷方式指向 `KikiMail.exe` 即可。
+**直接用**：解压 `KikiMail-1.4.51-win64.zip`，得到一整个 `KikiMail-1.4.51-win64` 文件夹，双击里面的 `KikiMail.exe`。免安装，数据在 `%LOCALAPPDATA%\KikiMail`；`KikiMail.exe` 和 `_internal` 目录必须放在一起，别只拷 exe 出去。想放到固定位置（自己指定的文件夹）就把文件夹内容整体挪过去，桌面快捷方式指向 `KikiMail.exe` 即可。
 
 **源码运行**：
 

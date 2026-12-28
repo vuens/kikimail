@@ -44,6 +44,37 @@ function Get-BuildTag {
     (Select-String -Path (Join-Path $here "kikimail\version.py") -Pattern 'APP_BUILD = "([^"]+)"').Matches[0].Groups[1].Value
 }
 
+# Gitee 单个附件上限 100MB，Windows 整包 170MB 上去会被 400 拒掉；超过 90MB 就切卷成 .001/.002 再传。
+function Send-GiteeAsset([string]$relId, [System.IO.FileInfo]$file, [hashtable]$headers) {
+    $limit = 90MB
+    if ($file.Length -le $limit) {
+        $up = Invoke-RestMethod -Method Post -Uri "$geApi/$relId/attach_files" -Headers $headers -Form @{ file = $file } -ErrorAction Stop
+        Info "上传 $($up.name)"
+        return
+    }
+    $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
+    $pos = 0
+    $idx = 0
+    $tmpDir = Join-Path $env:TEMP ("kikimail-split-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+    New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+    try {
+        while ($pos -lt $bytes.Length) {
+            $idx++
+            $n = [Math]::Min($limit, $bytes.Length - $pos)
+            $chunk = New-Object byte[] $n
+            [Array]::Copy($bytes, $pos, $chunk, 0, $n)
+            $pos += $n
+            $partName = "{0}.{1:D3}" -f $file.Name, $idx
+            $partPath = Join-Path $tmpDir $partName
+            [System.IO.File]::WriteAllBytes($partPath, $chunk)
+            $up = Invoke-RestMethod -Method Post -Uri "$geApi/$relId/attach_files" -Headers $headers -Form @{ file = (Get-Item $partPath) } -ErrorAction Stop
+            Info "上传 $($up.name)（分卷 $idx，{0:N1} MB）" -f ([math]::Round($up.size / 1MB, 1))
+        }
+    } finally {
+        Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # ------------------------------------------------------------------ 0. 凭据
 # 说明：令牌只从环境变量读，交给 Windows 凭据管理器；源码里不出现「口令字段名 + 等号 + 值」这种字面量，
 # 否则会被 GitGuardian / GitHub Secret Scanning 的 Generic Password 规则误报（变量名也算）。
@@ -276,12 +307,11 @@ if (-not $SkipRelease) {
             $uploaded = $false
             foreach ($attempt in 1..3) {
                 try {
-                    $up = Invoke-RestMethod -Method Post -Uri "$geApi/$($grel.id)/attach_files" -Headers $geHeaders -Form @{ file = $f } -ErrorAction Stop
-                    Info "上传 $($up.name)"
+                    Send-GiteeAsset $grel.id $f $geHeaders
                     $uploaded = $true
                     break
                 } catch {
-                    # Gitee 附件接口偶发 500，等两秒重试
+                    # Gitee 附件接口偶发 400/500，等两秒重试
                     if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
                     else { Write-Host "    ! Gitee 附件失败 $($f.Name)：$($_.Exception.Message)" -ForegroundColor Yellow }
                 }
@@ -294,8 +324,7 @@ if (-not $SkipRelease) {
             $uploaded = $false
             foreach ($attempt in 1..3) {
                 try {
-                    $up = Invoke-RestMethod -Method Post -Uri "$geApi/$($grel.id)/attach_files" -Headers $geHeaders -Form @{ file = $f } -ErrorAction Stop
-                    Info "上传 $($up.name)（latest）"
+                    Send-GiteeAsset $grel.id $f $geHeaders
                     $uploaded = $true
                     break
                 } catch {

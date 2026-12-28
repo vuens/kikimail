@@ -20,5 +20,5 @@
 - 冒烟全部通过（新增：输入框样式里有 `min-height`、垂直 padding 不再是 6px、`QPalette.PlaceholderText` 等于当前主题的次级文字色）。
 - 量到的实际值：四个输入框 `height = sizeHint = 36`（圆角边框 1 + padding 5 + 内容 24 + padding 5 + 边框 1）。
 - 截图按 1.4.54 重出（`windows-webdav.png` / `windows-preferences.png` 等）。
-- 目录版 1.4.54 已部署 `D:\Green_Softs\KikiMail`，实跑标题 `奇奇邮 KikiMail 1.4.54`。
+- 目录版 1.4.54 已部署到本机安装目录，实跑标题 `奇奇邮 KikiMail 1.4.54`。
 - git 双端仍按用户要求暂停，等通知。

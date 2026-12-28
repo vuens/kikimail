@@ -25,4 +25,4 @@
 ## 版本
 
 - APP_VERSION `1.4.56` / APP_BUILD `20261228h`
-- Windows 目录版：`release\KikiMail-1.4.56-win64`（zip 175.6 MB），部署到 `D:\Green_Softs\KikiMail`，exe sha12 `290944DBB443`
+- Windows 目录版：`release\KikiMail-1.4.56-win64`（zip 175.6 MB），部署到本机安装目录，exe sha12 `290944DBB443`
