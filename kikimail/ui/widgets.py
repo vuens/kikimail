@@ -112,6 +112,37 @@ def line_icon(kind: str, color: str, size: int = 18) -> QIcon:
     elif kind == "junk":
         p.drawEllipse(QPointF(9.0, 9.0), 6.6, 6.6)
         p.drawLine(QPointF(5.0, 5.0), QPointF(13.0, 13.0))
+    elif kind == "person":
+        # 账户：圆头 + 肩膀
+        p.drawEllipse(QPointF(9.0, 6.3), 3.1, 3.1)
+        path = QPainterPath(QPointF(3.4, 15.0))
+        path.cubicTo(3.6, 11.4, 5.9, 9.8, 9.0, 9.8)
+        path.cubicTo(12.1, 9.8, 14.4, 11.4, 14.6, 15.0)
+        p.drawPath(path)
+    elif kind == "gear":
+        # 设置：中间一个圈，外面一圈齿
+        p.drawEllipse(QPointF(9.0, 9.0), 2.4, 2.4)
+        p.drawEllipse(QPointF(9.0, 9.0), 5.9, 5.9)
+        for i in range(8):
+            ang = i * 3.14159265 / 4.0
+            import math as _m
+            x1, y1 = 9.0 + 5.9 * _m.cos(ang), 9.0 + 5.9 * _m.sin(ang)
+            x2, y2 = 9.0 + 7.3 * _m.cos(ang), 9.0 + 7.3 * _m.sin(ang)
+            p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+    elif kind == "help":
+        # 帮助：圆里一个问号
+        p.drawEllipse(QPointF(9.0, 9.0), 6.6, 6.6)
+        path = QPainterPath(QPointF(6.9, 6.9))
+        path.cubicTo(7.1, 4.9, 11.2, 4.9, 11.1, 7.1)
+        path.cubicTo(11.0, 8.6, 9.0, 8.7, 9.0, 10.6)
+        p.drawPath(path)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(9.0, 13.1), 0.95, 0.95)
+    elif kind == "panel":
+        # 右侧栏开合：一个方框，右边那条竖线就是「右侧栏」
+        p.drawRoundedRect(QRectF(1.8, 3.4, 14.4, 11.2), 2.0, 2.0)
+        p.drawLine(QPointF(10.6, 3.6), QPointF(10.6, 14.4))
     elif kind == "trash":
         p.drawLine(QPointF(3.2, 5.4), QPointF(14.8, 5.4))
         p.drawLine(QPointF(7.4, 2.9), QPointF(10.6, 2.9))

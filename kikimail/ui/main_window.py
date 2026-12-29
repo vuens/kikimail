@@ -10,7 +10,7 @@ import tempfile
 import time
 from html import escape
 
-from PyQt6.QtCore import QEvent, QModelIndex, QRect, QSize, Qt, QTimer
+from PyQt6.QtCore import QEvent, QModelIndex, QPoint, QRect, QSize, Qt, QTimer
 from PyQt6.QtGui import (
     QAction, QActionGroup, QColor, QFont, QFontMetrics, QGuiApplication, QKeySequence, QPalette,
 )
@@ -37,7 +37,7 @@ from .dialogs import (
 )
 from .widgets import (
     BADGE_ROLE, SEP_ROW_H, AccountTree, BigBranchStyle, FlowLayout, MailReader, MessageListView,
-    SenderCard, TitleBar,
+    SenderCard, TitleBar, WindowButton,
     app_icon, badge_icon, dot_icon, grip_icon, line_icon,
 )
 from .webreader import HAVE_WEBENGINE, WebMailReader
@@ -269,6 +269,9 @@ class MainWindow(QMainWindow):
         self._autobackup_timer.start()
         # 应用内提示卡片（自绘，跟随配色）
         self._toast = None
+        self._reader_sizes = None
+        # 右侧栏上次是收起状态的话，等布局走完再收
+        QTimer.singleShot(0, self._restore_reader_off)
 
     # ------------------------------------------------------------ 构建
     def _build_ui(self):
@@ -280,14 +283,49 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
+        # 顶部那条 42px 的条（含胶囊菜单）整条去掉：账户 / 设置 / 帮助 挪到侧栏
+        # 左下角做成三个图标，三栏连侧栏 Logo 一起顶到窗口上沿（跟 RS 版一致）。
         self.titlebar = TitleBar(
             self, f"{APP_NAME_CN} {APP_NAME} {APP_VERSION}", APP_BUILD)
         root.addWidget(self.titlebar)
+        self.titlebar.setVisible(False)
 
-        # 菜单栏不再单独占一行：塞进顶条中间那个胶囊里（居中分布）
+        # 菜单对象照旧建（勾选态、快捷键都还在），只是不再显示成一条菜单栏
         self.mb = QMenuBar(self.titlebar)
         self.mb.setObjectName("menubar")
-        self.titlebar.set_menu(self.mb)
+        self.mb.setVisible(False)
+
+        # 窗控 + 「开合右侧栏」做成浮层贴窗口右上角，跟原来的窗控一样高（30px）
+        self.floatbar = QWidget(central)
+        self.floatbar.setObjectName("floatbar")
+        fb = QHBoxLayout(self.floatbar)
+        fb.setContentsMargins(0, 0, 0, 0)
+        fb.setSpacing(2)
+        self.btn_reader = QToolButton()
+        self.btn_reader.setObjectName("readerToggle")
+        self.btn_reader.setAutoRaise(True)
+        self.btn_reader.setFixedSize(30, 30)
+        self.btn_reader.setToolTip("展开 / 关闭右侧栏")
+        self.btn_reader.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_reader.clicked.connect(self.toggle_reader_pane)
+        fb.addWidget(self.btn_reader)
+        self.btn_min = WindowButton("min", "最小化", self.floatbar)
+        self.btn_max = WindowButton("max", "最大化", self.floatbar)
+        self.btn_close = WindowButton("close", "关闭", self.floatbar)
+        self.btn_min.clicked.connect(self.showMinimized)
+        self.btn_max.clicked.connect(self.toggle_max_restore)
+        self.btn_close.clicked.connect(self.close)
+        for b in (self.btn_min, self.btn_max, self.btn_close):
+            fb.addWidget(b)
+        self.floatbar.setFixedHeight(30)
+        self.floatbar.adjustSize()
+
+        # 顶部 8px 的拖拽带：无边框窗口得留这么一条能把窗口拖着走
+        self.dragstrip = QWidget(central)
+        self.dragstrip.setObjectName("dragstrip")
+        self.dragstrip.setFixedHeight(8)
+        self.dragstrip.installEventFilter(self)
+        self._drag_on = False
 
         self._build_grips()
 
@@ -320,6 +358,18 @@ class MainWindow(QMainWindow):
         bar.addPermanentWidget(self.count_label)
         bar.addPermanentWidget(self.version_label)
         self.setStatusBar(bar)
+
+    def _foot_btn(self, kind: str, tip: str) -> QToolButton:
+        """侧栏左下角那三个图标按钮（账户 / 设置 / 帮助）。"""
+        b = QToolButton()
+        b.setObjectName("sidefoot")
+        b.setToolTip(tip)
+        b.setAutoRaise(True)
+        b.setFixedHeight(30)
+        b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        b._icon_kind = kind
+        return b
 
     def _build_sidebar(self) -> QWidget:
         panel = QWidget()
@@ -390,13 +440,15 @@ class MainWindow(QMainWindow):
         self.tree.accounts_dropped.connect(self._on_accounts_dragged)
         lay.addWidget(self.tree, 1)
 
+        # 侧栏左下角：账户 / 设置 / 帮助 三个图标（原来顶部那条菜单挪下来的），
+        # 菜单往上弹；「＋ 账户」并进账户菜单的「添加账户…」
         bottom = QHBoxLayout()
-        bottom.setSpacing(6)
-        btn_add = QPushButton("＋ 账户")
-        btn_add.setObjectName("ghost")
-        btn_add.clicked.connect(self.add_account)
-        # 过滤规则的入口在顶部「规则」菜单里，侧栏底部不再重复放一个
-        bottom.addWidget(btn_add)
+        bottom.setSpacing(4)
+        self.btn_foot_acct = self._foot_btn("person", "账户")
+        self.btn_foot_set = self._foot_btn("gear", "设置")
+        self.btn_foot_help = self._foot_btn("help", "帮助")
+        for b in (self.btn_foot_acct, self.btn_foot_set, self.btn_foot_help):
+            bottom.addWidget(b, 1)
         lay.addLayout(bottom)
         return panel
 
@@ -408,6 +460,7 @@ class MainWindow(QMainWindow):
 
         bar = QWidget()
         bar.setObjectName("toolbar")
+        self.center_toolbar = bar
         bar_lay = QHBoxLayout(bar)
         bar_lay.setContentsMargins(12, 10, 12, 8)
         bar_lay.setSpacing(8)
@@ -710,6 +763,8 @@ class MainWindow(QMainWindow):
         lay.addWidget(quick)
 
         self._set_reader_enabled(False)
+        self.reader_panel = panel
+        self._reader_head_lay = head_lay
         return panel
 
     # ---------- 无边框窗口：自己管缩放、最大化、拖动 ----------
@@ -755,6 +810,11 @@ class MainWindow(QMainWindow):
         rb.setGeometry(w - c, h - c, c, c)
         for grip in self._grips:
             grip.raise_()
+        # 浮层和拖拽带必须压在抓取条上面，否则顶部那 8px 会被上边框抓取条吃掉
+        if hasattr(self, "dragstrip"):
+            self.dragstrip.raise_()
+        if hasattr(self, "floatbar"):
+            self.floatbar.raise_()
 
     def toggle_max_restore(self):
         if self.isMaximized() or self._maxed:
@@ -769,7 +829,7 @@ class MainWindow(QMainWindow):
             self.showMaximized()
         maxed = self.isMaximized() or self._maxed
         winframe.set_maximized(self, maxed)
-        self.titlebar.sync_max(maxed)
+        self._sync_winbtn(maxed)
         self._place_grips()
 
     def begin_move(self, global_pos):
@@ -788,7 +848,7 @@ class MainWindow(QMainWindow):
         width, height = normal.width(), normal.height()
         self.setGeometry(int(global_pos.x() - width * ratio),
                          int(global_pos.y() - TitleBar.HEIGHT / 2), width, height)
-        self.titlebar.sync_max(False)
+        self._sync_winbtn(False)
         self._place_grips()
 
     def showEvent(self, ev):
@@ -876,7 +936,7 @@ class MainWindow(QMainWindow):
             self._maxed = True
             self.showMaximized()
             winframe.set_maximized(self, True)
-            self.titlebar.sync_max(True)
+            self._sync_winbtn(True)
             self._place_grips()
 
     @staticmethod
@@ -902,8 +962,85 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
         self._place_grips()
+        self._place_floatbar()
         # 布局要等这一轮 resize 走完才定下来，延到下一拍再分配
         QTimer.singleShot(0, self._rebalance_splitter)
+
+    def _sync_winbtn(self, maxed: bool):
+        """浮层里那颗最大化按钮跟着窗口状态换图标。"""
+        if hasattr(self, "btn_max"):
+            self.btn_max.kind = "restore" if maxed else "max"
+            self.btn_max.setToolTip("向下还原" if maxed else "最大化")
+            self.btn_max.update()
+
+    def _place_floatbar(self):
+        """窗控浮层贴右上角；顶部 8px 拖拽带通栏。"""
+        if not getattr(self, "floatbar", None):
+            return
+        self.floatbar.adjustSize()
+        self.floatbar.move(max(0, self.width() - self.floatbar.width() - 8), 0)
+        self.floatbar.raise_()
+        if getattr(self, "dragstrip", None):
+            self.dragstrip.setGeometry(0, 0, self.width(), 8)
+            self.dragstrip.raise_()
+
+    def eventFilter(self, obj, ev):
+        # 顶部那条 8px 的拖拽带：按住挪窗口，双击最大化（原来 titlebar 上的行为）
+        if obj is getattr(self, "dragstrip", None):
+            t = ev.type()
+            if t == QEvent.Type.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton:
+                gp = ev.globalPosition().toPoint()
+                self.begin_move(gp)
+                self._drag_off = gp - self.geometry().topLeft()
+                self._drag_on = True
+                return True
+            if t == QEvent.Type.MouseMove and getattr(self, "_drag_on", False):
+                self.move(ev.globalPosition().toPoint() - self._drag_off)
+                return True
+            if t == QEvent.Type.MouseButtonRelease and getattr(self, "_drag_on", False):
+                self._drag_on = False
+                return True
+            if t == QEvent.Type.MouseButtonDblClick and ev.button() == Qt.MouseButton.LeftButton:
+                self.toggle_max_restore()
+                return True
+        return super().eventFilter(obj, ev)
+
+    # ------------------------------------------------------------ 右侧栏开合
+    def toggle_reader_pane(self):
+        """收起 / 展开右侧读信栏（跟 RS 版右上角那颗同一个作用）。"""
+        panel = self.splitter.widget(2)
+        show = not panel.isVisible()
+        if show:
+            panel.setVisible(True)
+            if getattr(self, "_reader_sizes", None):
+                self.splitter.setSizes(self._reader_sizes)
+        else:
+            self._reader_sizes = self.splitter.sizes()
+            panel.setVisible(False)
+        self.store.set_setting("reader_off", "0" if show else "1")
+        self._sync_reader_toggle()
+
+    def _sync_reader_toggle(self):
+        off = not self.splitter.widget(2).isVisible()
+        if hasattr(self, "btn_reader"):
+            self.btn_reader.setToolTip("展开右侧栏" if off else "关闭右侧栏")
+        # 收起后列表吃满右边：顶栏给窗控浮层留出位置，不然「聚合」按钮被压住
+        lay = getattr(self, "center_toolbar", None)
+        if lay is not None:
+            lay.layout().setContentsMargins(12, 10, 190 if off else 12, 8)
+        # 阅读区头部右上角被浮层盖着，留白常开
+        head = getattr(self, "_reader_head_lay", None)
+        if head is not None:
+            head.setContentsMargins(18, 14, 190, 10)
+
+    def _restore_reader_off(self):
+        if self.store.get_setting("reader_off", "0") != "1":
+            self._sync_reader_toggle()
+            return
+        panel = self.splitter.widget(2)
+        self._reader_sizes = self.splitter.sizes()
+        panel.setVisible(False)
+        self._sync_reader_toggle()
 
     def _on_splitter_moved(self, pos, index):
         if self._split_applying:
@@ -951,7 +1088,7 @@ class MainWindow(QMainWindow):
         if ev.type() == QEvent.Type.WindowStateChange and hasattr(self, "titlebar"):
             maxed = self.isMaximized() or self._maxed
             winframe.set_maximized(self, maxed)
-            self.titlebar.sync_max(maxed)
+            self._sync_winbtn(maxed)
             self._place_grips()
 
     def _build_menu(self):
@@ -1029,6 +1166,36 @@ class MainWindow(QMainWindow):
             self._action("快速回复发送", self.quick_reply, "Ctrl+Enter"),
         ):
             self.addAction(act)
+
+        # 三份菜单挂到侧栏左下角那三个图标上；菜单栏本体已隐藏，
+        # 里面的快捷键得靠 _keep_menu_shortcuts 挂回窗口才能按
+        self.m_acct, self.m_set, self.m_help = m_acct, m_set, m_help
+        self._hook_sidefoot()
+        for menu in (m_acct, m_set, m_help):
+            self._keep_menu_shortcuts(menu)
+
+    def _hook_sidefoot(self):
+        """把账户 / 设置 / 帮助 三份菜单挂到侧栏底部那三个图标上（往上弹）。"""
+        for name, menu in (("btn_foot_acct", self.m_acct), ("btn_foot_set", self.m_set),
+                           ("btn_foot_help", self.m_help)):
+            btn = getattr(self, name, None)
+            if btn is None:
+                continue
+            btn.clicked.connect(lambda *_, b=btn, m=menu: self._popup_menu(b, m))
+
+    def _popup_menu(self, btn, menu):
+        # 图标在窗口最下面，菜单得往上弹，往下弹会被屏幕下沿切掉
+        menu.setMinimumWidth(214)
+        pos = btn.mapToGlobal(QPoint(0, 0))
+        menu.exec(QPoint(pos.x(), pos.y() - menu.sizeHint().height() - 4))
+
+    def _keep_menu_shortcuts(self, menu):
+        """菜单栏藏起来以后，菜单里那些快捷键还得能按：动作挂到窗口上即可。"""
+        for act in menu.actions():
+            if act.menu() is not None:
+                self._keep_menu_shortcuts(act.menu())
+            elif not act.isSeparator() and act.shortcut():
+                self.addAction(act)
 
     def _action(self, text: str, slot, shortcut: str | None = None) -> QAction:
         # 必须挂到窗口上：无父的 QAction 会被 Python 回收，菜单项凭空消失
@@ -1135,6 +1302,21 @@ class MainWindow(QMainWindow):
             pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(palette["text_mid"]))
             app.setPalette(pal)
         self.titlebar.apply_palette(palette)
+        if hasattr(self, "btn_reader"):
+            self.btn_reader.setIcon(line_icon("panel", palette["text_sub"], 17))
+            self.btn_reader.setStyleSheet(
+                "QToolButton { border: 0; border-radius: 6px; background: transparent; }"
+                "QToolButton:hover { background: %s; }" % palette["hover"])
+            for b in (self.btn_min, self.btn_max, self.btn_close):
+                b.set_colors(palette["text_sub"], palette["hover"])
+        for btn, kind in (("btn_foot_acct", "person"), ("btn_foot_set", "gear"),
+                          ("btn_foot_help", "help")):
+            b = getattr(self, btn, None)
+            if b is not None:
+                b.setIcon(line_icon(kind, palette["text_sub"], 18))
+                b.setStyleSheet(
+                    "QToolButton { border: 0; border-radius: 7px; background: transparent; }"
+                    "QToolButton:hover { background: %s; }" % palette["hover"])
         # 无边框窗口没有系统阴影，给最外层画一圈 1px 边，跟桌面分得开
         self.central.setStyleSheet(
             "QWidget#root { background: %s; border: 1px solid %s; }"
