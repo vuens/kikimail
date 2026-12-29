@@ -17,7 +17,8 @@ body.dark[data-variant="rose"] { --accent: #f06a98; --accent-dark: #f78fb2; --ac
   --panel: #ffffff;
   --panel-alt: #f6f8fc;
   --hover: #f2f6ff;
-  --border: #e2e8f2;
+  
+  --line-soft: #eef2f9;
   --border-strong: #cfd8e6;
   /* 窗口最外圈那道描边：比 --border 更淡，只用来让窗口跟桌面分得开，
      别用 --border 那种偏白的色，否则整圈看着就是一条白边 */
@@ -45,7 +46,8 @@ body.dark {
   --panel: #1f232c;
   --panel-alt: #252a34;
   --hover: #2b313d;
-  --border: #2e3542;
+  
+  --line-soft: #2a2f3b;
   --border-strong: #3b4352;
   --edge: rgba(255, 255, 255, 0.08);
   --text: #e6eaf2;
@@ -165,8 +167,9 @@ input::placeholder { color: var(--text-sub); }
 }
 .wpanel:hover { background: var(--hover); color: var(--text); }
 .wpanel svg { width: 15px; height: 15px; }
-body.reader-off .reader { display: none; }
-body.reader-off .app { grid-template-columns: var(--sw, 262px) minmax(300px, 1fr); }
+/* 左右两栏开合走「宽度滑到 0」的过渡，不再整块 display:none —— 这样才有动画 */
+body.reader-off .reader { border-left: 0; flex-grow: 0; opacity: 0; }
+body.reader-off .listcol { flex-grow: 1; }
 body.reader-off #vsB { display: none; }
 body.reader-off #vsA { left: var(--sw, 262px); }
 body.reader-off .rhead { padding-right: 172px; }
@@ -174,13 +177,17 @@ body.reader-off .rhead { padding-right: 172px; }
    否则「聚合：按发件人」会被最小化/关闭那三个按钮压住（用户指出的） */
 body.reader-off .topbar { padding-right: 156px; }
 
-/* 收起左侧栏（侧栏底部第四颗按钮）：整列让掉，列表列顶到窗口左边，两侧都收就是单栏 */
-body.side-off .side { display: none; }
-body.side-off .app { grid-template-columns: var(--lw, 520px) minmax(300px, 1fr); }
-body.side-off.reader-off .app { grid-template-columns: minmax(300px, 1fr); }
+/* 收起左侧栏（侧栏底部第四颗按钮）：整列滑到 0，列表列顶到窗口左边，两侧都收就是单栏 */
+body.side-off .side {
+  flex-basis: 0px;
+  opacity: 0;
+  padding-left: 0;
+  padding-right: 0;
+}
 body.side-off #vsA { display: none; }
 body.side-off #vsB { left: var(--lw, 520px); }
 body.side-off .listcol { border-left: 0; }
+body.side-off.reader-off .listcol { flex-grow: 1; }
 
 /* 收起以后，那四颗图标被 JS 搬进状态栏最左：不再是浮在列表上的按钮，不挡字 */
 .statusbar .sidefoot {
@@ -211,11 +218,9 @@ body.side-off .listcol { border-left: 0; }
    卡片式会让侧栏/列表/阅读各有自己的边，看起来就不像同一个窗口。 */
 .app {
   position: relative;
-  display: grid;
-  /* 列的最小宽度必须能给到 0，否则一封长标题的邮件就能把整列顶出窗口，
-     出现「右侧读信区被屏幕边缘裁掉」的现象。 */
-  /* 前两列宽度由两条分界线拖动改（--sw / --lw），第三列吃掉剩下的 */
-  grid-template-columns: var(--sw, 262px) var(--lw, 520px) minmax(300px, 1fr);
+  display: flex;
+  /* 三栏用 flex：左右两栏收起时是「宽度滑到 0」，flex-basis / flex-grow 都能过渡，
+     grid 换列数做不到动画（列数一变就不可插值） */
   gap: 0;
   height: 100%;
   padding: 0;
@@ -249,6 +254,27 @@ body.side-off .listcol { border-left: 0; }
   border: 0;
   border-left: 1px solid var(--border);
   min-height: 0;
+  min-width: 0;
+  /* border-box：不然收起时 padding 还会占着十几像素宽，栏收不干净 */
+  box-sizing: border-box;
+}
+/* 三栏的宽度/让位关系（flex）：侧栏固定 --sw、列表 --lw、阅读栏吃剩下的；
+   收起哪一栏就把哪一栏的 basis/grow 过渡到 0，另一栏顺势接管剩余空间 */
+.side {
+  flex: 0 0 var(--sw, 262px);
+  overflow: hidden;
+  /* 左右 padding 也要一起过渡：只把 basis 收到 0 的话，padding 还占着 20px 宽收不干净 */
+  transition: flex-basis .22s ease, opacity .18s ease,
+              padding-left .22s ease, padding-right .22s ease;
+}
+.listcol {
+  flex: 0 0 var(--lw, 520px);
+  transition: flex-grow .22s ease;
+}
+.reader {
+  flex: 1 1 0;
+  overflow: hidden;
+  transition: flex-grow .22s ease, opacity .16s ease;
 }
 
 .side {
@@ -657,7 +683,8 @@ body.side-off .listcol { border-left: 0; }
   gap: 10px;
   height: 36px;
   padding: 0 12px;
-  border-top: 1px solid var(--border);
+  /* 上沿那道线用 --line-soft：跟底色只差一点点，别用 --border，暗色下会成一条扎眼的白线 */
+  border-top: 1px solid var(--line-soft);
   background: var(--panel-alt);
   color: var(--text-sub);
   font-size: 11px;
