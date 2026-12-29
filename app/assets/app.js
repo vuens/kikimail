@@ -355,6 +355,8 @@ function sortFolders(list) {
 }
 
 function renderSidebar() {
+  // 正在拖账号排序时别重绘：DOM 一换被拖的那行就没了，pointer 序列也断，松手落不进新位置
+  if (state.accDrag?.started) { state.sidebarDirty = true; return; }
   const tree = $('tree');
   const groups = new Map();
   for (const f of state.folders) {
@@ -559,49 +561,84 @@ function renderSidebar() {
     });
   });
 
-  // 账号名可以拖着排顺序：拖到某条的上/下半区决定插在它前还是后，
-  // 松手就把新顺序整包写给后端存进 settings，下次启动还是这个顺序。
-  tree.querySelectorAll('[data-acc]').forEach((el) => {
-    el.setAttribute('draggable', 'true');
-    el.addEventListener('dragstart', (e) => {
-      state.dragAcc = Number(el.dataset.acc);
-      el.classList.add('dragging');
-      if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', el.dataset.acc); }
+  // 账号名拖着排顺序：WebView2 的原生 HTML5 拖拽经常起不来（元素被重绘顶掉更拖不动），
+  // 所以这里只记下按下的那一行，真正的移动 / 落点交给 initAccDrag() 里的 pointer 逻辑。
+  tree.querySelectorAll('.acc[data-acc]').forEach((el) => {
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest('.accstar, .accmore, .caret')) return;
+      state.accDrag = { id: Number(el.dataset.acc), el, y0: e.clientY, started: false, target: null };
     });
-    el.addEventListener('dragend', () => {
-      state.dragAcc = null;
-      el.classList.remove('dragging');
-      tree.querySelectorAll('[data-acc]').forEach((x) => x.classList.remove('dropbefore', 'dropafter'));
-    });
-    el.addEventListener('dragover', (e) => {
-      const from = state.dragAcc;
-      if (!from || from === Number(el.dataset.acc)) return;
-      e.preventDefault();
-      const r = el.getBoundingClientRect();
-      const after = e.clientY - r.top > r.height / 2;
-      el.classList.toggle('dropafter', after);
-      el.classList.toggle('dropbefore', !after);
-    });
-    el.addEventListener('dragleave', () => el.classList.remove('dropbefore', 'dropafter'));
-    el.addEventListener('drop', async (e) => {
-      e.preventDefault();
-      const from = state.dragAcc ?? Number(e.dataTransfer?.getData('text/plain'));
-      const to = Number(el.dataset.acc);
-      el.classList.remove('dropbefore', 'dropafter');
-      if (!from || from === to) return;
-      const r = el.getBoundingClientRect();
-      const after = e.clientY - r.top > r.height / 2;
-      const order = state.accounts.map((a) => Number(a.id)).filter((id) => id !== from);
-      const at = order.indexOf(to);
-      order.splice(after ? at + 1 : at, 0, from);
-      try {
-        await api('set_account_order', { ids: order });
-        await loadTree();
-        $('listSub').textContent = '账号顺序已保存';
-      } catch (err) {
-        $('listSub').textContent = `保存顺序失败：${err}`;
+  });
+}
+
+/* 侧栏账号拖动排序：自己算，跟 HTML5 拖拽和 DOM 重绘都解耦 */
+function initAccDrag() {
+  if (state.accDragBound) return;
+  state.accDragBound = true;
+  const tree = $('tree');
+  const clearMarks = () => {
+    tree.querySelectorAll('.acc[data-acc]').forEach((x) => x.classList.remove('dropbefore', 'dropafter'));
+  };
+  document.addEventListener('pointermove', (e) => {
+    const d = state.accDrag;
+    if (!d) return;
+    if (!d.started) {
+      if (Math.abs(e.clientY - d.y0) < 5) return;
+      d.started = true;
+      d.el.classList.add('dragging');
+      document.body.style.userSelect = 'none';
+      document.body.style.cursor = 'grabbing';
+    }
+    e.preventDefault();
+    const rows = [...tree.querySelectorAll('.acc[data-acc]')].filter((x) => x !== d.el);
+    let hit = null;
+    for (const x of rows) {
+      const r = x.getBoundingClientRect();
+      if (e.clientY >= r.top && e.clientY <= r.bottom) {
+        hit = { x, after: e.clientY - r.top > r.height / 2 };
+        break;
       }
-    });
+    }
+    clearMarks();
+    if (hit) hit.x.classList.add(hit.after ? 'dropafter' : 'dropbefore');
+    d.target = hit;
+  });
+  // 拖动结束顺手把紧随其后的那一下 click 吞掉，不然松手就把账号折叠/展开了
+  document.addEventListener('click', (e) => {
+    if (Date.now() < (state.accDragMute ?? 0)) {
+      e.stopPropagation();
+      e.preventDefault();
+    }
+  }, true);
+  document.addEventListener('pointerup', async () => {
+    const d = state.accDrag;
+    state.accDrag = null;
+    if (!d) return;
+    d.el.classList.remove('dragging');
+    document.body.style.userSelect = '';
+    document.body.style.cursor = '';
+    clearMarks();
+    if (!d.started) return;
+    state.accDragMute = Date.now() + 200;
+    const flush = () => {
+      if (state.sidebarDirty) { state.sidebarDirty = false; renderSidebar(); }
+    };
+    const from = d.id;
+    if (!d.target) return flush();
+    const to = Number(d.target.x.dataset.acc);
+    if (!from || from === to) return flush();
+    const order = state.accounts.map((a) => Number(a.id)).filter((id) => id !== from);
+    const at = order.indexOf(to);
+    order.splice(d.target.after ? at + 1 : at, 0, from);
+    try {
+      await api('set_account_order', { ids: order });
+      await loadTree();
+      toast('账号顺序已保存');
+    } catch (err) {
+      toast(`保存顺序失败：${err}`);
+    }
+    flush();
   });
 }
 
@@ -3466,6 +3503,44 @@ async function openBackup() {
   $('bkStatus').style.color = '';
   $('bkDlg').hidden = false;
   loadBackupSettings();
+  // 手动备份也要能落到云附件：这里把真实的 WebDAV 目录写出来，
+  // 用户一眼就知道「传一份到云」会存到哪，不是只能选本地路径。
+  const base = String(state.settings?.webdav_url ?? '').replace(/\/+$/, '');
+  const folder = String(state.settings?.webdav_folder ?? 'KikiMail').replace(/^\/+|\/+$/g, '') || 'KikiMail';
+  const el = $('bkCloudPath');
+  if (el) {
+    if (base) {
+      el.textContent = `云附件位置：${base}/${folder}/`;
+      el.style.color = '';
+      $('bkCloud').disabled = false;
+      $('bkCloud').title = '';
+    } else {
+      el.textContent = '还没配 WebDAV：设置 → 云与同步 里填地址后就能传到云';
+      el.style.color = '#c98a00';
+      $('bkCloud').disabled = true;
+      $('bkCloud').title = '先配 WebDAV 账号';
+    }
+  }
+}
+
+/// 手动把一份备份传到云附件目录（跟自动备份走同一条路，只是不看间隔）
+async function backupToCloud() {
+  const st = $('bkStatus');
+  st.style.color = '';
+  st.textContent = '正在打包并上传，稍等…';
+  $('bkCloud').disabled = true;
+  try {
+    const msg = await api('backup_auto_now');
+    st.textContent = msg || '已传到云附件';
+    state.settings = (await api('get_settings')) ?? state.settings;
+    loadBackupSettings();
+  } catch (e) {
+    st.textContent = `传云失败：${e}`;
+    st.style.color = '#d64545';
+  } finally {
+    const base = String(state.settings?.webdav_url ?? '');
+    $('bkCloud').disabled = !base;
+  }
 }
 
 function closeBackup() {
@@ -4531,6 +4606,7 @@ function bind() {
     switchTab($('aTabs'), 'auth');
   });
   $('bkNow')?.addEventListener('click', backupNow);
+  $('bkCloud')?.addEventListener('click', backupToCloud);
   $('bkRestore')?.addEventListener('click', restoreNow);
   $('bkSave')?.addEventListener('click', saveBackupSettings);
   $('bkAutoNow')?.addEventListener('click', async () => {
@@ -4612,6 +4688,7 @@ function bind() {
   bindShortcuts();
   bindExtra();
   bindExtra2();
+  initAccDrag();
 }
 
 /* ------------------------------------------------------- 三栏分界线拖动
@@ -4880,22 +4957,13 @@ function bindExtra2() {
   const on = (id, ev, fn) => { $(id)?.addEventListener(ev, fn); };
 
   /* 写邮件 / 列表操作条 / 顶部胶囊 */
-  on('btnCompose', 'click', () => openCompose());
-  on('btnAccount', 'click', () => openAcct());
-  on('btnAllRead', 'click', () => { currentRows().forEach((r) => { r.seen = 1; }); renderList(); });
-  on('btnSend', 'click', () => quickReply());
-  on('cClose', 'click', () => closeCompose());
-  on('cAttach', 'click', () => pickAttachments());
-  on('cDraft', 'click', () => saveDraft());
   // 必须 stopPropagation：document 上那个「点别处就收起菜单」的监听器排在后面，
   // 不拦住的话菜单刚弹出来就被自己这次点击关掉了（点「筛选」「收件箱▾」一闪没）
   $('chipFolder')?.addEventListener('click', (e) => { e.stopPropagation(); openChipFolderMenu(e.currentTarget); });
   $('chipFilter')?.addEventListener('click', (e) => { e.stopPropagation(); openChipFilterMenu(e.currentTarget); });
 
   /* 添加账户 */
-  on('aClose', 'click', () => closeAcct());
   on('aCancel', 'click', () => closeAcct());
-  on('aSave', 'click', () => saveAcct());
   on('aOauth2', 'click', () => startOauth());
   on('aGmailHelp', 'click', () => {
     api('open_url', { url: 'https://myaccount.google.com/apppasswords' }).catch(() => {});
@@ -4904,13 +4972,8 @@ function bindExtra2() {
   on('aTest', 'click', () => acctTest());
 
   /* 通用输入层 */
-  on('askOk', 'click', () => askDone($('askText').value));
-  on('askCancel', 'click', () => askDone(undefined));
-  on('askClose', 'click', () => askDone(undefined));
-  on('pickClose', 'click', () => pickDone(undefined));
 
   /* 过滤规则列表 */
-  on('rClose', 'click', () => closeRules());
   on('rDone', 'click', () => closeRules());
   on('rNew', 'click', () => openRuleEditor({}));
   on('rEdit', 'click', () => {
@@ -4958,46 +5021,21 @@ function bindExtra2() {
   on('ruleDlg', 'click', (e) => { if (e.target === $('ruleDlg')) $('ruleDlg').hidden = true; });
 
   /* 规则包 */
-  on('pkClose', 'click', () => closePacks());
-  on('pkDone', 'click', () => closePacks());
   on('pkOff', 'click', () => disableSelectedPack());
-  on('pkSync', 'click', () => syncPacks());
 
   /* 通讯录 / 备份 */
-  on('ctClose', 'click', () => closeContacts());
-  on('ctDone', 'click', () => closeContacts());
-  on('bkClose', 'click', () => closeBackup());
-  on('bkDone', 'click', () => closeBackup());
-  on('bkNow', 'click', () => backupNow());
-  on('bkRestore', 'click', () => restoreNow());
-  on('bkSave', 'click', () => saveBackupSettings());
-  on('bkAutoNow', 'click', async () => {
-    $('bkStatus').textContent = '正在打备份并上传…';
-    try {
-      $('bkStatus').textContent = await api('backup_auto_now');
-      state.settings = (await api('get_settings')) ?? state.settings;
-      loadBackupSettings();
-    } catch (e) {
-      $('bkStatus').textContent = `传失败：${e}`;
-    }
-  });
 
   /* 启动锁 */
-  on('lockOk', 'click', () => submitLock());
   on('lockPin', 'keydown', (e) => { if (e.key === 'Enter') submitLock(); });
 
   /* 系统设置 */
-  on('sClose', 'click', () => closeSettings());
   on('sCancel', 'click', () => closeSettings());
-  on('sSave', 'click', () => saveSettings());
   $('sTabs')?.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => showSetTab(b.dataset.tab)));
-  on('sDavTest', 'click', () => testDav());
   on('sDavOpen', 'click', () => openDav());
   on('sContacts', 'click', () => openContacts());
   on('sBackup', 'click', () => openBackup());
   on('sLabels', 'click', () => openLabMgr());
   on('sTodoDir', 'click', () => openTodoDir());
-  on('sPinSet', 'click', () => { $('sPinEdit').hidden = !$('sPinEdit').hidden; $('sPinNew')?.focus(); });
   on('sPinSet2', 'click', async () => {
     const pin = $('sPinNew').value.trim();
     if (pin.length < 4) { toast('PIN 至少 4 位'); return; }
@@ -5008,7 +5046,6 @@ function bindExtra2() {
       toast('启动锁已设置');
     } catch (e) { toast(`设置失败：${e}`); }
   });
-  on('sPinOff', 'click', () => setPin(false));
 
   /* 邮箱设置（多账户） */
   on('eDone', 'click', () => { $('accEditDlg').hidden = true; });
@@ -5043,16 +5080,6 @@ function bindExtra2() {
   on('abClose', 'click', () => { $('aboutDlg').hidden = true; });
 
   /* 云附件 */
-  on('davClose', 'click', () => { $('davDlg').hidden = true; });
-  on('davDone', 'click', () => { $('davDlg').hidden = true; });
-  on('davRefresh', 'click', () => openDav());
-  on('davUploadLocal', 'click', async () => {
-    try {
-      const r = await invoke('plugin:dialog|open', { options: { multiple: true, title: '选要上传的文件' } });
-      const list = Array.isArray(r) ? r : r ? [r] : [];
-      for (const p of list) await davUploadFile(p);
-    } catch (e) { $('davStatus').textContent = `选文件失败：${e}`; }
-  });
   on('davCopy', 'click', () => davCopy());
   on('davOpenLink', 'click', () => davOpenLink());
   on('davDown', 'click', () => { const n = davPicked(); if (n) davDownload(n); else toast('先在列表里选一个文件'); });
@@ -5062,18 +5089,6 @@ function bindExtra2() {
       const q = await api('dav_quota');
       $('davStatus').textContent = `服务器已用 ${fmtSize(q.used)} / 共 ${fmtSize(q.total)}，可用 ${fmtSize(q.available)}`;
     } catch (e) { $('davStatus').textContent = `查空间失败：${e}`; }
-  });
-  $('davList')?.addEventListener('click', (e) => {
-    const row = e.target.closest('.davrow');
-    if (row) {
-      state.davSel = row.dataset.name || '';
-      $('davList').querySelectorAll('.davrow').forEach((x) => x.classList.toggle('sel', x === row));
-    }
-    const btn = e.target.closest('button[data-act]');
-    if (!btn || !row) return;
-    const name = row.dataset.name;
-    if (btn.dataset.act === 'dl') davDownload(name);
-    if (btn.dataset.act === 'del') davDelete(name);
   });
 
   /* 附件中心 */
@@ -5121,14 +5136,6 @@ function bindExtra2() {
   });
 
   /* 验证码气泡 */
-  on('cpClose', 'click', () => { $('codePop').hidden = true; });
-  on('cpCopy', 'click', () => copyCode());
-  on('cpOpen', 'click', async () => {
-    if (!codeNow) return;
-    $('codePop').hidden = true;
-    const row = state.allRows.find((r) => Number(r.id) === Number(codeNow.message_id));
-    if (row) selectRow(row); else await openMail(codeNow.message_id);
-  });
 }
 
 
@@ -6135,7 +6142,7 @@ window.km = {
   openRuleFrom, saveRuleFrom, saveRule, openRuleEditor, newLabelForPicked, openTodoDir,
   openPacks, loadPacks, syncPacks, setPacksAuto,
   exportEml, printCurrent, openContacts, loadContacts, addContactFrom, peerMails,
-  openBackup, backupNow, restoreNow, saveBackupSettings, pushDeletesNow,
+  openBackup, backupNow, backupToCloud, restoreNow, saveBackupSettings, pushDeletesNow,
   openLock, submitLock, setPin, openAuthSettings, saveAuthSettings, quitApp,
   replyMail, forwardMail, quickReply, applyAutostart,
   // 账户 / 文件夹管理

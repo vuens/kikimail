@@ -161,6 +161,9 @@ pub fn open(path: &Path) -> Result<Connection> {
         }
     }
     let conn = Connection::open(path)?;
+    // 收信这种长任务会用自己的一条连接（不占界面的那把锁），两条连接同时写同一个库时
+    // 让它等一会儿再报 BUSY，而不是立刻失败。
+    conn.busy_timeout(std::time::Duration::from_secs(15))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     init(&conn)?;

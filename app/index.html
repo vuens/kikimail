@@ -26,7 +26,7 @@
     <div class="brand" data-tauri-drag-region>
       <span class="logo">K<i>RS</i></span>
       <!-- 版本号不再显示在界面上（「关于」窗口还要读它，所以留着但隐藏） -->
-      <div class="brandtext"><b>KikiMail</b><small id="ver" hidden>RS 1.3.9</small></div>
+      <div class="brandtext"><b>KikiMail</b><small id="ver" hidden>RS 1.3.10</small></div>
     </div>
     <button class="primary wide" id="btnCompose">＋ 写邮件</button>
 
@@ -556,6 +556,10 @@
         <div class="crow"><label>备份到文件</label>
           <button class="ghost" id="bkNow">选位置并备份…</button>
           <span class="sub">库 + 附件打成一个 zip</span>
+        </div>
+        <div class="crow"><label>备份到云附件</label>
+          <button class="ghost" id="bkCloud">传一份到云</button>
+          <span class="sub" id="bkCloudPath">云附件位置：取不到</span>
         </div>
         <div class="crow"><label>从文件恢复</label>
           <button class="ghost" id="bkRestore">选备份包…</button>

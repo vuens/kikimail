@@ -183,7 +183,9 @@ fn mail(state: tauri::State<'_, App>, id: i64, dark: Option<bool>) -> Result<Opt
 async fn sync_folder(app: tauri::AppHandle, folder_id: i64) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<App>();
-        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        // 收信是几十秒到几分钟的网络活儿，用自己的一条库连接（WAL 下两条连接可以并存），
+        // 不占界面那把全局锁——否则收信期间点设置页任何按钮都要排队等它，看着就是卡死。
+        let conn = km_core::open_db().map_err(|e| e.to_string())?;
 
         let folder = db::folders_all(&conn)
             .map_err(|e| e.to_string())?
@@ -351,8 +353,8 @@ struct SendMailArgs {
 #[tauri::command]
 async fn send_mail(app: tauri::AppHandle, args: SendMailArgs) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<App>();
-        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        // 发信要连 SMTP，可能卡好几十秒（大附件更久），不拿界面那把锁
+        let conn = km_core::open_db().map_err(|e| e.to_string())?;
         let account = db::account_by_id(&conn, args.account_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "找不到这个账号".to_string())?;
@@ -533,8 +535,8 @@ fn open_url(url: String) -> Result<(), String> {
 #[tauri::command]
 async fn refresh_folders(app: tauri::AppHandle, account_id: i64) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<App>();
-        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        // 列文件夹要连 IMAP，别占界面那把锁
+        let conn = km_core::open_db().map_err(|e| e.to_string())?;
         let account = db::account_by_id(&conn, account_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "找不到这个账号".to_string())?;
@@ -1014,8 +1016,8 @@ async fn folder_create(
     display: Option<String>,
 ) -> Result<i64, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<App>();
-        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        // IMAP CREATE 是网络活儿，不占界面那把锁
+        let conn = km_core::open_db().map_err(|e| e.to_string())?;
         let account = db::account_by_id(&conn, account_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "找不到这个账号".to_string())?;
@@ -1041,8 +1043,8 @@ async fn folder_create(
 #[tauri::command]
 async fn folder_delete(app: tauri::AppHandle, folder_id: i64) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<App>();
-        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        // IMAP DELETE 是网络活儿，不占界面那把锁
+        let conn = km_core::open_db().map_err(|e| e.to_string())?;
         let folder = db::folder_by_id(&conn, folder_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "找不到这个文件夹".to_string())?;
@@ -1476,8 +1478,8 @@ fn contact_delete(state: tauri::State<'_, App>, email: String) -> Result<(), Str
 #[tauri::command]
 async fn backup_export(app: tauri::AppHandle, dest: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<App>();
-        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        // 打包可能好几秒，用独立连接，界面不跟着卡
+        let conn = km_core::open_db().map_err(|e| e.to_string())?;
         let home = km_core::home_dir();
         let p = km_core::backup::export(&conn, &home, std::path::Path::new(&dest), env!("CARGO_PKG_VERSION"))
             .map_err(|e| e.to_string())?;
@@ -1616,7 +1618,8 @@ fn auto_backup_once(state: &App, force: bool) -> Result<String, String> {
     let name = km_core::backup::default_name(now);
     let local = tmp.join(&name);
     {
-        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        // 打包要读写整库（附件多的时候好几秒），用独立连接，别把界面顶住
+        let conn = km_core::open_db().map_err(|e| e.to_string())?;
         km_core::backup::export(&conn, &home, &local, version).map_err(|e| e.to_string())?;
     }
     let bytes = std::fs::read(&local).map_err(|e| format!("读备份失败：{e}"))?;
@@ -1854,16 +1857,21 @@ fn recent_codes(state: tauri::State<'_, App>, within: Option<i64>) -> Result<Vec
 }
 
 /// 链接安全检测：本地启发式 +（可选）BOCE / VirusTotal
+/// 两个接口是网络请求（慢的时候十几秒），所以挪进 spawn_blocking，别把界面顶住。
 #[tauri::command]
-fn scan_links(state: tauri::State<'_, App>, text: String) -> Result<Vec<km_core::urlsafe::LinkVerdict>, String> {
-    let (vt, boce) = {
-        let conn = state.conn.lock().map_err(|e| e.to_string())?;
-        (
-            db::get_setting(&conn, "vt_key").map_err(|e| e.to_string())?.unwrap_or_default(),
-            db::get_setting(&conn, "boce_key").map_err(|e| e.to_string())?.unwrap_or_default(),
-        )
-    };
-    Ok(km_core::urlsafe::scan(&text, &vt, &boce))
+async fn scan_links(app: tauri::AppHandle, text: String) -> Result<Vec<km_core::urlsafe::LinkVerdict>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (vt, boce) = {
+            let conn = km_core::open_db().map_err(|e| e.to_string())?;
+            (
+                db::get_setting(&conn, "vt_key").map_err(|e| e.to_string())?.unwrap_or_default(),
+                db::get_setting(&conn, "boce_key").map_err(|e| e.to_string())?.unwrap_or_default(),
+            )
+        };
+        Ok(km_core::urlsafe::scan(&text, &vt, &boce))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /* ------------------------------------------------------------ 云附件（WebDAV） */
@@ -1899,21 +1907,30 @@ fn dav_folder(conn: &Connection) -> String {
     if f.trim().is_empty() { "KikiMail".into() } else { f.trim().trim_matches('/').to_string() }
 }
 
+/// 连一下试试（同步命令会占主线程，网络请求一律丢后台）
 #[tauri::command]
-fn dav_test(base: String, user: String, pass: String, folder: String) -> Result<String, String> {
-    let dav = km_core::webdav::WebDav::new(&base, &user, &pass)?;
-    let msg = dav.test()?;
-    // 顺便把目录建出来，免得第一次上传才发现路径不对
-    let f = if folder.trim().is_empty() { "KikiMail".to_string() } else { folder.trim().trim_matches('/').to_string() };
-    dav.mkcol(&f)?;
-    Ok(format!("{msg}，目录 {f}/ 已就绪"))
+async fn dav_test(base: String, user: String, pass: String, folder: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dav = km_core::webdav::WebDav::new(&base, &user, &pass)?;
+        let msg = dav.test()?;
+        // 顺便把目录建出来，免得第一次上传才发现路径不对
+        let f = if folder.trim().is_empty() { "KikiMail".to_string() } else { folder.trim().trim_matches('/').to_string() };
+        dav.mkcol(&f)?;
+        Ok(format!("{msg}，目录 {f}/ 已就绪"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn dav_list(state: tauri::State<'_, App>) -> Result<Vec<km_core::webdav::DavEntry>, String> {
-    let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    let dav = dav_from_settings(&conn, None)?;
-    dav.list_dir(&dav_folder(&conn))
+async fn dav_list(app: tauri::AppHandle) -> Result<Vec<km_core::webdav::DavEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = km_core::open_db().map_err(|e| e.to_string())?;
+        let dav = dav_from_settings(&conn, None)?;
+        dav.list_dir(&dav_folder(&conn))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 云附件空间弹窗一行：上传时间 / 文件 / 大小 / 来自哪封邮件 / 链接
@@ -1929,8 +1946,9 @@ pub struct DavRow {
 
 /// 列云端目录，顺手把「来自哪封邮件」按本地附件名对出来，再拼出可下载链接
 #[tauri::command]
-fn dav_rows(state: tauri::State<'_, App>) -> Result<Vec<DavRow>, String> {
-    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+async fn dav_rows(app: tauri::AppHandle) -> Result<Vec<DavRow>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+    let conn = km_core::open_db().map_err(|e| e.to_string())?;
     let dav = dav_from_settings(&conn, None)?;
     let folder = dav_folder(&conn);
     let base = db::get_setting(&conn, "webdav_url")
@@ -1980,19 +1998,27 @@ fn dav_rows(state: tauri::State<'_, App>) -> Result<Vec<DavRow>, String> {
         });
     }
     Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn dav_quota(state: tauri::State<'_, App>) -> Result<km_core::webdav::DavQuota, String> {
-    let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    let dav = dav_from_settings(&conn, None)?;
-    dav.quota(&dav_folder(&conn))
+async fn dav_quota(app: tauri::AppHandle) -> Result<km_core::webdav::DavQuota, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = km_core::open_db().map_err(|e| e.to_string())?;
+        let dav = dav_from_settings(&conn, None)?;
+        dav.quota(&dav_folder(&conn))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 把本地文件传上去；远端同名就覆盖
 #[tauri::command]
-fn dav_upload(state: tauri::State<'_, App>, local_path: String, name: Option<String>) -> Result<String, String> {
-    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+async fn dav_upload(app: tauri::AppHandle, local_path: String, name: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+    let conn = km_core::open_db().map_err(|e| e.to_string())?;
     let dav = dav_from_settings(&conn, None)?;
     let folder = dav_folder(&conn);
     let p = std::path::Path::new(&local_path);
@@ -2007,23 +2033,34 @@ fn dav_upload(state: tauri::State<'_, App>, local_path: String, name: Option<Str
     let remote = format!("{folder}/{fname}");
     dav.put_bytes(&remote, data, "application/octet-stream")?;
     Ok(format!("已上传 {remote}（{}）", size_text(size as i64)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn dav_download(state: tauri::State<'_, App>, name: String, save_to: String) -> Result<String, String> {
-    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+async fn dav_download(app: tauri::AppHandle, name: String, save_to: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+    let conn = km_core::open_db().map_err(|e| e.to_string())?;
     let dav = dav_from_settings(&conn, None)?;
     let remote = format!("{}/{}", dav_folder(&conn), name.trim_start_matches('/'));
     let bytes = dav.get(&remote)?;
     std::fs::write(&save_to, &bytes).map_err(|e| format!("写文件失败：{e}"))?;
     Ok(format!("已保存到 {save_to}（{}）", size_text(bytes.len() as i64)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn dav_delete(state: tauri::State<'_, App>, name: String) -> Result<(), String> {
-    let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    let dav = dav_from_settings(&conn, None)?;
-    dav.delete(&format!("{}/{}", dav_folder(&conn), name.trim_start_matches('/')))
+async fn dav_delete(app: tauri::AppHandle, name: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = km_core::open_db().map_err(|e| e.to_string())?;
+        let dav = dav_from_settings(&conn, None)?;
+        dav.delete(&format!("{}/{}", dav_folder(&conn), name.trim_start_matches('/')))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 把主窗口顶到前面（托盘点一下、菜单「显示主窗口」都用它）
