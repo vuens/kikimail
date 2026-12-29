@@ -220,6 +220,10 @@ input::placeholder { color: var(--text-sub); }
   text-align: left;
 }
 .qrow:hover { background: var(--hover); color: var(--text); }
+/* 快捷视图前面的线条图标（内联 SVG，跟着文字颜色走） */
+.qrow .qico { flex: none; width: 15px; height: 15px; display: inline-flex; color: var(--text-sub); }
+.qrow .qico svg { width: 15px; height: 15px; }
+.qrow.on .qico, .qrow:hover .qico { color: currentColor; }
 .qrow.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .qrow em {
   margin-left: auto;
@@ -279,23 +283,30 @@ input::placeholder { color: var(--text-sub); }
 .acc {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   padding: 7px 8px;
   border-radius: 8px;
   color: var(--text);
   font-weight: 600;
   width: 100%;
   text-align: left;
+  cursor: default;
 }
 .acc:hover { background: var(--hover); }
+.acc.open .caret { color: var(--accent); }
 .acc .dot {
   width: 9px; height: 9px;
   border-radius: 50%;
   background: var(--accent);
   flex: none;
 }
-.acc .mail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.acc .caret { margin-left: auto; color: var(--text-sub); font-size: 11px; }
+/* 邮箱名占满中间，太长就省略号；未读数和 ⋯ 固定在右端，别把名字挤掉 */
+.acc .mail { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acc .caret { flex: none; color: var(--text-sub); font-size: 11px; width: 10px; }
+.acc .n { flex: none; font-size: 11px; font-weight: 600; color: var(--accent); }
+.acc .accmore { flex: none; color: var(--text-sub); opacity: .45; padding: 0 2px; border-radius: 4px; }
+.acc:hover .accmore { opacity: 1; }
+.acc .accmore:hover { background: var(--border); }
 
 .folder {
   display: flex;
@@ -1011,6 +1022,9 @@ body { background: transparent; }
 .mdrop button:hover { background: var(--hover); }
 .mdrop button[disabled] { opacity: .45; }
 .mdrop .k { color: var(--text-sub); font-size: 11px; }
+/* 子菜单（二三级）：贴着上一级菜单右侧浮出来，鼠标挪到带 ▸ 的那行就展开 */
+.mdrop.sub { position: absolute; z-index: 71; min-width: 190px; }
+.mdrop button.has-sub > .subarrow { color: var(--text-sub); font-size: 10px; }
 .mdrop .msep { height: 1px; background: var(--border); margin: 4px 6px; }
 .mdrop .mcheck::before { content: '✓'; width: 12px; margin-right: 6px; color: var(--accent); }
 .mdrop .mcheck.off::before { content: ''; }

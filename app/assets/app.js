@@ -242,6 +242,44 @@ function hiddenFolders() {
   return new Set(raw.split(',').map((s) => s.trim()).filter(Boolean).map(Number));
 }
 
+/* 快捷视图的小图标（普通版每条前面都有个线条图标，这里用内联 SVG 对齐观感） */
+const QICONS = {
+  inbox_all: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M1.8 8.6 4 3.2h8l2.2 5.4v4.2H1.8z"/><path d="M1.8 8.6h3.6l.8 1.6h3.6l.8-1.6h3.6"/></svg>',
+  unread_all: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="5.6"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/></svg>',
+  flagged_all: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4 14V2.4"/><path d="M4 3h7.4l-1.2 2.6 1.2 2.6H4"/></svg>',
+  drafts_all: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M11.2 2.4 13.6 4.8 6 12.4H3.6v-2.4z"/><path d="M9.8 3.8 12.2 6.2"/></svg>',
+  notes_all: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.2 2.4h9.6v11.2H3.2z"/><path d="M5.4 5.4h6M5.4 7.8h6M5.4 10.2h4"/></svg>',
+  todos_all: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.6" y="2.6" width="4.4" height="4.4" rx="1"/><path d="M9.4 4.8h4M9.4 11.2h4"/><path d="M3.4 10.4 4.8 11.8 6.8 9.2"/></svg>',
+  snoozed_all: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="5.8"/><path d="M8 4.6V8l2.4 1.6"/></svg>',
+  attach_all: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M10.6 6.2 6.4 10.4a2 2 0 0 0 2.8 2.8l3.6-3.6a3.4 3.4 0 0 0-4.8-4.8L4.2 8.4"/></svg>',
+  all_all: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.2 4.2h11.6M2.2 8h11.6M2.2 11.8h11.6"/></svg>',
+  junk_all: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.4 4.6h9.2M6.2 4.6V3h3.6v1.6M4.6 4.6l.7 8.6h5.4l.7-8.6"/></svg>',
+  trash_all: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.8 5.2h10.4M5.6 5.2V3.2h4.8v2M4.2 5.2l.6 8.2h6.4l.6-8.2"/><path d="M6.8 7.4v4M9.2 7.4v4"/></svg>',
+  recent_all: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="5.8"/><path d="M8 8 10.6 5.4M8 8h.01"/></svg>',
+  cloud: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4.6 11.6h6.8a2.6 2.6 0 0 0 .3-5.2 3.4 3.4 0 0 0-6.6-.6 2.9 2.9 0 0 0-.5 5.8z"/></svg>',
+};
+
+/* 快捷视图右端的小数字（普通版「常用收件箱 1」「所有未读 3」那种） */
+async function refreshQuickCounts() {
+  let c = null;
+  try { c = await api('view_counts'); } catch { return; }
+  if (!c) return;
+  const put = (id, n) => { const el = $(id); if (el) el.textContent = Number(n) ? String(n) : ''; };
+  put('qInbox', c.inbox);
+  put('qUnread', c.unread);
+  put('qFlagged', c.flagged);
+  put('qDrafts', c.drafts);
+}
+
+function initQuickIcons() {
+  document.querySelectorAll('#quick .qrow').forEach((b) => {
+    if (b.dataset.ico) return;
+    b.dataset.ico = '1';
+    const key = b.dataset.scope || (b.id === 'btnDav' ? 'cloud' : 'all_all');
+    b.insertAdjacentHTML('afterbegin', `<span class="qico">${QICONS[key] ?? QICONS.all_all}</span>`);
+  });
+}
+
 function renderSidebar() {
   const tree = $('tree');
   const groups = new Map();
@@ -250,21 +288,24 @@ function renderSidebar() {
     groups.get(f.account_id).push(f);
   }
   const hidden = hiddenFolders();
-  // 手风琴：同一时间只展开一个账号（普通版是这个行为，点账号名只展开，不切视图）
-  if (state.openAcc === undefined || state.openAcc === null) {
-    state.openAcc = state.accounts.length ? Number(state.accounts[0].id) : null;
-  }
+  // 手风琴：同一时间只展开一个账号；开局全部折叠（跟普通版一样，先看账户列表再点开）
+  if (state.openAcc === undefined) state.openAcc = null;
   const parts = [];
   for (const acc of state.accounts) {
     if (state.hideAccounts) break;      // 点了「所有邮箱」把它收起来，只留上面那行标题
     const folders = (groups.get(acc.id) ?? []).filter((f) => f.role !== 'all' && !hidden.has(Number(f.id)));
     const open = state.openAll ? true : Number(state.openAcc) === Number(acc.id);
+    // 账户行的未读数：先看收件箱，没建好文件夹就退回全账号已收的未读合计
+    const inbox = folders.find((f) => f.role === 'inbox');
+    const accUnread = Number(inbox?.unread ?? folders.reduce((s, f) => s + (Number(f.unread) || 0), 0)) || 0;
     parts.push(`
-      <button class="acc" data-acc="${acc.id}">
-        <span class="dot" style="background:${esc(acc.color || '#1f6feb')}"></span>
-        <span class="mail">${esc(acc.email)}</span>
+      <div class="acc${open ? ' open' : ''}" data-acc="${acc.id}">
         <span class="caret">${open ? '▾' : '▸'}</span>
-      </button>`);
+        <span class="dot" style="background:${esc(acc.color || '#1f6feb')}"></span>
+        <span class="mail">${esc(acc.display_name && acc.display_name !== acc.email ? acc.display_name : acc.email)}</span>
+        ${accUnread ? `<span class="n">${accUnread}</span>` : ''}
+        <span class="accmore" title="这个账户的更多操作">⋯</span>
+      </div>`);
     if (open) {
       for (const f of folders) {
         // 服务器上的子文件夹是 "父/子" 这种名字，按层数缩进显示（跟普通版一样）；
@@ -295,6 +336,12 @@ function renderSidebar() {
     el.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       openAccountMenu(e, Number(el.dataset.acc));
+    });
+    // 行尾那个 ⋯ 跟右键同一份菜单（普通版账户行右端也有）
+    el.querySelector('.accmore')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const r = e.currentTarget.getBoundingClientRect();
+      openAccountMenu({ clientX: r.left, clientY: r.bottom, preventDefault() {} }, Number(el.dataset.acc));
     });
   });
   const expBtn = $('btnExpandAll');
@@ -2404,7 +2451,16 @@ function applyTheme() {
   document.body.dataset.variant = ['classic', 'violet', 'teal', 'amber', 'rose'].includes(v) ? v : 'classic';
 }
 
-/* 视图菜单里直接换配色（普通版是「视图 → 主题」子菜单，这里菜单是扁平的，就铺平列出来） */
+/* 外观风格：明亮 / 暗黑 / 跟随系统（写进 settings.theme，跟普通版同一口径） */
+async function setThemeMode(mode) {
+  state.settings = { ...(state.settings ?? {}), theme: mode };
+  applyThemeFromSettings();
+  try { await api('set_settings', { values: { theme: mode } }); } catch (e) { toast(`主题没存上：${e}`); }
+  if (state.current?.id) openMail(state.current.id).catch(() => {});
+  toast(`外观已切到${({ light: '明亮', dark: '暗黑', system: '跟随系统' })[mode] ?? mode}`);
+}
+
+/* 视图菜单里直接换配色（普通版是「视图 → 外观风格 → 配色方案」） */
 async function setVariant(v) {
   state.settings = { ...(state.settings ?? {}), theme_variant: v };
   applyTheme();
@@ -3181,6 +3237,7 @@ async function quickReply() {
 
 async function main() {
   applyTheme();
+  initQuickIcons();
   bind();
   // 右键菜单：点别处、滚轮、切窗口、按 Esc 都收起来，别糊在界面上
   document.addEventListener('click', (e) => {
@@ -3258,6 +3315,7 @@ function toast(text) {
 async function refreshStatus() {
   const right = $('sbRight');
   if (!right) return;
+  refreshQuickCounts();
   try {
     const s = await api('mail_stats');
     const ver = $('ver')?.textContent?.replace('RS ', 'RS ') ?? 'RS 1.3.1';
@@ -3401,12 +3459,22 @@ function menuDefs() {
       ['立即收取并应用', () => syncAllFolders()],
     ],
     view: [
-      [`${state.mode === 'none' ? '✓ ' : ''}不聚合`, () => setGroupMode('none'), ''],
-      [`${state.mode === 'sender' ? '✓ ' : ''}按发件人聚合`, () => setGroupMode('sender'), ''],
-      [`${state.mode === 'thread' ? '✓ ' : ''}按会话聚合`, () => setGroupMode('thread'), ''],
+      sub('聚合方式', [
+        [`${state.mode === 'none' ? '✓ ' : ''}不聚合`, () => setGroupMode('none')],
+        [`${state.mode === 'sender' ? '✓ ' : ''}按发件人聚合`, () => setGroupMode('sender')],
+        [`${state.mode === 'thread' ? '✓ ' : ''}按会话聚合`, () => setGroupMode('thread')],
+      ]),
+      sub('外观风格', [
+        [`${(state.settings?.theme ?? 'system') === 'light' ? '✓ ' : ''}明亮`, () => setThemeMode('light')],
+        [`${(state.settings?.theme ?? 'system') === 'dark' ? '✓ ' : ''}暗黑`, () => setThemeMode('dark')],
+        [`${(state.settings?.theme ?? 'system') === 'system' ? '✓ ' : ''}跟随系统`, () => setThemeMode('system')],
+        '-',
+        sub('配色方案', VARIANTS.map(([v, label]) => [
+          `${(state.settings?.theme_variant ?? 'classic') === v ? '✓ ' : ''}${label}`, () => setVariant(v),
+        ])),
+      ]),
       '-',
-      ['刷新列表', async () => { await loadTree(); await loadRows(); toast('已刷新'); }, 'F5'],
-      ['整程序切亮 / 暗', () => toggleTheme(), 'Ctrl+Shift+D'],
+      ['刷新列表', async () => { await loadTree(); await loadRows(); toast('已刷新'); }, 'F9'],
       [`${state.readerDark === null ? '✓ ' : ''}读信区跟随全局主题`, () => {
         state.readerDark = null;
         if (state.current) openMail(state.current.id);
@@ -3422,8 +3490,6 @@ function menuDefs() {
         if (state.current) openMail(state.current.id);
         toast('读信区固定亮色');
       }],
-      '-',
-      ...VARIANTS.map(([v, label, color]) => [`${(state.settings?.theme_variant ?? 'classic') === v ? '✓ ' : ''}配色：${label}`, () => setVariant(v)]),
     ],
     tools: [
       ['附件中心…', () => openAttCenter()],
@@ -3509,40 +3575,78 @@ function hideMenu() {
   menuOpen = null;
 }
 
-function showMenu(name, anchorEl) {
-  hideMenu();
-  const defs = menuDefs()[name] ?? [];
-  const d = document.createElement('div');
-  d.className = 'mdrop';
-  d.id = 'mDrop';
-  for (const it of defs) {
+/* 菜单里的一项：可以是 [label, fn, key]，也可以是子菜单 { label, items:[...] }
+   普通版的顶部菜单本来就有二三级（视图 → 外观风格 → 配色方案），这里按同一个结构给。 */
+function sub(label, items) {
+  return { label, items };
+}
+
+function menuItemLabel(it) {
+  return Array.isArray(it) ? it[0] : it.label;
+}
+
+/* 递归渲染一层菜单项：数组项＝可点的动作，对象项＝带 ▸ 的子菜单 */
+function fillMenu(d, items, depth = 0) {
+  for (const it of items) {
     if (it === '-') {
       const s = document.createElement('div');
       s.className = 'msep';
       d.appendChild(s);
       continue;
     }
-    const [label, fn, key] = it;
     const b = document.createElement('button');
     const l = document.createElement('span');
-    l.textContent = label;
+    l.textContent = menuItemLabel(it);
     b.appendChild(l);
-    if (key) {
-      const k = document.createElement('span');
-      k.className = 'k';
-      k.textContent = key;
-      b.appendChild(k);
-    }
-    b.addEventListener('click', async () => {
-      hideMenu();
-      try {
-        await fn();
-      } catch (e) {
-        toast(`操作失败：${e}`);
+    if (Array.isArray(it)) {
+      const [, fn, key] = it;
+      if (key) {
+        const k = document.createElement('span');
+        k.className = 'k';
+        k.textContent = key;
+        b.appendChild(k);
       }
-    });
+      b.addEventListener('click', async () => {
+        hideMenu();
+        try {
+          await fn();
+        } catch (e) {
+          toast(`操作失败：${e}`);
+        }
+      });
+    } else {
+      b.classList.add('has-sub');
+      const arrow = document.createElement('span');
+      arrow.className = 'subarrow';
+      arrow.textContent = '▸';
+      b.appendChild(arrow);
+      const open = () => {
+        const old = d.querySelector(':scope > .mdrop.sub');
+        if (old) old.remove();
+        const s = document.createElement('div');
+        s.className = 'mdrop sub';
+        fillMenu(s, it.items, depth + 1);
+        d.appendChild(s);
+        s.style.left = `${d.offsetWidth - 4}px`;
+        s.style.top = `${b.offsetTop - 5}px`;
+      };
+      b.addEventListener('mouseenter', open);
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        open();
+      });
+    }
     d.appendChild(b);
   }
+}
+
+function showMenu(name, anchorEl) {
+  hideMenu();
+  const defs = menuDefs()[name] ?? [];
+  const d = document.createElement('div');
+  d.className = 'mdrop';
+  d.id = 'mDrop';
+  fillMenu(d, defs);
   document.body.appendChild(d);
   const r = anchorEl.getBoundingClientRect();
   d.style.left = `${Math.max(6, Math.min(r.left, window.innerWidth - d.offsetWidth - 8))}px`;

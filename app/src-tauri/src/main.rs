@@ -1517,6 +1517,44 @@ struct MailStats {
     unread: i64,
 }
 
+/// 侧栏快捷视图右端的小数字（普通版每条后面都有未读数/封数）
+#[derive(serde::Serialize)]
+struct ViewCounts {
+    inbox: i64,
+    unread: i64,
+    flagged: i64,
+    drafts: i64,
+    notes: i64,
+    todos: i64,
+    snoozed: i64,
+    attach: i64,
+}
+
+#[tauri::command]
+fn view_counts(state: tauri::State<'_, App>) -> Result<ViewCounts, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    let q = |cond: &str| -> i64 {
+        conn.query_row(
+            &format!(
+                "SELECT COUNT(*) FROM messages m JOIN folders f ON f.id = m.folder_id WHERE {cond}"
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+    };
+    Ok(ViewCounts {
+        inbox: q("f.role = 'inbox' AND m.seen = 0"),
+        unread: q("m.seen = 0 AND f.role NOT IN ('trash','junk','sent','drafts')"),
+        flagged: q("m.flagged = 1 AND f.role NOT IN ('trash','junk','sent','drafts')"),
+        drafts: q("f.role = 'drafts'"),
+        notes: q("COALESCE(m.note,'') <> '' AND f.role NOT IN ('trash','junk','sent','drafts')"),
+        todos: q("m.todo = 1 AND f.role NOT IN ('trash','junk','sent','drafts')"),
+        snoozed: q("m.snooze_until > 0 AND f.role NOT IN ('trash','junk','sent','drafts')"),
+        attach: q("m.has_attachment = 1 AND f.role NOT IN ('trash','junk','sent','drafts')"),
+    })
+}
+
 #[tauri::command]
 fn mail_stats(state: tauri::State<'_, App>) -> Result<MailStats, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
@@ -1904,6 +1942,7 @@ fn main() {
             set_settings,
             unread_total,
         mail_stats,
+      view_counts,
             sync_title,
             recent_codes,
             scan_links,
