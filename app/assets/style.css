@@ -153,12 +153,34 @@ input::placeholder { color: var(--text-sub); }
   display: grid;
   /* 列的最小宽度必须能给到 0，否则一封长标题的邮件就能把整列顶出窗口，
      出现「右侧读信区被屏幕边缘裁掉」的现象。 */
-  grid-template-columns: 262px minmax(360px, 1fr) minmax(0, 1.75fr);
+  /* 前两列宽度由两条分界线拖动改（--sw / --lw），第三列吃掉剩下的 */
+  grid-template-columns: var(--sw, 262px) var(--lw, 460px) minmax(300px, 1fr);
   gap: 0;
   height: 100%;
   padding: 0;
   box-sizing: border-box;
 }
+
+/* 竖分界线：9px 的透明热区骑在 1px 线上，拖动改栏宽，双击恢复默认 */
+.vsplit {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  margin-left: -4px;
+  z-index: 30;
+  cursor: col-resize;
+}
+.vsplit#vsA { left: var(--sw, 262px); }
+.vsplit#vsB { left: calc(var(--sw, 262px) + var(--lw, 460px)); }
+.vsplit::after {
+  content: '';
+  position: absolute;
+  inset: 0 4px;
+  background: transparent;
+  transition: background .12s;
+}
+.vsplit:hover::after, .vsplit.drag::after { background: var(--accent); }
 
 .side, .listcol, .reader {
   background: var(--panel);

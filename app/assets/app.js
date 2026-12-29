@@ -4504,9 +4504,87 @@ function bind() {
   bindExtra2();
 }
 
+/* ------------------------------------------------------- 三栏分界线拖动
+   普通版三栏是 QSplitter，线能拖；这边用两条绝对定位的把手改 CSS 变量，
+   宽度记在 localStorage，双击把手恢复默认。 */
+const COL_DEF = { sw: 262, lw: 460 };
+function colWidths() {
+  const app = document.querySelector('.app');
+  const cs = getComputedStyle(app);
+  return {
+    sw: parseFloat(cs.getPropertyValue('--sw')) || COL_DEF.sw,
+    lw: parseFloat(cs.getPropertyValue('--lw')) || COL_DEF.lw,
+  };
+}
+function setColWidths(w) {
+  const app = document.querySelector('.app');
+  if (!app) return;
+  app.style.setProperty('--sw', `${Math.round(w.sw)}px`);
+  app.style.setProperty('--lw', `${Math.round(w.lw)}px`);
+}
+
+function initColSplits() {
+  const app = document.querySelector('.app');
+  if (!app) return;
+  // 上次拖出来的宽度：别每开一次都回到默认
+  try {
+    const saved = JSON.parse(localStorage.getItem('kmrs.cols') || 'null');
+    if (saved && saved.sw && saved.lw) setColWidths(saved);
+  } catch {}
+  const grips = [...document.querySelectorAll('.vsplit')];
+  let drag = null;
+  // 窗口变窄时把超出的栏宽夹回来，别让阅读区被挤成一条缝
+  const clamp = () => {
+    const w = colWidths();
+    const total = app.clientWidth;
+    const sw = Math.max(180, Math.min(Math.min(460, total - 640), w.sw));
+    const lw = Math.max(300, Math.min(Math.max(340, total - sw - 320), w.lw));
+    if (Math.abs(sw - w.sw) > 0.5 || Math.abs(lw - w.lw) > 0.5) setColWidths({ sw, lw });
+  };
+  clamp();
+  window.addEventListener('resize', clamp);
+  grips.forEach((g) => {
+    g.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const w = colWidths();
+      drag = { key: g.dataset.key, startX: e.clientX, start: w[g.dataset.key], g };
+      g.classList.add('drag');
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+    });
+    g.addEventListener('dblclick', () => {
+      setColWidths(COL_DEF);
+      try { localStorage.removeItem('kmrs.cols'); } catch {}
+    });
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    const w = colWidths();
+    const dx = e.clientX - drag.startX;
+    const total = app.clientWidth;
+    if (drag.key === 'sw') {
+      // 侧栏 180~460，且要给列表和阅读区留下至少 640
+      w.sw = Math.max(180, Math.min(Math.min(460, total - 640), drag.start + dx));
+    } else {
+      w.lw = Math.max(300, Math.min(Math.max(340, total - w.sw - 320), drag.start + dx));
+    }
+    setColWidths(w);
+  });
+  window.addEventListener('mouseup', () => {
+    if (!drag) return;
+    drag.g.classList.remove('drag');
+    drag = null;
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+    try { localStorage.setItem('kmrs.cols', JSON.stringify(colWidths())); } catch {}
+  });
+}
+
 async function main() {
   applyTheme();
   initQuickIcons();
+  initColSplits();
   bind();
   // 右键菜单：点别处、滚轮、切窗口、按 Esc 都收起来，别糊在界面上
   document.addEventListener('click', (e) => {
