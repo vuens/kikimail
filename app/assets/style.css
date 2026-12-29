@@ -181,25 +181,28 @@ body.side-off.reader-off .app { grid-template-columns: minmax(300px, 1fr); }
 body.side-off #vsA { display: none; }
 body.side-off #vsB { left: var(--lw, 520px); }
 body.side-off .listcol { border-left: 0; }
-body.side-off .spanel { display: flex; }
 
-/* 侧栏收起后：浮在窗口左下角的「展开左侧栏」，不然收起来就点不回来了 */
-.spanel {
-  position: absolute;
-  left: 10px; bottom: 10px;
-  width: 28px; height: 28px;
-  display: none;
-  align-items: center; justify-content: center;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel);
-  color: var(--text-sub);
-  cursor: pointer;
-  z-index: 42;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+/* 收起以后，那四颗图标被 JS 搬进状态栏最左：不再是浮在列表上的按钮，不挡字 */
+.statusbar .sidefoot {
+  flex: 0 0 auto;
+  gap: 2px;
+  padding-top: 0;
+  margin-right: 8px;
+  border-top: 0;
 }
-.spanel:hover { background: var(--hover); color: var(--text); }
-.spanel svg { width: 15px; height: 15px; }
+.statusbar .sidefoot .mico { flex: 0 0 24px; width: 24px; height: 22px; }
+
+/* 品牌挪到中栏「收取」前面时的紧凑形态：跟 32px 高的按钮同一行，logo 缩到 22 */
+.brand.brand-mini {
+  flex: 0 0 auto;
+  gap: 6px;
+  padding: 0;
+  margin-right: 2px;
+  align-self: center;
+}
+.brand.brand-mini .logo { width: 22px; height: 22px; border-radius: 7px; font-size: 11px; }
+.brand.brand-mini .brandtext { height: 22px; }
+.brand.brand-mini .brandtext b { font-size: 13px; line-height: 22px; }
 
 /* 三栏：都是整块平面，中间只用竖线分 */
 /* 普通版是「一整块平面 + 1px 竖线分栏」，不是三张圆角卡片：
@@ -280,8 +283,8 @@ body.side-off .spanel { display: flex; }
   place-items: center;
 }
 
-.brandtext { display: flex; flex-direction: column; line-height: 1.35; }
-.brandtext b { font-size: 14px; }
+.brandtext { display: flex; align-items: center; height: 28px; line-height: 1; }
+.brandtext b { font-size: 15px; }
 .brandtext small { color: var(--text-sub); font-size: 11px; white-space: nowrap; }
 
 .primary {

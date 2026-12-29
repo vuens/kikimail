@@ -4086,15 +4086,14 @@ function toast(text) {
   if (sb) sb.textContent = t || '就绪';
 }
 
-/* 底部状态栏右边：库里一共多少封、多少未读、版本号（跟普通版那一条口径一致） */
+/* 底部状态栏右边：库里一共多少封、多少未读（版本号不显示在界面上了） */
 async function refreshStatus() {
   const right = $('sbRight');
   if (!right) return;
   if (typeof refreshQuickCounts === 'function') refreshQuickCounts();
   try {
     const s = await api('mail_stats');
-    const ver = $('ver')?.textContent ?? 'RS 1.3.2';
-    right.textContent = `全部邮箱 ${s.total} 封（不含已删除）· 未读 ${s.unread} · KikiMail ${ver}`;
+    right.textContent = `全部邮箱 ${s.total} 封（不含已删除）· 未读 ${s.unread}`;
   } catch {
     right.textContent = '';
   }
@@ -5796,16 +5795,35 @@ function bindExtra() {
   window.addEventListener('blur', hideMenu);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideMenu(); });
 
-  /* 侧栏底部第四颗 + 左下角浮起那颗：收起 / 展开左侧栏，状态记在本地 */
-  const applySideOff = (off) => document.body.classList.toggle('side-off', !!off);
+  /* 侧栏底部第四颗：收起 / 展开左侧栏，状态记在本地。
+     收起以后，那条底下四颗图标（账户/设置/帮助/侧栏）整个搬到状态栏最左，
+     品牌（logo + 应用名）搬到中栏「收取」前面——搜索框是 flex:1，会自动变短。 */
+  const sideEl = document.querySelector('.side');
+  const sfEl = $('sidefoot');
+  const brandEl = document.querySelector('.brand');
+  const topbarEl = document.querySelector('.listcol .topbar');
+  const sbEl = document.querySelector('.statusbar');
+  const applySideOff = (off) => {
+    const on = !!off;
+    document.body.classList.toggle('side-off', on);
+    if (!sideEl || !sfEl || !brandEl || !topbarEl || !sbEl) return;
+    if (on) {
+      sbEl.insertBefore(sfEl, sbEl.firstChild);
+      brandEl.classList.add('brand-mini');
+      // 插进 .topbar 内部第一位，跟「收取」同一行（插在 .topbar 前面会多出一条独立行）
+      topbarEl.insertBefore(brandEl, topbarEl.firstChild);
+    } else {
+      if (sfEl.parentNode !== sideEl) sideEl.appendChild(sfEl);
+      brandEl.classList.remove('brand-mini');
+      if (brandEl.parentNode !== sideEl) sideEl.insertBefore(brandEl, sideEl.firstChild);
+    }
+  };
   applySideOff(localStorage.getItem('kmrs.sideOff') === '1');
   const syncSideTitle = () => {
     const off = document.body.classList.contains('side-off');
     document.querySelectorAll('.sidefoot .mico-side').forEach((b) => {
       b.title = off ? '展开左侧栏' : '收起左侧栏';
     });
-    const o = $('btnSideOpen');
-    if (o) o.title = off ? '展开左侧栏' : '收起左侧栏';
   };
   const toggleSide = () => {
     const off = !document.body.classList.contains('side-off');
@@ -5819,7 +5837,6 @@ function bindExtra() {
   document.querySelectorAll('.sidefoot .mico-side').forEach((el) => {
     el.addEventListener('click', (e) => { e.stopPropagation(); toggleSide(); });
   });
-  $('btnSideOpen')?.addEventListener('click', (e) => { e.stopPropagation(); toggleSide(); });
 
   // 附件中心
   $('lkClose').addEventListener('click', () => { $('linkDlg').hidden = true; });
