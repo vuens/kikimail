@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 from html import escape
@@ -148,6 +149,9 @@ def _hier_folders(rows: list) -> list:
 
 
 class MainWindow(QMainWindow):
+    # 窗口四角圆角半径（逻辑像素；按 DPI 换算成物理像素再裁区域）
+    ROUND_RADIUS = 18
+
     def __init__(self, store, palette: dict | None = None, mode: str | None = None):
         super().__init__()
         self.store = store
@@ -280,9 +284,10 @@ class MainWindow(QMainWindow):
             self, f"{APP_NAME_CN} {APP_NAME} {APP_VERSION}", APP_BUILD)
         root.addWidget(self.titlebar)
 
-        # 菜单栏放进布局，这样标题栏才会在最上面（QMainWindow 自带的会抢到顶部）
-        self.mb = QMenuBar(central)
-        root.addWidget(self.mb)
+        # 菜单栏不再单独占一行：塞进顶条中间那个胶囊里（居中分布）
+        self.mb = QMenuBar(self.titlebar)
+        self.mb.setObjectName("menubar")
+        self.titlebar.set_menu(self.mb)
 
         self._build_grips()
 
@@ -390,11 +395,8 @@ class MainWindow(QMainWindow):
         btn_add = QPushButton("＋ 账户")
         btn_add.setObjectName("ghost")
         btn_add.clicked.connect(self.add_account)
-        btn_rule = QPushButton("过滤规则")
-        btn_rule.setObjectName("ghost")
-        btn_rule.clicked.connect(self.manage_rules)
+        # 过滤规则的入口在顶部「规则」菜单里，侧栏底部不再重复放一个
         bottom.addWidget(btn_add)
-        bottom.addWidget(btn_rule)
         lay.addLayout(bottom)
         return panel
 
@@ -733,6 +735,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "_grips"):
             return
         maxed = self.isMaximized() or self._maxed
+        self._round_soon()
         # 原生外挂（kiframe.dll）装上以后，四边缩放由系统负责，抓取条就别挡路了
         native = getattr(self, "_native_frame", False)
         for grip in self._grips:
@@ -796,8 +799,46 @@ class MainWindow(QMainWindow):
             # 装不上就退回 Qt 自己那套边角抓取条，界面照常能用
             self._native_frame = winframe.install(self)
             self._place_grips()
+            # 无边框窗口在 Win11 上是直角，让 DWM 按大圆角裁一下（Win10 会忽略，无副作用）
+            self._apply_round_corners()
             # 记住的窗口大小 / 位置 / 最大化，等外挂装好再摆（否则会被重新摆一次）
             self._apply_window_state()
+
+    def _apply_round_corners(self):
+        """把窗口四角裁成大圆角（Windows 上无边框窗口是 WS_POPUP，DWM 不给圆角，
+        只能自己设窗口区域）；最大化时把区域清掉，否则任务栏那边会少一块。
+        尺寸变了要重设，所以走 :meth:`_round_soon` 做个 40ms 防抖。"""
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+
+            from ctypes import wintypes
+
+            gdi, user = ctypes.windll.gdi32, ctypes.windll.user32
+            hwnd = ctypes.c_void_p(int(self.winId()))
+            gdi.CreateRoundRectRgn.restype = ctypes.c_void_p
+            if self.isMaximized() or self._maxed:
+                user.SetWindowRgn(hwnd, None, True)
+                return
+            ratio = float(self.devicePixelRatioF() or 1.0)
+            w = max(1, int(round(self.width() * ratio)))
+            h = max(1, int(round(self.height() * ratio)))
+            radius = max(4, int(round(self.ROUND_RADIUS * ratio)))
+            rgn = gdi.CreateRoundRectRgn(0, 0, w + 1, h + 1, radius, radius)
+            if rgn:
+                user.SetWindowRgn(hwnd, ctypes.c_void_p(rgn), True)
+        except Exception:
+            pass
+
+    def _round_soon(self):
+        """尺寸还在变的时候别每次都重建区域，等它停下来再设一次。"""
+        if not hasattr(self, "_round_timer"):
+            self._round_timer = QTimer(self)
+            self._round_timer.setSingleShot(True)
+            self._round_timer.setInterval(40)
+            self._round_timer.timeout.connect(self._apply_round_corners)
+        self._round_timer.start()
 
     # ------------------------------------------------------------ 窗口状态记忆
     def remember_window_state(self) -> bool:
@@ -915,66 +956,38 @@ class MainWindow(QMainWindow):
 
     def _build_menu(self):
         bar = self.mb
-        m_file = bar.addMenu("文件")
-        m_file.addAction(self._action("添加账户…", self.add_account))
-        m_file.addAction(self._action("查看账户设置…", self.edit_account))
-        m_file.addAction(self._action("授权登录设置…", self.oauth_clients))
-        m_file.addSeparator()
-        m_file.addAction(self._action("收取全部邮件", self.sync_all, "F5"))
-        m_file.addSeparator()
+        # 顶部只留 账户 / 设置 / 帮助 三项：
+        # 原「文件」→「账户」；原「邮件」整段删掉（功能都在右键菜单和工具条上）；
+        # 原「规则」「工具」「视图」并成「设置」。
+        m_acct = bar.addMenu("账户")
+        m_acct.addAction(self._action("添加账户…", self.add_account))
+        m_acct.addAction(self._action("查看账户设置…", self.edit_account))
+        m_acct.addAction(self._action("授权登录设置…", self.oauth_clients))
+        m_acct.addSeparator()
+        m_acct.addAction(self._action("收取全部邮件", self.sync_all, "F5"))
+        m_acct.addSeparator()
         act_boot = self._action("开机自动启动", self.toggle_autostart)
         act_boot.setCheckable(True)
         act_boot.setChecked(autostart.enabled())
         self.act_autostart = act_boot
-        m_file.addAction(act_boot)
-        m_file.addSeparator()
-        m_file.addAction(self._action("退出", self.close, "Ctrl+Q"))
+        m_acct.addAction(act_boot)
 
-        m_mail = bar.addMenu("邮件")
-        m_mail.addAction(self._action("写邮件", self.compose, "Ctrl+N"))
-        m_mail.addAction(self._action("回复", lambda: self.reply(False), "Ctrl+R"))
-        m_mail.addAction(self._action("回复全部", lambda: self.reply(True), "Ctrl+Shift+R"))
-        m_mail.addAction(self._action("转发", self.forward, "Ctrl+Shift+F"))
-        m_mail.addSeparator()
-        m_mail.addAction(self._action("标为未读", self.mark_unread, "Ctrl+U"))
-        m_mail.addAction(self._action("添加/取消星标", self.toggle_star, "S"))
-        m_mail.addAction(self._action("归档", self.archive_current, "E"))
-        m_mail.addAction(self._action("删除", self.delete_current, "Del"))
-        m_mail.addSeparator()
-        m_mail.addAction(self._action("下一封", lambda: self.jump_mail(1), "J"))
-        m_mail.addAction(self._action("上一封", lambda: self.jump_mail(-1), "K"))
-        m_mail.addSeparator()
-        m_mail.addAction(self._action("快速回复发送", self.quick_reply, "Ctrl+Enter"))
-        m_mail.addSeparator()
-        m_mail.addAction(self._action("添加 / 编辑备注…", self.edit_note_current))
-        m_mail.addAction(self._action("朗读本封 / 停止朗读", self.toggle_speak))
-        m_mail.addAction(self._action("保存长截图…", self.save_long_screenshot))
-        m_mail.addAction(self._action("导出 PDF…", self.export_current_pdf))
+        m_set = bar.addMenu("设置")
+        m_set.addAction(self._action("系统设置…", self.show_preferences, "Ctrl+,"))
+        m_set.addSeparator()
+        m_set.addAction(self._action("管理过滤规则…", self.manage_rules))
+        m_set.addAction(self._action("规则包…", self.manage_rulepacks))
+        m_set.addAction(self._action("立即收取并应用", self.sync_all))
+        m_set.addSeparator()
+        m_set.addAction(self._action("附件中心…", self.show_attachments, "Ctrl+Shift+A"))
+        m_set.addAction(self._action("最近查看的邮件…", self.show_recent))
+        m_set.addAction(self._action("云附件空间…", self.show_cloud))
+        m_set.addAction(self._action("链接安全检查…", self.check_links_current))
+        m_set.addAction(self._action("恢复隐藏的文件夹…", self.unhide_folders))
+        m_set.addAction(self._action("把本地删除同步到服务器…", self.push_local_deletes))
+        m_set.addAction(self._action("立即锁定", self.lock_now, "Ctrl+L"))
 
-        m_rule = bar.addMenu("规则")
-        m_rule.addAction(self._action("管理过滤规则…", self.manage_rules))
-        m_rule.addAction(self._action("规则包…", self.manage_rulepacks))
-        m_rule.addAction(self._action("立即收取并应用", self.sync_all))
-
-        m_tool = bar.addMenu("工具")
-        m_tool.addAction(self._action("系统设置…", self.show_preferences, "Ctrl+,"))
-        m_tool.addAction(self._action("立即锁定", self.lock_now, "Ctrl+L"))
-        m_tool.addAction(self._action("附件中心…", self.show_attachments, "Ctrl+Shift+A"))
-        m_tool.addAction(self._action("最近查看的邮件…", self.show_recent))
-        m_tool.addAction(self._action("云附件空间…", self.show_cloud))
-        m_tool.addAction(self._action("链接安全检查…", self.check_links_current))
-        m_tool.addAction(self._action("恢复隐藏的文件夹…", self.unhide_folders))
-        m_tool.addAction(self._action("把本地删除同步到服务器…", self.push_local_deletes))
-        m_tool.addSeparator()
-        act_pause = self._action("暂停自动收信", self.toggle_sync_paused)
-        act_pause.setCheckable(True)
-        act_pause.setChecked(self.store.get_setting("sync_paused", "0") == "1")
-        self.act_pause = act_pause
-        m_tool.addAction(act_pause)
-        m_tool.addAction(self._action("立即收取", self.sync_all, "F5"))
-
-        m_view = bar.addMenu("视图")
-        m_group = m_view.addMenu("聚合方式")
+        m_group = m_set.addMenu("聚合方式")
         group_kinds = QActionGroup(self)
         group_kinds.setExclusive(True)
         for key in GROUP_MODE_KEYS:
@@ -985,13 +998,37 @@ class MainWindow(QMainWindow):
             m_group.addAction(act)
             self.acts_group[key] = act
         self.act_conv = self.acts_group.get("thread")
-        m_view.addMenu(self._build_theme_menu(m_view))
-        m_view.addSeparator()
-        m_view.addAction(self._action("刷新列表", self.reload_messages, "F9"))
+        m_set.addMenu(self._build_theme_menu(m_set))
+        m_set.addSeparator()
+        m_set.addAction(self._action("刷新列表", self.reload_messages, "F9"))
+        act_pause = self._action("暂停自动收信", self.toggle_sync_paused)
+        act_pause.setCheckable(True)
+        act_pause.setChecked(self.store.get_setting("sync_paused", "0") == "1")
+        self.act_pause = act_pause
+        m_set.addAction(act_pause)
+        m_set.addSeparator()
+        m_set.addAction(self._action("退出", self.close, "Ctrl+Q"))
 
         m_help = bar.addMenu("帮助")
         m_help.addAction(self._action("快捷键与搜索语法…", self.show_shortcuts, "F1"))
         m_help.addAction(self._action(f"关于 {APP_NAME}…", self.show_about))
+
+        # 原「邮件」菜单整段删了，但那些快捷键要留着：
+        # 动作只要用 self.addAction 挂到窗口上，不进菜单也能按键触发。
+        for act in (
+            self._action("写邮件", self.compose, "Ctrl+N"),
+            self._action("回复", lambda: self.reply(False), "Ctrl+R"),
+            self._action("回复全部", lambda: self.reply(True), "Ctrl+Shift+R"),
+            self._action("转发", self.forward, "Ctrl+Shift+F"),
+            self._action("标为未读", self.mark_unread, "Ctrl+U"),
+            self._action("添加/取消星标", self.toggle_star, "S"),
+            self._action("归档", self.archive_current, "E"),
+            self._action("删除", self.delete_current, "Del"),
+            self._action("下一封", lambda: self.jump_mail(1), "J"),
+            self._action("上一封", lambda: self.jump_mail(-1), "K"),
+            self._action("快速回复发送", self.quick_reply, "Ctrl+Enter"),
+        ):
+            self.addAction(act)
 
     def _action(self, text: str, slot, shortcut: str | None = None) -> QAction:
         # 必须挂到窗口上：无父的 QAction 会被 Python 回收，菜单项凭空消失

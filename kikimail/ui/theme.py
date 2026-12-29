@@ -416,6 +416,17 @@ def stylesheet(p: dict) -> str:
     QMenuBar {{ background: {p['panel']}; border-bottom: 1px solid {p['border']}; }}
     QMenuBar::item {{ padding: 5px 10px; background: transparent; }}
     QMenuBar::item:selected {{ background: {p['hover']}; }}
+    /* 主窗口顶条中间那排菜单：一排圆角胶囊，容器底由 TitleBar 自己画 */
+    QMenuBar#menubar {{ background: transparent; padding: 0; border: 0; }}
+    QMenuBar#menubar::item {{
+        padding: 4px 15px;
+        margin: 0 1px;
+        border-radius: 13px;
+        background: transparent;
+        color: {p['text_mid']};
+    }}
+    QMenuBar#menubar::item:selected {{ background: {p['hover']}; color: {p['text']}; }}
+    QMenuBar#menubar::item:pressed {{ background: {p['hover']}; color: {p['text']}; }}
     QMenu {{
         background: {p['panel']};
         border: 1px solid {p['border_strong']};

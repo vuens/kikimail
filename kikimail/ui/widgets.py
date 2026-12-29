@@ -1271,43 +1271,39 @@ class WindowButton(QToolButton):
 
 
 class TitleBar(QWidget):
-    """主窗口的自绘标题栏：图标 + 名称 + 最小化 / 最大化 / 关闭，颜色跟着主题走。
+    """主窗口顶部那条：中间一排圆角胶囊式菜单，右边最小化 / 最大化 / 关闭。
 
-    Windows 的原生标题栏不认应用自己的亮/暗主题，亮色界面头顶会挂一条深色条，
-    所以主窗口改成无边框，标题栏自己画；拖动交给 QWindow.startSystemMove()，
-    四边缩放交给窗口边上那几条透明抓取条（在 main_window 里创建）。
+    以前这条上是「图标 + 奇奇邮 KikiMail + 版本号」，用户要求去掉这行字，
+    只留功能本身；颜色跟着主题走。Windows 的原生标题栏不认应用自己的亮/暗主题，
+    所以主窗口是无边框的，拖动自己跟着鼠标挪，四边缩放交给窗口边上那几条透明抓取条。
     """
 
     HEIGHT = 42
 
-    def __init__(self, window, title: str, subtitle: str = "", parent=None):
+    def __init__(self, window, title: str = "", subtitle: str = "", parent=None):
         super().__init__(parent)
         self.win = window
         self.p: dict = {}
         self._dragging = False
         self._drag_offset = None
+        self.title = title            # 留着给「关于」之类用，已不显示
+        self.subtitle = subtitle
         self.setObjectName("titlebar")
         self.setFixedHeight(self.HEIGHT)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(14, 0, 6, 0)
-        lay.setSpacing(9)
+        lay.setContentsMargins(12, 0, 8, 0)
+        lay.setSpacing(8)
 
-        self.icon_label = QLabel(self)
-        self.icon_label.setPixmap(app_icon(20).pixmap(20, 20))
-        self.icon_label.setFixedSize(20, 20)
-        self.icon_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        lay.addWidget(self.icon_label)
-
-        self.title_label = QLabel(title, self)
-        self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        lay.addWidget(self.title_label)
-
-        self.sub_label = QLabel(subtitle, self)
-        self.sub_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        lay.addWidget(self.sub_label)
-
+        # 菜单靠左排，右边弹簧把窗控挤到最右；整条空白都能拖动窗口
+        self.menu_slot = QWidget(self)
+        self.menu_slot.setObjectName("menucap")
+        self.menu_slot.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.menu_lay = QHBoxLayout(self.menu_slot)
+        self.menu_lay.setContentsMargins(4, 2, 4, 2)
+        self.menu_lay.setSpacing(0)
+        lay.addWidget(self.menu_slot, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         lay.addStretch(1)
 
         self.btn_min = WindowButton("min", "最小化", self)
@@ -1321,11 +1317,16 @@ class TitleBar(QWidget):
         self.btn_max.clicked.connect(self.win.toggle_max_restore)
         self.btn_close.clicked.connect(self.win.close)
 
+    def set_menu(self, menu_bar):
+        """把 QMenuBar 塞进中间那个胶囊里（调用后 menu_bar 由本控件接管）"""
+        self.menu_lay.addWidget(menu_bar, 0, Qt.AlignmentFlag.AlignCenter)
+        menu_bar.setFixedHeight(30)
+
     # ---- 主题 ----
     def apply_palette(self, palette: dict):
         self.p = palette
         self.setStyleSheet(
-            "QWidget#titlebar { background: %(panel)s; border-bottom: 1px solid %(border)s; }"
+            "QWidget#titlebar { background: %(panel)s; }"
             "QToolButton { border: 0; border-radius: 6px; background: transparent;"
             " color: %(text_sub)s; font-size: 13px; }"
             "QToolButton:hover { background: %(hover)s; color: %(text)s; }"
@@ -1338,12 +1339,11 @@ class TitleBar(QWidget):
                 "text_sub": palette["text_sub"],
             }
         )
+        # 胶囊底：比面板亮/暗一点点，让「一排菜单」看着是一整个控件
+        self.menu_slot.setStyleSheet(
+            "QWidget#menucap { background: %s; border-radius: 15px; }" % palette["panel_alt"])
         for btn in (self.btn_min, self.btn_max, self.btn_close):
             btn.set_colors(palette["text_sub"], palette["hover"])
-        self.title_label.setStyleSheet(
-            "color: %s; font-size: 13px; font-weight: 600; padding-left: 2px;" % palette["text"])
-        self.sub_label.setStyleSheet(
-            "color: %s; font-size: 12px; padding-bottom: 1px;" % palette["text_sub"])
 
     def sync_max(self, maxed: bool):
         self.btn_max.kind = "restore" if maxed else "max"
