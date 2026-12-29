@@ -147,8 +147,9 @@ input::placeholder { color: var(--text-sub); }
 
 /* 阅读区右上角：展开 / 关闭右侧栏（浮在窗控左边，跟着窗口走） */
 .wpanel {
-  position: absolute; top: 6px; right: 148px;
-  width: 26px; height: 22px;
+  /* 高度和 top 都跟窗控那三个按钮取齐（26px / 6px），右边让出它们的位置 */
+  position: absolute; top: 6px; right: 120px;
+  width: 28px; height: 26px;
   display: flex; align-items: center; justify-content: center;
   border: 0; background: transparent; color: var(--text-sub);
   border-radius: 6px; cursor: pointer;
@@ -162,6 +163,9 @@ body.reader-off .app { grid-template-columns: var(--sw, 262px) minmax(300px, 1fr
 body.reader-off #vsB { display: none; }
 body.reader-off #vsA { left: var(--sw, 262px); }
 body.reader-off .rhead { padding-right: 172px; }
+/* 收起右侧栏后列表列吃满右边，顶栏得给窗控 + 开合按钮腾出位置，
+   否则「聚合：按发件人」会被最小化/关闭那三个按钮压住（用户指出的） */
+body.reader-off .topbar { padding-right: 156px; }
 
 /* 三栏：都是整块平面，中间只用竖线分 */
 /* 普通版是「一整块平面 + 1px 竖线分栏」，不是三张圆角卡片：
