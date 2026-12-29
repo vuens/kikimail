@@ -1123,6 +1123,45 @@ class MainWindow(QMainWindow):
         self._split_anim = anim
         anim.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
 
+    def _shrink_pane(self, panel, keep_min: int, done=None):
+        """把某一栏横向收到 0 再隐藏。
+
+        不能用 _animate_split：QSplitter.setSizes 会被栏里控件的最小宽夹住（侧栏夹在
+        124、读信栏夹在 340），收一半就卡住、动画结束那一下整块跳没。这里改成给这一栏
+        下固定宽（setFixedWidth 同时压 min 和 max），内容跟着被裁掉，才是真的滑收。
+        """
+        start = int(panel.width())
+        if start <= 2:
+            if done is not None:
+                done()
+            return
+        old = getattr(self, "_pane_anim", None)
+        if old is not None:
+            try:
+                old.stop()
+            except RuntimeError:
+                pass
+        panel.setFixedWidth(start)
+
+        def _step(v):
+            panel.setFixedWidth(max(0, int(round(float(v)))))
+
+        def _finish():
+            panel.setMinimumWidth(keep_min)
+            panel.setMaximumWidth(16777215)
+            if done is not None:
+                done()
+
+        anim = QVariantAnimation(self)
+        anim.setDuration(220)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim.setStartValue(float(start))
+        anim.setEndValue(0.0)
+        anim.valueChanged.connect(_step)
+        anim.finished.connect(_finish)
+        self._pane_anim = anim
+        anim.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+
     def _restore_split_proportion(self, saved):
         """滑完以后按折叠前记下的三栏比例把宽度重新分一次。
 
@@ -1163,7 +1202,12 @@ class MainWindow(QMainWindow):
                 self._reader_ratio = list(getattr(self, "_split_ratio", []))
             target = list(sizes)
             target[2] = 0
-            self._animate_split(target, lambda: panel.setVisible(False))
+
+            def _reader_hide():
+                panel.setVisible(False)
+                panel.setMinimumWidth(360)
+
+            self._shrink_pane(panel, 360, _reader_hide)
         self.store.set_setting("reader_off", "0" if show else "1")
         self._sync_reader_toggle(off=not show)
 
@@ -1222,7 +1266,12 @@ class MainWindow(QMainWindow):
                 self._side_ratio = list(getattr(self, "_split_ratio", []))
             target = list(sizes)
             target[0] = 0
-            self._animate_split(target, lambda: panel.setVisible(False))
+
+            def _side_hide():
+                panel.setVisible(False)
+                panel.setMinimumWidth(212)
+
+            self._shrink_pane(panel, 212, _side_hide)
         self.store.set_setting("side_off", "0" if show else "1")
         self._sync_side_toggle(off=not show)
 
@@ -2862,8 +2911,9 @@ class MainWindow(QMainWindow):
     def _list_slide_swap(self, fn, forward: bool = True):
         """列表换内容（主列表 ⇄ 聚合二级列表）时做一次过渡：
 
-        先把当前列表抓成一张快照盖在上面，切换完让快照淡出并顺带横移一点，
-        新内容就从底下露出来。不改动列表自身的绘制，所以不影响选中行、滚动条。
+        旧列表先抓成快照盖着，切换完快照朝左滑走淡出；新列表再抓一张从右边滑进来
+        淡入，「点开聚合行 → 二级列表弹出」这个过程才看得见。两张快照都是
+        透明鼠标穿透的临时层，动画一结束就删，不影响选中行、滚动条和点击。
         """
         view = self.list
         vp = view.viewport()
@@ -2885,19 +2935,51 @@ class MainWindow(QMainWindow):
         fn()                                    # 真正的数据切换
         overlay.setGeometry(0, 0, vp.width(), vp.height())
 
+        # 新内容也抓一张，从反方向滑进来
+        fresh = QLabel(vp)
+        fresh.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        fresh.setStyleSheet("background: transparent;")
+        try:
+            fresh.setPixmap(vp.grab())
+        except Exception:
+            fresh.deleteLater()
+            fresh = None
+        if fresh is not None:
+            fresh.setGeometry(0, 0, vp.width(), vp.height())
+            fresh.show()
+            fresh.raise_()
+            fresh_effect = QGraphicsOpacityEffect(fresh)
+            fresh.setGraphicsEffect(fresh_effect)
+
+        dur = 220
         fade = QPropertyAnimation(effect, b"opacity", self)
-        fade.setDuration(180)
+        fade.setDuration(dur)
         fade.setStartValue(1.0)
         fade.setEndValue(0.0)
         fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         slide = QPropertyAnimation(overlay, b"pos", self)
-        slide.setDuration(180)
+        slide.setDuration(dur)
         slide.setStartValue(QPoint(0, 0))
-        slide.setEndValue(QPoint(-16 if forward else 16, 0))
+        slide.setEndValue(QPoint(-30 if forward else 30, 0))
         slide.setEasingCurve(QEasingCurve.Type.OutCubic)
         fade.finished.connect(overlay.deleteLater)
         fade.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
         slide.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+
+        if fresh is not None:
+            fin = QPropertyAnimation(fresh_effect, b"opacity", self)
+            fin.setDuration(dur)
+            fin.setStartValue(0.0)
+            fin.setEndValue(1.0)
+            fin.setEasingCurve(QEasingCurve.Type.OutCubic)
+            run = QPropertyAnimation(fresh, b"pos", self)
+            run.setDuration(dur)
+            run.setStartValue(QPoint(30 if forward else -30, 0))
+            run.setEndValue(QPoint(0, 0))
+            run.setEasingCurve(QEasingCurve.Type.OutCubic)
+            fin.finished.connect(fresh.deleteLater)
+            fin.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+            run.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
 
     def open_group(self, row: dict, select_id: int | None = None) -> bool:
         """点聚合行：进二级列表。返回 True 表示已经接管这次点击。"""
