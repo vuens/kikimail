@@ -490,6 +490,11 @@ class MainWindow(QMainWindow):
         # 侧栏左下角：账户 / 设置 / 帮助 三个图标（原来顶部那条菜单挪下来的），
         # 菜单往上弹；「＋ 账户」并进账户菜单的「添加账户…」
         # 第四颗是收起左侧栏，跟右上角那颗「右侧栏开合」对称
+        # 图标区上方加一条细分隔线，把它跟上面的账号列表隔开
+        foot_sep = QFrame()
+        foot_sep.setFrameShape(QFrame.Shape.HLine)
+        foot_sep.setObjectName("hline")
+        lay.addWidget(foot_sep)
         bottom = QHBoxLayout()
         bottom.setSpacing(4)
         self.btn_foot_acct = self._foot_btn("person", "账户")
@@ -3337,13 +3342,13 @@ class MainWindow(QMainWindow):
     def _build_mail_menu(self, row: dict) -> QMenu:
         """列表右键菜单的内容（单独拆出来，冒烟和截图才好复用）。"""
         menu = QMenu(self)
+        # 标为已读 / 标为未读 放最顶，两条都常驻（不按当前状态只留一条）
+        menu.addAction(self._action("标为已读", lambda *_: self.mark_current_read()))
+        menu.addAction(self._action("标为未读", lambda *_: self.mark_unread()))
+        menu.addSeparator()
         menu.addAction(self._action("回复", lambda *_: self.reply(False)))
         menu.addAction(self._action("回复全部", lambda *_: self.reply(True)))
         menu.addAction(self._action("转发", lambda *_: self.forward()))
-        menu.addSeparator()
-        unseen = not int(row.get("seen") or 0)
-        menu.addAction(self._action("标为已读", lambda *_: self.mark_current_read()))
-        menu.addAction(self._action("标为未读", lambda *_: self.mark_unread()))
         menu.addAction(self._action("星标切换", lambda *_: self.toggle_star()))
         snooze = menu.addMenu("稍后处理")
         now = time.time()
