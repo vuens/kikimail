@@ -714,7 +714,7 @@ class MessageDelegate(QStyledItemDelegate):
         labels = [x for x in (row.get("labels") or "").split(",") if x]
         label_text = " ".join(f"#{x}" for x in labels[:2])
         text = prefix + subject + (("   " + label_text) if label_text else "")
-        sub_right = line1.right() - (badge_w + 8 if badge_w else 0)
+        sub_right = line1.right()
         sub_rect = QRect(cursor, line1.top(), max(40, sub_right - cursor), line1.height())
         painter.setFont(f_subject)
         painter.setPen(QColor(p["text"] if unseen else p["text_mid"]))
@@ -722,15 +722,6 @@ class MessageDelegate(QStyledItemDelegate):
         painter.drawText(sub_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                          fm_sub.elidedText(text, Qt.TextElideMode.ElideRight, sub_rect.width()))
 
-        if badge_w:
-            bx = line1.right() - badge_w
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(p["accent"]))
-            painter.drawRoundedRect(QRectF(bx, line1.top() + 3, badge_w, 16), 8, 8)
-            painter.setFont(f_badge)
-            painter.setPen(QColor("#ffffff"))
-            painter.drawText(QRect(int(bx), line1.top() + 3, int(badge_w), 16),
-                             int(Qt.AlignmentFlag.AlignCenter), badge_text)
 
         # ---------- 第二行：摘要（左）+ 所属邮箱（跨账户）+ 日期（右）
         date_text = fmt_date(int(row.get("date_ts") or 0))
@@ -741,7 +732,18 @@ class MessageDelegate(QStyledItemDelegate):
         painter.drawText(QRect(right - date_w, r.top() + 39, date_w, 20),
                          int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), date_text)
 
-        snip_right = right - date_w - 10
+        if badge_w:
+            # 聚合篇数：灰底放在日期左边（跟 RS 版一致），不再压在标题行最右
+            bx = right - date_w - 8 - badge_w
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(p["border"]))
+            painter.drawRoundedRect(QRectF(bx, r.top() + 41, badge_w, 16), 8, 8)
+            painter.setFont(f_badge)
+            painter.setPen(QColor(p["text_sub"]))
+            painter.drawText(QRect(int(bx), r.top() + 41, int(badge_w), 16),
+                             int(Qt.AlignmentFlag.AlignCenter), badge_text)
+
+        snip_right = right - date_w - 10 - (badge_w + 8 if badge_w else 0)
         email = (row.get("account_email") or "") if self.show_account else ""
         if email:
             f_mail = QFont(base)

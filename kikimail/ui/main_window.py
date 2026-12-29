@@ -5124,6 +5124,10 @@ class MainWindow(QMainWindow):
         if changed["any"]:
             self.reload_messages()
             self.sync_account(int(account_id))
+            # 设置里跟读信有关的开关（「自动加载正文图片」「邮件字号」）改完，
+            # 当前这封要立刻重画——不然得手动切走再点回来才看得到效果
+            if self.current_row:
+                self.on_mail_selected(self.current_row)
 
     def manage_rules(self):
         dlg = RulesDialog(self.store, self)
