@@ -177,7 +177,6 @@ input::placeholder { color: var(--text-sub); }
   min-width: 0;
   border-left: 0;
 }
-
 .listcol, .reader {
   display: flex;
   flex-direction: column;
@@ -350,11 +349,25 @@ input::placeholder { color: var(--text-sub); }
 
 .sidefoot {
   display: flex;
-  gap: 6px;
+  gap: 4px;
   padding-top: 6px;
   border-top: 1px solid var(--border);
 }
-.sidefoot button { flex: 1; }
+/* 底部三个图标按钮：账户 / 设置 / 帮助，各占三分之一宽 */
+.sidefoot .mico {
+  flex: 1 1 0;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-sub);
+  cursor: default;
+}
+.sidefoot .mico:hover { background: var(--hover); color: var(--text); }
+.sidefoot .mico.on { background: var(--accent-soft); color: var(--accent); }
 
 /* ---------------------------------------------------------------- 列表 */
 .topbar {
@@ -486,7 +499,11 @@ input::placeholder { color: var(--text-sub); }
 .empty { color: var(--text-sub); padding: 24px; text-align: center; }
 
 /* ---------------------------------------------------------------- 读信页 */
+/* 右侧留出窗控的位置：最小化/最大化/关闭现在浮在阅读区右上角 */
 .rhead { padding: 14px 18px 10px; }
+@media (min-width: 900px) {
+  .rhead { padding-right: 118px; }
+}
 .rhead h1 {
   font-size: 16px;
   word-break: break-word;
@@ -993,54 +1010,36 @@ body { background: transparent; }
   box-sizing: border-box;
 }
 
-/* 顶部条：中间居中一排胶囊菜单，右侧是最小化/最大化/关闭 */
-.menubar {
-  position: relative;
-  flex: 0 0 46px;
-  display: flex;
-  align-items: center;
-  padding: 0 10px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--border);
-  -webkit-user-select: none;
-  user-select: none;
+/* 窗口顶部不再有菜单条：只留一条很窄的拖拽带，窗控浮在右上角，
+   三栏（连侧栏的 Logo、写邮件）直接顶到窗口上沿 */
+.topstrip {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 8px;
+  z-index: 40;
+  pointer-events: none;
 }
-.mtabs {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 999px;
-  background: var(--panel-alt);
+.topstrip::before {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  height: 7px;
+  pointer-events: auto;
 }
-.menubar .mitem {
-  padding: 5px 16px;
-  border-radius: 999px;
-  font-size: 13px;
-  color: var(--text-mid);
-  cursor: default;
-  transition: background .12s, color .12s;
+.wctrl {
+  position: absolute;
+  top: 6px; right: 8px;
+  display: flex; gap: 2px;
+  z-index: 41;
+  pointer-events: auto;
 }
-.menubar .mitem:hover { color: var(--text); }
-.menubar .mitem.on, .menubar .mitem.active { background: var(--hover); color: var(--text); }
-.menubar .mstatus {
-  flex: 1;
-  padding-right: 12px;
-  text-align: right;
-  color: var(--text-sub);
-  font-size: 11.5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.wctrl { display: flex; gap: 2px; }
 .wctrl button {
   width: 34px;
-  height: 28px;
+  height: 26px;
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--text-mid);
+  color: var(--text-sub);
   font-size: 12px;
   line-height: 1;
 }

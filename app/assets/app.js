@@ -3945,7 +3945,7 @@ async function syncAllFolders() {
     toast(`正在收取 ${f.display || f.name}…`);
     try {
       const r = await api('sync_folder', { folderId: Number(f.id) });
-      if (r) $('mStatus').textContent = `${f.display || f.name}：${r}`;
+      if (r) { const ms = $('mStatus'); if (ms) ms.textContent = `${f.display || f.name}：${r}`; }
     } catch (e) {
       toast(`${f.display || f.name} 收取失败：${e}`);
     }
@@ -3960,7 +3960,7 @@ let menuOpen = null;
 
 function hideMenu() {
   document.getElementById('mDrop')?.remove();
-  document.querySelectorAll('.menubar .mitem.on').forEach((x) => x.classList.remove('on'));
+  document.querySelectorAll('.sidefoot .mico.on').forEach((x) => x.classList.remove('on'));
   menuOpen = null;
 }
 
@@ -4037,8 +4037,14 @@ function showMenu(name, anchorEl) {
   fillMenu(d, defs);
   document.body.appendChild(d);
   const r = anchorEl.getBoundingClientRect();
-  d.style.left = `${Math.max(6, Math.min(r.left, window.innerWidth - d.offsetWidth - 8))}px`;
-  d.style.top = `${r.bottom + 3}px`;
+  const w = d.offsetWidth;
+  const h = d.offsetHeight;
+  // 入口在侧栏底部，菜单要往上弹，否则整块掉到窗口外面看不见
+  const up = r.top + r.height / 2 > window.innerHeight / 2;
+  const left = Math.max(6, Math.min(r.left, window.innerWidth - w - 8));
+  const top = up ? Math.max(6, r.top - h - 4) : r.bottom + 3;
+  d.style.left = `${left}px`;
+  d.style.top = `${top}px`;
   anchorEl.classList.add('on');
   menuOpen = name;
 }
@@ -4046,7 +4052,8 @@ function showMenu(name, anchorEl) {
 /* ------------------------------------------------- 状态栏 / 选择 / 正文图片 */
 function toast(text) {
   const t = String(text ?? '');
-  $('mStatus').textContent = t;
+  const ms = $('mStatus');
+  if (ms) ms.textContent = t;
   $('listSub').textContent = t;
   const sb = $('sbLeft');
   if (sb) sb.textContent = t || '就绪';
@@ -5657,7 +5664,8 @@ async function saveAccEdit() {
 
 /* ------------------------------------------------------------- 绑定 */
 function bindExtra() {
-  document.querySelectorAll('.menubar .mitem').forEach((el) => {
+  // 三个菜单入口现在挂在侧栏底部，是三个图标按钮
+  document.querySelectorAll('.sidefoot .mico').forEach((el) => {
     el.addEventListener('click', (e) => {
       e.stopPropagation();
       const name = el.dataset.menu;
@@ -5669,7 +5677,7 @@ function bindExtra() {
     });
   });
   document.addEventListener('click', (e) => {
-    if (!e.target.closest?.('#mDrop') && !e.target.closest?.('.menubar')) hideMenu();
+    if (!e.target.closest?.('#mDrop') && !e.target.closest?.('.mico')) hideMenu();
   });
   window.addEventListener('blur', hideMenu);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideMenu(); });
@@ -5866,11 +5874,12 @@ function bindWinControls() {
   $('wMin')?.addEventListener('click', () => { w?.minimize?.(); });
   $('wMax')?.addEventListener('click', toggle);
   $('wClose')?.addEventListener('click', () => { w?.close?.(); });
-  // 顶部条空白处双击 = 最大化/还原（跟普通标题栏一样）
-  $('menubar')?.addEventListener('dblclick', (e) => {
-    if (e.target.closest('.mitem') || e.target.closest('.wctrl')) return;
+  // 顶部拖拽带（以及侧栏 Logo 那一条）双击 = 最大化/还原，跟普通标题栏一样
+  const dblTargets = [$('.topstrip'), $('.side .brand')].filter(Boolean);
+  dblTargets.forEach((el) => el.addEventListener('dblclick', (e) => {
+    if (e.target.closest('.mico') || e.target.closest('.wctrl')) return;
     toggle();
-  });
+  }));
   try { w?.onResized?.(() => { syncMaxState().catch(() => {}); }); } catch {}
   syncMaxState().catch(() => {});
 }
