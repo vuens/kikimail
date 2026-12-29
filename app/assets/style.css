@@ -17,7 +17,7 @@ body.dark[data-variant="rose"] { --accent: #f06a98; --accent-dark: #f78fb2; --ac
   --panel: #ffffff;
   --panel-alt: #f6f8fc;
   --hover: #f2f6ff;
-  
+  --border: #e2e8f2;
   --line-soft: #eef2f9;
   --border-strong: #cfd8e6;
   /* 窗口最外圈那道描边：比 --border 更淡，只用来让窗口跟桌面分得开，
@@ -46,7 +46,7 @@ body.dark {
   --panel: #1f232c;
   --panel-alt: #252a34;
   --hover: #2b313d;
-  
+  --border: #2e3542;
   --line-soft: #2a2f3b;
   --border-strong: #3b4352;
   --edge: rgba(255, 255, 255, 0.08);

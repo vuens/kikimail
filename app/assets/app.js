@@ -2560,6 +2560,10 @@ async function openContextMenu(ev, row) {
     }]];
 
   const items = [];
+  // 标为已读 / 标为未读：两条都常驻，放在菜单最顶端（不按当前状态只留一条）
+  items.push(['标为已读', () => setSeen(true)]);
+  items.push(['标为未读', () => setSeen(false)]);
+  items.push('-');
   if (many) {
     items.push(['展开这一组', () => {
       const cur = currentRows().find((x) => Number(x.id) === Number(row.id));
@@ -2584,8 +2588,6 @@ async function openContextMenu(ev, row) {
     });
   }]);
   items.push(['转发', () => forwardMail(row)]);
-  items.push('-');
-  items.push([row.seen ? '标为未读' : '标为已读', () => setSeen(!row.seen)]);
   items.push([row.flagged ? '取消星标' : '加星标', () => setFlag(!row.flagged)]);
   items.push('-');
   items.push(['稍后处理', [
