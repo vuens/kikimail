@@ -4570,8 +4570,10 @@ function initColSplits() {
   const clamp = () => {
     const w = colWidths();
     const total = app.clientWidth;
-    const sw = Math.max(180, Math.min(Math.min(460, total - 640), w.sw));
-    const lw = Math.max(300, Math.min(Math.max(340, total - sw - 320), w.lw));
+    // 侧栏收起时它的宽度不参与夹取，剩下的宽度按 lw 分
+    const sideOff = document.body.classList.contains('side-off');
+    const sw = sideOff ? w.sw : Math.max(180, Math.min(Math.min(460, total - 640), w.sw));
+    const lw = Math.max(300, Math.min(Math.max(340, total - (sideOff ? 0 : sw) - 320), w.lw));
     if (Math.abs(sw - w.sw) > 0.5 || Math.abs(lw - w.lw) > 0.5) setColWidths({ sw, lw });
   };
   clamp();
@@ -5775,8 +5777,9 @@ async function saveAccEdit() {
 
 /* ------------------------------------------------------------- 绑定 */
 function bindExtra() {
-  // 三个菜单入口现在挂在侧栏底部，是三个图标按钮
+  // 三个菜单入口现在挂在侧栏底部，是三个图标按钮（第四颗「侧栏开合」不弹菜单，单独绑）
   document.querySelectorAll('.sidefoot .mico').forEach((el) => {
+    if (el.dataset.menu === 'side') return;
     el.addEventListener('click', (e) => {
       e.stopPropagation();
       const name = el.dataset.menu;
@@ -5792,6 +5795,31 @@ function bindExtra() {
   });
   window.addEventListener('blur', hideMenu);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideMenu(); });
+
+  /* 侧栏底部第四颗 + 左下角浮起那颗：收起 / 展开左侧栏，状态记在本地 */
+  const applySideOff = (off) => document.body.classList.toggle('side-off', !!off);
+  applySideOff(localStorage.getItem('kmrs.sideOff') === '1');
+  const syncSideTitle = () => {
+    const off = document.body.classList.contains('side-off');
+    document.querySelectorAll('.sidefoot .mico-side').forEach((b) => {
+      b.title = off ? '展开左侧栏' : '收起左侧栏';
+    });
+    const o = $('btnSideOpen');
+    if (o) o.title = off ? '展开左侧栏' : '收起左侧栏';
+  };
+  const toggleSide = () => {
+    const off = !document.body.classList.contains('side-off');
+    applySideOff(off);
+    try { localStorage.setItem('kmrs.sideOff', off ? '1' : '0'); } catch {}
+    syncSideTitle();
+    // 栏宽得按新模式再夹一次（收起时 sw 不再参与）
+    try { window.dispatchEvent(new Event('resize')); } catch {}
+  };
+  syncSideTitle();
+  document.querySelectorAll('.sidefoot .mico-side').forEach((el) => {
+    el.addEventListener('click', (e) => { e.stopPropagation(); toggleSide(); });
+  });
+  $('btnSideOpen')?.addEventListener('click', (e) => { e.stopPropagation(); toggleSide(); });
 
   // 附件中心
   $('lkClose').addEventListener('click', () => { $('linkDlg').hidden = true; });

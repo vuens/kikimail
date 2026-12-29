@@ -153,8 +153,9 @@ input::placeholder { color: var(--text-sub); }
 
 /* 阅读区右上角：展开 / 关闭右侧栏（浮在窗控左边，跟着窗口走） */
 .wpanel {
-  /* 高度和 top 都跟窗控那三个按钮取齐（26px / 6px），右边让出它们的位置 */
-  position: absolute; top: 6px; right: 120px;
+  /* 中线必须和下面那行「收取 / 搜索框 / 聚合」对齐：那行内容 32px 高、中心在 27px，
+     这颗 26px 高，所以 top = 27 - 13 = 13 */
+  position: absolute; top: 13px; right: 120px;
   width: 28px; height: 26px;
   display: flex; align-items: center; justify-content: center;
   border: 0; background: transparent; color: var(--text-sub);
@@ -172,6 +173,33 @@ body.reader-off .rhead { padding-right: 172px; }
 /* 收起右侧栏后列表列吃满右边，顶栏得给窗控 + 开合按钮腾出位置，
    否则「聚合：按发件人」会被最小化/关闭那三个按钮压住（用户指出的） */
 body.reader-off .topbar { padding-right: 156px; }
+
+/* 收起左侧栏（侧栏底部第四颗按钮）：整列让掉，列表列顶到窗口左边，两侧都收就是单栏 */
+body.side-off .side { display: none; }
+body.side-off .app { grid-template-columns: var(--lw, 520px) minmax(300px, 1fr); }
+body.side-off.reader-off .app { grid-template-columns: minmax(300px, 1fr); }
+body.side-off #vsA { display: none; }
+body.side-off #vsB { left: var(--lw, 520px); }
+body.side-off .listcol { border-left: 0; }
+body.side-off .spanel { display: flex; }
+
+/* 侧栏收起后：浮在窗口左下角的「展开左侧栏」，不然收起来就点不回来了 */
+.spanel {
+  position: absolute;
+  left: 10px; bottom: 10px;
+  width: 28px; height: 28px;
+  display: none;
+  align-items: center; justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text-sub);
+  cursor: pointer;
+  z-index: 42;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+}
+.spanel:hover { background: var(--hover); color: var(--text); }
+.spanel svg { width: 15px; height: 15px; }
 
 /* 三栏：都是整块平面，中间只用竖线分 */
 /* 普通版是「一整块平面 + 1px 竖线分栏」，不是三张圆角卡片：
@@ -431,6 +459,16 @@ body.reader-off .topbar { padding-right: 156px; }
   padding: 10px 12px 8px;
 }
 .topbar input { flex: 1; min-width: 0; }
+/* 顶栏这一行三样（收取 / 搜索框 / 聚合）统一 32px 高，中线落在 27px；
+   右上那四个按钮（右栏开合 + 最小化 + 最大化 + 关闭）按同一条中线摆 —— 用户要求整行对齐 */
+.topbar .ghost {
+  height: 32px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.topbar #search { height: 32px; padding: 0 10px; }
 
 .listhead {
   display: flex;
@@ -1091,7 +1129,8 @@ body { background: transparent; }
 }
 .wctrl {
   position: absolute;
-  top: 6px; right: 8px;
+  /* 13px + 26px 高 = 中心 27px，跟列表列顶栏那行的中线对齐（用户要求：四个按钮和搜索框一行、上下居中） */
+  top: 13px; right: 8px;
   display: flex; gap: 2px;
   z-index: 41;
   pointer-events: auto;

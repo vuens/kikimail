@@ -25,7 +25,7 @@
   <aside class="side">
     <div class="brand" data-tauri-drag-region>
       <span class="logo">K<i>RS</i></span>
-      <div class="brandtext"><b>KikiMail</b><small id="ver">RS 1.3.3</small></div>
+      <div class="brandtext"><b>KikiMail</b><small id="ver">RS 1.3.4</small></div>
     </div>
     <button class="primary wide" id="btnCompose">＋ 写邮件</button>
 
@@ -41,6 +41,10 @@
       </button>
       <button class="mico" data-menu="help" title="帮助" aria-label="帮助">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.3 9.2a2.8 2.8 0 1 1 4.2 2.6c-.9.6-1.5 1-1.5 1.9"/><circle cx="12" cy="17.2" r="0.9" fill="currentColor" stroke="none"/></svg>
+      </button>
+      <!-- 第四个：收起 / 展开左侧栏（跟右上角那颗「右侧栏开合」对称） -->
+      <button class="mico mico-side" data-menu="side" title="收起左侧栏" aria-label="收起左侧栏">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg>
       </button>
     </div>
   </aside>
@@ -97,6 +101,10 @@
   <!-- 两条竖直分界线：按住拖就能改栏宽，双击恢复默认 -->
   <div class="vsplit" id="vsA" data-key="sw" title="拖动调整侧栏宽度，双击恢复"></div>
   <div class="vsplit" id="vsB" data-key="lw" title="拖动调整列表宽度，双击恢复"></div>
+  <!-- 左侧栏收起后，这颗浮在窗口左下角（跟列表第一行不打架，压一点点行尾），点它展开侧栏 -->
+  <button class="spanel" id="btnSideOpen" title="展开左侧栏">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.6"/><path d="M6 2.6v10.8"/></svg>
+  </button>
 </div>
 <!-- 底部状态栏：左边是刚才干了什么，右边是库里的总量 + 版本（跟普通版一条）
      放在 .app 外面，才能整窗通栏 -->
