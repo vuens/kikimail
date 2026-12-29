@@ -449,7 +449,7 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
 .acc .accmore { flex: none; color: var(--text-sub); padding: 0 2px; border-radius: 4px; }
 .acc .accmore:hover { color: var(--text); background: var(--border); }
 /* 账户行右端的星标：常用（置顶）的账户是金色实心，其余淡淡一条，悬停变亮 */
-.acc .accstar { flex: none; color: var(--text-sub); opacity: .45; font-size: 12px; line-height: 1; }
+.acc .accstar { flex: none; color: var(--text-sub); opacity: .45; font-size: 18px; line-height: 1; }
 .acc .accstar.on { color: #f0b429; opacity: 1; }
 .acc:hover .accstar { opacity: .9; }
 
