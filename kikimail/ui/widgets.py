@@ -684,21 +684,15 @@ class MessageDelegate(QStyledItemDelegate):
 
         cursor = line1.left() + sender_w + 8
 
+        # 聚合行的「篇数」角标：放整行最右，跟日期同一水平线，不挤在发件人后面
         count = int(row.get("count") or 1)
-        if count > 1:
-            badge_text = "99+" if count > 99 else str(count)
-            f_badge = QFont(base)
-            f_badge.setPointSizeF(max(6.8, base.pointSizeF() * 0.78))
+        badge_text = "" if count <= 1 else ("99+" if count > 99 else str(count))
+        badge_w = 0
+        f_badge = QFont(base)
+        f_badge.setPointSizeF(max(6.8, base.pointSizeF() * 0.78))
+        if badge_text:
             fm_b = QFontMetrics(f_badge)
-            badge_w = max(22, fm_b.horizontalAdvance(badge_text) + 12)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(p["border"]))
-            painter.drawRoundedRect(QRectF(cursor, line1.top() + 3, badge_w, 16), 8, 8)
-            painter.setFont(f_badge)
-            painter.setPen(QColor(p["text_mid"]))
-            painter.drawText(QRect(cursor, line1.top() + 3, badge_w, 16),
-                             int(Qt.AlignmentFlag.AlignCenter), badge_text)
-            cursor += badge_w + 8
+            badge_w = max(24, fm_b.horizontalAdvance(badge_text) + 14)
 
         if int(row.get("has_attachment") or 0):
             f_clip = QFont(base)
@@ -720,12 +714,23 @@ class MessageDelegate(QStyledItemDelegate):
         labels = [x for x in (row.get("labels") or "").split(",") if x]
         label_text = " ".join(f"#{x}" for x in labels[:2])
         text = prefix + subject + (("   " + label_text) if label_text else "")
-        sub_rect = QRect(cursor, line1.top(), max(40, line1.right() - cursor), line1.height())
+        sub_right = line1.right() - (badge_w + 8 if badge_w else 0)
+        sub_rect = QRect(cursor, line1.top(), max(40, sub_right - cursor), line1.height())
         painter.setFont(f_subject)
         painter.setPen(QColor(p["text"] if unseen else p["text_mid"]))
         fm_sub = QFontMetrics(f_subject)
         painter.drawText(sub_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                          fm_sub.elidedText(text, Qt.TextElideMode.ElideRight, sub_rect.width()))
+
+        if badge_w:
+            bx = line1.right() - badge_w
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(p["accent"]))
+            painter.drawRoundedRect(QRectF(bx, line1.top() + 3, badge_w, 16), 8, 8)
+            painter.setFont(f_badge)
+            painter.setPen(QColor("#ffffff"))
+            painter.drawText(QRect(int(bx), line1.top() + 3, int(badge_w), 16),
+                             int(Qt.AlignmentFlag.AlignCenter), badge_text)
 
         # ---------- 第二行：摘要（左）+ 所属邮箱（跨账户）+ 日期（右）
         date_text = fmt_date(int(row.get("date_ts") or 0))

@@ -11,17 +11,17 @@ import time
 from html import escape
 
 from PyQt6.QtCore import (
-    QAbstractAnimation, QEvent, QEasingCurve, QModelIndex, QPoint, QRect, QSize, Qt, QTimer,
-    QVariantAnimation,
+    QAbstractAnimation, QEasingCurve, QEvent, QModelIndex, QPoint, QPropertyAnimation, QRect, QSize,
+    Qt, QTimer, QVariantAnimation,
 )
 from PyQt6.QtGui import (
     QAction, QActionGroup, QColor, QFont, QFontMetrics, QGuiApplication, QKeySequence, QPalette,
 )
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
-    QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton,
-    QSizePolicy, QSplitter, QStatusBar, QSystemTrayIcon, QToolButton, QTreeWidget, QTreeWidgetItem,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QDialog, QFileDialog, QFrame, QGraphicsOpacityEffect,
+    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMenuBar,
+    QMessageBox, QPushButton, QSizePolicy, QSplitter, QStatusBar, QSystemTrayIcon, QToolButton,
+    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .. import autobackup, autostart, lock, threadview, translate, tts, urlsafe, winframe, workers
@@ -2035,7 +2035,7 @@ class MainWindow(QMainWindow):
         if not data or data[0] != "folder" or item.childCount() == 0:
             return
         want = not item.isExpanded()
-        item.setExpanded(want)
+        self._side_slide_swap(lambda: item.setExpanded(want), opening=want)
         if want:
             self._expanded_folders.add(int(data[1]))
         else:
@@ -2043,12 +2043,14 @@ class MainWindow(QMainWindow):
 
     def _on_account_clicked(self, account_id: int, was_expanded: bool):
         """账户名单击是两态开关：点开着的就合住，点合着的就展开（其余照旧收起）。"""
-        if was_expanded:
-            self.collapse_other_accounts(None, keep_open=False)
-            self._expanded_account = 0      # 0＝明确全收起，reload 时不自动展开
-        else:
-            self._expanded_account = account_id
-            self.collapse_other_accounts(account_id, keep_open=True)
+        def apply():
+            if was_expanded:
+                self.collapse_other_accounts(None, keep_open=False)
+                self._expanded_account = 0      # 0＝明确全收起，reload 时不自动展开
+            else:
+                self._expanded_account = account_id
+                self.collapse_other_accounts(account_id, keep_open=True)
+        self._side_slide_swap(apply, opening=not was_expanded)
 
     # ------------------------------------------------------------ 侧栏右键菜单
     def _sidebar_menu(self, pos):
@@ -2191,7 +2193,8 @@ class MainWindow(QMainWindow):
             item = self.tree.topLevelItem(i)
             data = item.data(0, Qt.ItemDataRole.UserRole)
             if data and data[0] == "view" and data[1] == view:
-                item.setExpanded(not item.isExpanded())
+                want = not item.isExpanded()
+                self._side_slide_swap(lambda: item.setExpanded(want), opening=want)
                 return
 
     # ------------------------------------------------------------ 侧栏动作
@@ -2813,6 +2816,89 @@ class MainWindow(QMainWindow):
         finally:
             self._suppress_group_open = False
 
+    def _side_slide_swap(self, fn, opening: bool = True):
+        """侧栏展开/收起时做一次纵向过渡。
+
+        QTreeWidget 自带的展开动画只有 100ms 上下，肉眼几乎就是一跳（实测展开后
+        20ms 就到位）。这里换成自己的做法：先把侧栏当前样子抓成快照盖住，执行真正
+        的收起/展开，再让快照顺着纵向滑走并淡出，新内容从快照底下露出来。快照层
+        透明鼠标穿透，所以动画期间的点击照样落在树上。
+        """
+        tree = self.tree
+        vp = tree.viewport()
+        try:
+            shot = vp.grab()
+        except Exception:
+            fn()
+            return
+        overlay = QLabel(vp)
+        overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        overlay.setStyleSheet("background: transparent;")
+        overlay.setPixmap(shot)
+        overlay.setGeometry(0, 0, vp.width(), vp.height())
+        overlay.show()
+        overlay.raise_()
+
+        effect = QGraphicsOpacityEffect(overlay)
+        overlay.setGraphicsEffect(effect)
+        fn()                                    # 真正的展开/收起
+        overlay.setGeometry(0, 0, vp.width(), vp.height())
+
+        fade = QPropertyAnimation(effect, b"opacity", self)
+        fade.setDuration(200)
+        fade.setStartValue(1.0)
+        fade.setEndValue(0.0)
+        fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        slide = QPropertyAnimation(overlay, b"pos", self)
+        slide.setDuration(200)
+        slide.setStartValue(QPoint(0, 0))
+        # 展开时快照往上滑走（像旧内容被顶上去），收起时往下滑走
+        slide.setEndValue(QPoint(0, -18 if opening else 18))
+        slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+        fade.finished.connect(overlay.deleteLater)
+        fade.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+        slide.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+
+    def _list_slide_swap(self, fn, forward: bool = True):
+        """列表换内容（主列表 ⇄ 聚合二级列表）时做一次过渡：
+
+        先把当前列表抓成一张快照盖在上面，切换完让快照淡出并顺带横移一点，
+        新内容就从底下露出来。不改动列表自身的绘制，所以不影响选中行、滚动条。
+        """
+        view = self.list
+        vp = view.viewport()
+        try:
+            shot = vp.grab()
+        except Exception:
+            fn()
+            return
+        overlay = QLabel(vp)
+        overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        overlay.setStyleSheet("background: transparent;")
+        overlay.setPixmap(shot)
+        overlay.setGeometry(0, 0, vp.width(), vp.height())
+        overlay.show()
+        overlay.raise_()
+
+        effect = QGraphicsOpacityEffect(overlay)
+        overlay.setGraphicsEffect(effect)
+        fn()                                    # 真正的数据切换
+        overlay.setGeometry(0, 0, vp.width(), vp.height())
+
+        fade = QPropertyAnimation(effect, b"opacity", self)
+        fade.setDuration(180)
+        fade.setStartValue(1.0)
+        fade.setEndValue(0.0)
+        fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        slide = QPropertyAnimation(overlay, b"pos", self)
+        slide.setDuration(180)
+        slide.setStartValue(QPoint(0, 0))
+        slide.setEndValue(QPoint(-16 if forward else 16, 0))
+        slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+        fade.finished.connect(overlay.deleteLater)
+        fade.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+        slide.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+
     def open_group(self, row: dict, select_id: int | None = None) -> bool:
         """点聚合行：进二级列表。返回 True 表示已经接管这次点击。"""
         ids = [int(x) for x in (row.get("ids") or [row.get("id")])]
@@ -2826,7 +2912,7 @@ class MainWindow(QMainWindow):
         self.btn_group_order.show()
         self.btn_group_more.show()
         self.listbar.hide()
-        self.reload_group_list(keep_id=select_id, select_first=True)
+        self._list_slide_swap(lambda: self.reload_group_list(keep_id=select_id, select_first=True))
         self.set_status(f"{self._group_open_title} · {len(ids)} 封")
         return True
 
@@ -2845,7 +2931,7 @@ class MainWindow(QMainWindow):
         back_id = int((self._group_open_row or {}).get("id") or 0)
         self._leave_group_silent()
         self._group_open_row = None
-        self.reload_messages(keep_id=back_id or None)
+        self._list_slide_swap(lambda: self.reload_messages(keep_id=back_id or None), forward=False)
 
     def reload_group_list(self, keep_id: int | None = None, select_first: bool = False):
         """二级列表的填充：跟主列表同一套行渲染，只是数据来源是这一组的 ids。"""
