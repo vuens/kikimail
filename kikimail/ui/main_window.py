@@ -295,8 +295,10 @@ class MainWindow(QMainWindow):
         self.mb.setObjectName("menubar")
         self.mb.setVisible(False)
 
-        # 窗控 + 「开合右侧栏」做成浮层贴窗口右上角，跟原来的窗控一样高（30px）
-        self.floatbar = QWidget(central)
+        # 窗控 + 「开合右侧栏」做成浮层贴窗口右上角，跟原来的窗控一样高（30px）。
+        # 父控件同样得是窗口本身：挂在 central 上的话，通栏拖拽带（窗口的直接子控件）
+        # 会一直压在浮层上面，三个按钮的上沿点不动。
+        self.floatbar = QWidget(self)
         self.floatbar.setObjectName("floatbar")
         fb = QHBoxLayout(self.floatbar)
         fb.setContentsMargins(0, 0, 0, 0)
@@ -320,8 +322,10 @@ class MainWindow(QMainWindow):
         self.floatbar.setFixedHeight(30)
         self.floatbar.adjustSize()
 
-        # 顶部 8px 的拖拽带：无边框窗口得留这么一条能把窗口拖着走
-        self.dragstrip = QWidget(central)
+        # 顶部 8px 的拖拽带：无边框窗口得留这么一条能把窗口拖着走。
+        # 父控件必须是窗口本身，不能挂在 central 上——否则四边的抓取条（_Grip 是窗口的直接子控件）
+        # 会盖在中央控件上面，把这条拖拽带连同双击最大化一起吃掉。
+        self.dragstrip = QWidget(self)
         self.dragstrip.setObjectName("dragstrip")
         self.dragstrip.setFixedHeight(8)
         self.dragstrip.installEventFilter(self)
@@ -974,15 +978,19 @@ class MainWindow(QMainWindow):
             self.btn_max.update()
 
     def _place_floatbar(self):
-        """窗控浮层贴右上角；顶部 8px 拖拽带通栏。"""
+        """窗控浮层贴右上角；顶部 8px 拖拽带通栏。
+
+        抬的顺序不能反：拖拽带通栏 8px，浮层高 30，谁最后 raise 谁在上。
+        浮层必须压在拖拽带上，否则三个窗控按钮的上半截点不动。
+        """
         if not getattr(self, "floatbar", None):
             return
         self.floatbar.adjustSize()
         self.floatbar.move(max(0, self.width() - self.floatbar.width() - 8), 0)
-        self.floatbar.raise_()
         if getattr(self, "dragstrip", None):
             self.dragstrip.setGeometry(0, 0, self.width(), 8)
             self.dragstrip.raise_()
+        self.floatbar.raise_()
 
     def eventFilter(self, obj, ev):
         # 顶部那条 8px 的拖拽带：按住挪窗口，双击最大化（原来 titlebar 上的行为）
