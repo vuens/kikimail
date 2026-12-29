@@ -646,14 +646,15 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
 }
 
 /* 聚合行点开变二级列表：新内容从右侧轻推入 + 淡入；返回时反向 */
-#list.slide-in { animation: listIn .18s cubic-bezier(.4, 0, .2, 1) both; }
-#list.slide-back { animation: listBack .18s cubic-bezier(.4, 0, .2, 1) both; }
+#list.slide-in { animation: listIn .22s cubic-bezier(.4, 0, .2, 1) both; }
+#list.slide-back { animation: listBack .22s cubic-bezier(.4, 0, .2, 1) both; }
+/* 聚合行点开：二级列表从右侧滑进来一点（34px 够看出「弹出来」，又不至于晃眼） */
 @keyframes listIn {
-  from { opacity: .2; transform: translateX(18px); }
+  from { opacity: .15; transform: translateX(34px); }
   to { opacity: 1; transform: none; }
 }
 @keyframes listBack {
-  from { opacity: .2; transform: translateX(-18px); }
+  from { opacity: .15; transform: translateX(-34px); }
   to { opacity: 1; transform: none; }
 }
 @media (prefers-reduced-motion: reduce) {
