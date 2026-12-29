@@ -353,6 +353,13 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
 /* 「所有邮箱」展开后的二级视图行：比分组标题再往里缩一格 */
 .qrow.qsub { padding-left: 30px; font-weight: 500; }
 .qrow.qsub.on { font-weight: 600; }
+/* 二级视图行尾的展开箭头：点了把各邮箱的细分铺出来（普通版那条三角） */
+.qrow.qsub .caret { flex: none; margin: 0 0 0 2px; }
+/* 三级：某个视图下「各邮箱各几封」。再往里缩一格，字号小一号，颜色浅一档 */
+.qrow.qacc { padding-left: 44px; font-size: 12px; color: var(--text-sub); }
+.qrow.qacc.on { color: var(--text); font-weight: 600; background: var(--sel, var(--hover)); }
+.qrow.qacc .qdot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+.qrow.qacc em { font-style: normal; color: var(--text-sub); font-size: 11px; }
 .qrow:hover { background: var(--hover); color: var(--text); }
 /* 快捷视图前面的线条图标（内联 SVG，跟着文字颜色走） */
 .qrow .qico { flex: none; width: 15px; height: 15px; display: inline-flex; color: var(--text-sub); }

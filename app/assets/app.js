@@ -298,6 +298,17 @@ async function refreshQuickCounts() {
   state.counts = c;
   put('qInbox', pinUnread);
   for (const [key, , ck] of ALL_VIEWS) if (ck) put('vc_' + key, c[ck]);
+  // 「视图 × 账户」的细分数字：视图展开后每个邮箱行尾那个灰数字
+  try {
+    const list = (await api('view_acc_counts')) ?? [];
+    const out = {};
+    for (const [view, acc, n] of list) {
+      (out[view] ||= {})[acc] = Number(n);
+    }
+    state.accCounts = out;
+    // 展开着的那几行要跟着更新（用渲染后重建来读最新数字，别整棵重拉）
+    if ((state.openViews?.size ?? 0) > 0) renderSidebar();
+  } catch { /* 老库没有这些列时忽略 */ }
 }
 
 function initQuickIcons() {
@@ -376,14 +387,34 @@ function renderSidebar() {
       <span class="caret${allOpen ? ' open' : ''}"></span>
     </button>`);
   if (allOpen) {
+    // 「每行可点开看各账户」：普通版每个跨账户视图都能展开成「各邮箱各几封」，
+    // 这里一样——点行尾的箭头展开，点行本身还是看全部账户的合集。
+    const openViews = state.openViews || (state.openViews = new Set());
+    const accCnt = state.accCounts || {};
     for (const [key, label, ck] of ALL_VIEWS) {
-      const on = state.scope.kind === 'view' && String(state.scope.id) === key;
+      const on = state.scope.kind === 'view' && String(state.scope.id) === key && !state.scope.acc;
       const num = ck && Number(cnt[ck]) ? String(cnt[ck]) : '';
+      const open = openViews.has(key)
+        || (state.scope.kind === 'view' && String(state.scope.id) === key && !!state.scope.acc);
       parts.push(`<button class="qrow qsub${on ? ' on' : ''}" data-scope="${key}">
         <span class="qico">${QICONS[key] ?? QICONS.all_all}</span>
         <span class="qlabel">${label}</span>
         <em id="vc_${key}">${num}</em>
+        <span class="caret${open ? ' open' : ''}" data-viewfold="${key}" title="展开 / 收起各邮箱的细分"></span>
       </button>`);
+      if (open) {
+        for (const acc of state.accounts) {
+          const n = Number((accCnt[key] ?? {})[acc.id] ?? 0);
+          const subOn = state.scope.kind === 'view' && String(state.scope.id) === key
+            && Number(state.scope.acc) === Number(acc.id);
+          parts.push(`<button class="qrow qacc${subOn ? ' on' : ''}" data-scope="${key}" data-acc="${acc.id}"
+            title="${esc(acc.email)} · 只在这个邮箱里看「${label}」，共 ${n} 封">
+            <span class="qdot" style="background:${esc(acc.color || '#1f6feb')}"></span>
+            <span class="qlabel">${esc(acc.email)}</span>
+            <em>${n || ''}</em>
+          </button>`);
+        }
+      }
     }
   }
   parts.push('<div class="sep" role="separator"></div>');
@@ -448,10 +479,22 @@ function renderSidebar() {
     el.addEventListener('click', () => {
       closeGroup(true);
       state.filter = null;
-      state.scope = { kind: 'view', id: el.dataset.scope };
+      // data-acc 有值＝「某个邮箱里的这个视图」（普通版侧栏的第三级）
+      const acc = el.dataset.acc ? Number(el.dataset.acc) : null;
+      state.scope = acc ? { kind: 'view', id: el.dataset.scope, acc } : { kind: 'view', id: el.dataset.scope };
       state.current = null;
       renderSidebar();
       loadRows();
+    });
+  });
+  // 视图行尾的箭头：只展开 / 收起各邮箱细分，不切视图
+  tree.querySelectorAll('[data-viewfold]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const key = el.dataset.viewfold;
+      const set = state.openViews || (state.openViews = new Set());
+      if (set.has(key)) set.delete(key); else set.add(key);
+      renderSidebar();
     });
   });
 
@@ -570,7 +613,8 @@ function rowHtml(r, opts = {}) {
   const count = opts.count ?? r.count ?? 0;
   const clip = r.has_attachment ? '<span class="clip">▤</span>' : '';
   const badge = count > 1 ? `<span class="badge">${count}</span>` : '';
-  const acct = `<span class="acct">${esc(r.account_email || '')}</span>`;
+  // 跨账户视图才标「这封属于哪个邮箱」；文件夹视图和「某邮箱里的视图」都不用标
+  const acct = opts.showAccount ? `<span class="acct">${esc(r.account_email || '')}</span>` : '';
   // 普通版把标签显示成主题后面的蓝色 `#订阅`，不是灰底小徽章
   const tags = String(r.labels || '').split(',').map((x) => x.trim()).filter(Boolean)
     .map((x) => `<span class="tag">#${esc(x)}</span>`).join('');
@@ -610,7 +654,8 @@ function renderList() {
   list.innerHTML = rows.map((r) => rowHtml(r, {
     on: state.current && Number(state.current.id) === Number(r.id),
     pick: state.picked.has(Number(r.id)),
-    showAccount: state.scope.kind === 'view',
+    // 只看某个邮箱的视图时不用再标所属邮箱（整列都是它的）
+    showAccount: state.scope.kind === 'view' && !state.scope.acc,
   })).join('') || '<div class="empty">这里没有邮件</div>';
 
   $('listTitle').textContent = state.group ? state.group.title : scopeTitle();
@@ -757,7 +802,13 @@ function scopeTitle() {
     junk_all: '垃圾邮件', trash_all: '已删除邮件',
   };
   if (state.scope.kind === 'label') return `标签：${state.scope.id}`;
-  return labels[state.scope.id] ?? '邮件';
+  const base = labels[state.scope.id] ?? '邮件';
+  // 侧栏第三级：只看某个邮箱里的这个视图，标题后面挂上邮箱（普通版同样写「所有未读 · 邮箱」）
+  if (state.scope.kind === 'view' && state.scope.acc) {
+    const a = state.accounts.find((x) => Number(x.id) === Number(state.scope.acc));
+    return a ? `${base} · ${a.email}` : base;
+  }
+  return base;
 }
 
 function groupTitle(row) {
@@ -811,9 +862,10 @@ async function loadRows() {
   } else {
     // 侧栏的固定视图（未读/红旗/草稿/备注/待办…）走 view / view_extra 命令，跨账号跨文件夹查
     const kind = String(state.scope.id);
+    const acc = state.scope.acc ? Number(state.scope.acc) : null;
     state.allRows = kind === 'notes_all' || kind === 'todos_all' || kind === 'recent_all'
       ? (await api('view_extra', { kind: kind.replace('_all', ''), limit: 500 })) ?? []
-      : (await api('view', { kind, limit: 500 })) ?? [];
+      : (await api('view', { kind, ...(acc ? { accountId: acc } : {}), limit: 500 })) ?? [];
   }
   const accOf = new Map(state.accounts.map((a) => [Number(a.id), a.email]));
   state.allRows.forEach((r) => { r.account_email = accOf.get(Number(r.account_id)) ?? ''; });
@@ -2437,10 +2489,21 @@ async function openContextMenu(ev, row) {
     } catch (e) { say(`没改成：${e}`); }
   };
 
+  const clearLabels = async () => {
+    try {
+      await api('set_labels', { id: Number(row.id), labels: '' });
+      row.labels = '';
+      if (state.current && Number(state.current.id) === Number(row.id)) openMail(row.id).catch(() => {});
+      renderList();
+      say('已清空这封的标签');
+    } catch (e) { say(`清空失败：${e}`); }
+  };
+  const hasMine = String(row.labels || '').split(',').some((x) => x.trim());
   const labelSub = labelNames.length
     ? [...labelNames.map((n) => [String(n), () => addLabel(n)]),
       '-',
-      ['新建标签…', () => (window.km?.openLabMgr ? window.km.openLabMgr() : toast('去 工具 → 标签管理 里新建'))]]
+      ['新建标签…', () => (window.km?.openLabMgr ? window.km.openLabMgr() : toast('去 工具 → 标签管理 里新建'))],
+      ...(hasMine ? ['-', ['清空这封的标签', clearLabels]] : [])]
     : [['还没有标签，先去建一个…', () => (window.km?.openLabMgr ? window.km.openLabMgr() : toast('去 工具 → 标签管理 里新建'))]];
 
   const autoFromSub = labelNames.length
@@ -2495,11 +2558,24 @@ async function openContextMenu(ev, row) {
     ['下周一 09:00', () => snoozeTo(nextMon9(), '下周一 09:00 提醒')],
     '-',
     ['自己定个时间…', snoozeAsk],
+    // 已经在稍后处理里的才给「取消」，跟普通版一样按当前状态出现
+    ...(Number(row.snooze_until || 0) > Math.floor(Date.now() / 1000)
+      ? ['-', ['取消稍后处理', () => snoozeTo(0, '已取消稍后处理，回到收件箱')]]
+      : []),
   ]]);
   items.push(['待办', [
     ['加入待办', todoOn],
     ['待办定时间…', todoDue],
     ['移出待办', todoOff],
+    '-',
+    // 普通版这两项在待办子菜单里：待办邮件的附件能落到本机一个固定目录，随时打开看
+    ['打开待办附件目录', async () => {
+      try {
+        const dir = await api('collect_todo_attachments');
+        await api('open_path', { path: dir });
+        say(`待办附件都在 ${dir}`);
+      } catch (e) { say(`打开失败：${e}`); }
+    }],
   ]]);
   items.push('-');
   items.push(['归档', archive]);

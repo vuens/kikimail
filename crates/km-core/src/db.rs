@@ -733,7 +733,9 @@ fn map_message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
 ///
 /// 收件箱 / 未读 / 红旗都不该混进已删除、垃圾、已发送、草稿里的邮件——
 /// 这是 Python 版踩过一次的地方（视图把垃圾桶里的信也算进去了）。
-pub fn view_messages(conn: &Connection, view: &str, limit: i64) -> Result<Vec<MessageRow>> {
+/// 视图对应的 WHERE 条件。`view_messages` 和「视图 × 账户」计数共用这一份，
+/// 免得两处 SQL 各写一遍、以后改条件漏掉一处。
+fn view_cond(conn: &Connection, view: &str) -> String {
     // 有没有设「常用」的账户：inbox_all 要不要按常用过滤全看这个
     let has_pinned: bool = conn
         .query_row("SELECT COUNT(*) FROM accounts WHERE pinned = 1", [], |r| r.get::<_, i64>(0))
@@ -762,18 +764,52 @@ pub fn view_messages(conn: &Connection, view: &str, limit: i64) -> Result<Vec<Me
         "trash_all" => "f.role = 'trash'",
         _ => "1 = 1",
     };
+    cond.to_string()
+}
+
+/// 侧栏视图的邮件列表。`account` 给了就只在这个账户里筛（普通版侧栏
+/// 「所有未读」展开后点某个邮箱，看的就是「这个邮箱的未读」）。
+pub fn view_messages(
+    conn: &Connection,
+    view: &str,
+    account: Option<i64>,
+    limit: i64,
+) -> Result<Vec<MessageRow>> {
+    let cond = view_cond(conn, view);
     let sql = format!(
         "SELECT m.id, m.account_id, m.folder_id, m.uid, m.subject, m.from_name, m.from_addr,
                 m.date_ts, m.seen, m.flagged, m.has_attachment, m.snippet, m.labels
            FROM messages m JOIN folders f ON f.id = m.folder_id
-          WHERE {cond}
+          WHERE ({cond}) AND (?2 = 0 OR m.account_id = ?2)
           ORDER BY m.date_ts DESC, m.id DESC LIMIT ?1"
     );
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params![limit], map_message_row)?;
+    let rows = stmt.query_map(params![limit, account.unwrap_or(0)], map_message_row)?;
     let mut out = Vec::new();
     for row in rows {
         out.push(row?);
+    }
+    Ok(out)
+}
+
+/// 每个跨账户视图在各个账户里各有多少封：(视图, 账户, 封数)。
+/// 侧栏把「所有未读」点开之后，每个邮箱后面那个灰色数字就是它。
+pub fn view_account_counts(conn: &Connection, views: &[&str]) -> Result<Vec<(String, i64, i64)>> {
+    let mut out = Vec::new();
+    for view in views {
+        let cond = view_cond(conn, view);
+        let sql = format!(
+            "SELECT m.account_id, COUNT(*)
+               FROM messages m JOIN folders f ON f.id = m.folder_id
+              WHERE {cond}
+              GROUP BY m.account_id"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+        for row in rows {
+            let (acc, n) = row?;
+            out.push((view.to_string(), acc, n));
+        }
     }
     Ok(out)
 }

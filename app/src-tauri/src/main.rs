@@ -285,10 +285,34 @@ async fn sync_folder(app: tauri::AppHandle, folder_id: i64) -> Result<String, St
 fn view(
     state: tauri::State<'_, App>,
     kind: String,
+    account_id: Option<i64>,
     limit: Option<i64>,
 ) -> Result<Vec<MessageRow>, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    db::view_messages(&conn, &kind, limit.unwrap_or(500)).map_err(|e| e.to_string())
+    db::view_messages(&conn, &kind, account_id, limit.unwrap_or(500))
+        .map_err(|e| e.to_string())
+}
+
+/// 侧栏「所有未读」这类跨账户视图，点开之后每个邮箱各有多少封。
+/// 返回 [[视图, 账户, 封数], …]：一次拿全，别一个视图一次 IPC。
+#[tauri::command]
+fn view_acc_counts(state: tauri::State<'_, App>) -> Result<Vec<(String, i64, i64)>, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::view_account_counts(
+        &conn,
+        &[
+            "unread_all",
+            "all_all",
+            "trash_all",
+            "junk_all",
+            "snoozed_all",
+            "flagged_all",
+            "todo_all",
+            "attach_all",
+            "inbox_all",
+        ],
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// 批量删除（写墓碑，下一轮同步不会又拉回来）
@@ -2235,6 +2259,7 @@ fn main() {
             unread_total,
         mail_stats,
       view_counts,
+            view_acc_counts,
             sync_title,
             recent_codes,
             scan_links,
