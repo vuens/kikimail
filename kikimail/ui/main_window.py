@@ -270,8 +270,11 @@ class MainWindow(QMainWindow):
         # 应用内提示卡片（自绘，跟随配色）
         self._toast = None
         self._reader_sizes = None
+        self._side_sizes = None
         # 右侧栏上次是收起状态的话，等布局走完再收
         QTimer.singleShot(0, self._restore_reader_off)
+        # 左侧栏同理
+        QTimer.singleShot(0, self._restore_side_off)
 
     # ------------------------------------------------------------ 构建
     def _build_ui(self):
@@ -321,6 +324,16 @@ class MainWindow(QMainWindow):
             fb.addWidget(b)
         self.floatbar.setFixedHeight(30)
         self.floatbar.adjustSize()
+
+        # 侧栏收起后左下角浮一颗「展开左侧栏」，不然收起就找不回来了（跟右上角对称）
+        self.btn_side_open = QToolButton(self)
+        self.btn_side_open.setObjectName("sideToggle")
+        self.btn_side_open.setAutoRaise(True)
+        self.btn_side_open.setFixedSize(28, 28)
+        self.btn_side_open.setToolTip("展开左侧栏")
+        self.btn_side_open.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_side_open.clicked.connect(lambda *_: self.toggle_side_pane())
+        self.btn_side_open.hide()
 
         # 顶部 8px 的拖拽带：无边框窗口得留这么一条能把窗口拖着走。
         # 父控件必须是窗口本身，不能挂在 central 上——否则四边的抓取条（_Grip 是窗口的直接子控件）
@@ -446,12 +459,16 @@ class MainWindow(QMainWindow):
 
         # 侧栏左下角：账户 / 设置 / 帮助 三个图标（原来顶部那条菜单挪下来的），
         # 菜单往上弹；「＋ 账户」并进账户菜单的「添加账户…」
+        # 第四颗是收起左侧栏，跟右上角那颗「右侧栏开合」对称
         bottom = QHBoxLayout()
         bottom.setSpacing(4)
         self.btn_foot_acct = self._foot_btn("person", "账户")
         self.btn_foot_set = self._foot_btn("gear", "设置")
         self.btn_foot_help = self._foot_btn("help", "帮助")
-        for b in (self.btn_foot_acct, self.btn_foot_set, self.btn_foot_help):
+        self.btn_foot_side = self._foot_btn("panel", "收起左侧栏")
+        self.btn_foot_side.clicked.connect(lambda *_: self.toggle_side_pane())
+        for b in (self.btn_foot_acct, self.btn_foot_set, self.btn_foot_help,
+                  self.btn_foot_side):
             bottom.addWidget(b, 1)
         lay.addLayout(bottom)
         return panel
@@ -469,15 +486,22 @@ class MainWindow(QMainWindow):
         bar_lay.setContentsMargins(12, 10, 12, 8)
         bar_lay.setSpacing(8)
 
+        # 顶栏三样（收取 / 搜索框 / 聚合）统一 32 高：跟右上角那四颗窗控的中线对齐成一条线，
+        # 不然按钮 30、搜索框 36，看着一行两样高。搜索框的 QSS padding 上下改成 0，
+        # 32 高里文字照样垂直居中，也不会被切掉上沿。
         self.btn_refresh = QPushButton("⟳ 收取")
+        self.btn_refresh.setFixedHeight(32)
         self.btn_refresh.clicked.connect(self.sync_all)
         self.btn_toggle_conv = QPushButton("聚合：" + GROUP_MODE_LABELS[self.group_mode].replace("不聚合", "关"))
         self.btn_toggle_conv.setCheckable(False)
         self.btn_toggle_conv.setObjectName("ghost")
+        self.btn_toggle_conv.setFixedHeight(32)
         self.btn_toggle_conv.setToolTip("列表聚合方式（点一下切换）：" + " → ".join(
             GROUP_MODE_LABELS[k] for k in GROUP_MODE_KEYS))
         self.btn_toggle_conv.clicked.connect(self.cycle_group_mode)
         self.search = QLineEdit()
+        self.search.setFixedHeight(32)
+        self.search.setStyleSheet("QLineEdit { padding-top: 0; padding-bottom: 0; }")
         self.search.setPlaceholderText("搜索：from:张工  subject:环网  has:attachment  is:unread（回车立即搜）")
         self.search.setClearButtonEnabled(True)
         self.search.setToolTip(
@@ -819,6 +843,9 @@ class MainWindow(QMainWindow):
             self.dragstrip.raise_()
         if hasattr(self, "floatbar"):
             self.floatbar.raise_()
+        pill = getattr(self, "btn_side_open", None)
+        if pill is not None and pill.isVisible():
+            pill.raise_()
 
     def toggle_max_restore(self):
         if self.isMaximized() or self._maxed:
@@ -982,15 +1009,27 @@ class MainWindow(QMainWindow):
 
         抬的顺序不能反：拖拽带通栏 8px，浮层高 30，谁最后 raise 谁在上。
         浮层必须压在拖拽带上，否则三个窗控按钮的上半截点不动。
+
+        y 不取 0 而取 11：列表列顶栏的内容是 10px 上边距 + 32 高的按钮/搜索框，
+        中线落在 26px；浮层高 30，top=11 时中线也是 26——两个容器各自独立布局，
+        只能靠这个偏移量让两边看起来在同一行、且上下绝对居中。
         """
         if not getattr(self, "floatbar", None):
             return
         self.floatbar.adjustSize()
-        self.floatbar.move(max(0, self.width() - self.floatbar.width() - 8), 0)
+        self.floatbar.move(max(0, self.width() - self.floatbar.width() - 8), 11)
         if getattr(self, "dragstrip", None):
             self.dragstrip.setGeometry(0, 0, self.width(), 8)
             self.dragstrip.raise_()
         self.floatbar.raise_()
+        # 侧栏收起后左下角那颗「展开左侧栏」浮钮，跟着窗口尺寸走
+        pill = getattr(self, "btn_side_open", None)
+        if pill is not None:
+            sb = self.statusBar()
+            sbh = sb.height() if sb is not None else 0
+            pill.move(10, max(0, self.height() - sbh - pill.height() - 10))
+            if pill.isVisible():
+                pill.raise_()
 
     def eventFilter(self, obj, ev):
         # 顶部那条 8px 的拖拽带：按住挪窗口，双击最大化（原来 titlebar 上的行为）
@@ -1049,6 +1088,48 @@ class MainWindow(QMainWindow):
         self._reader_sizes = self.splitter.sizes()
         panel.setVisible(False)
         self._sync_reader_toggle()
+
+    # ------------------------------------------------------------ 左侧栏开合
+    def toggle_side_pane(self):
+        """收起 / 展开左侧账户栏（跟右上角那颗「右侧栏开合」同一套做法）。"""
+        panel = self.splitter.widget(0)
+        show = not panel.isVisible()
+        if show:
+            panel.setVisible(True)
+            if getattr(self, "_side_sizes", None):
+                self.splitter.setSizes(self._side_sizes)
+            # 收起期间 _split_ratio 的第 1 项可能被挤成 0，展开时一并还原
+            if getattr(self, "_side_ratio", None):
+                self._split_ratio = list(self._side_ratio)
+        else:
+            self._side_sizes = self.splitter.sizes()
+            self._side_ratio = list(getattr(self, "_split_ratio", []))
+            panel.setVisible(False)
+        self.store.set_setting("side_off", "0" if show else "1")
+        self._sync_side_toggle()
+
+    def _sync_side_toggle(self):
+        off = not self.splitter.widget(0).isVisible()
+        b = getattr(self, "btn_foot_side", None)
+        if b is not None:
+            b.setToolTip("展开左侧栏" if off else "收起左侧栏")
+        pill = getattr(self, "btn_side_open", None)
+        if pill is not None:
+            pill.setVisible(off)
+            if off:
+                # 刚 show 出来还没走过 resizeEvent，位置在这里补算一次
+                self._place_floatbar()
+                pill.raise_()
+
+    def _restore_side_off(self):
+        if self.store.get_setting("side_off", "0") != "1":
+            self._sync_side_toggle()
+            return
+        panel = self.splitter.widget(0)
+        self._side_sizes = self.splitter.sizes()
+        self._side_ratio = list(getattr(self, "_split_ratio", []))
+        panel.setVisible(False)
+        self._sync_side_toggle()
 
     def _on_splitter_moved(self, pos, index):
         if self._split_applying:
@@ -1318,13 +1399,22 @@ class MainWindow(QMainWindow):
             for b in (self.btn_min, self.btn_max, self.btn_close):
                 b.set_colors(palette["text_sub"], palette["hover"])
         for btn, kind in (("btn_foot_acct", "person"), ("btn_foot_set", "gear"),
-                          ("btn_foot_help", "help")):
+                          ("btn_foot_help", "help"), ("btn_foot_side", "panel")):
             b = getattr(self, btn, None)
             if b is not None:
                 b.setIcon(line_icon(kind, palette["text_sub"], 18))
                 b.setStyleSheet(
                     "QToolButton { border: 0; border-radius: 7px; background: transparent; }"
                     "QToolButton:hover { background: %s; }" % palette["hover"])
+        pill = getattr(self, "btn_side_open", None)
+        if pill is not None:
+            pill.setIcon(line_icon("panel", palette["text_sub"], 16))
+            pill.setStyleSheet(
+                "QToolButton { border: 1px solid %s; border-radius: 8px;"
+                " background: %s; }"
+                "QToolButton:hover { background: %s; border-color: %s; }"
+                % (palette["border"], palette["panel"], palette["hover"],
+                   palette["border_strong"]))
         # 无边框窗口没有系统阴影，给最外层画一圈 1px 边，跟桌面分得开
         self.central.setStyleSheet(
             "QWidget#root { background: %s; border: 1px solid %s; }"
