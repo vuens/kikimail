@@ -10,7 +10,10 @@ import tempfile
 import time
 from html import escape
 
-from PyQt6.QtCore import QEvent, QModelIndex, QPoint, QRect, QSize, Qt, QTimer
+from PyQt6.QtCore import (
+    QAbstractAnimation, QEvent, QEasingCurve, QModelIndex, QPoint, QRect, QSize, Qt, QTimer,
+    QVariantAnimation,
+)
 from PyQt6.QtGui import (
     QAction, QActionGroup, QColor, QFont, QFontMetrics, QGuiApplication, QKeySequence, QPalette,
 )
@@ -1072,22 +1075,96 @@ class MainWindow(QMainWindow):
         self.floatbar.raise_()
 
     # ------------------------------------------------------------ 右侧栏开合
+    def _animate_split(self, target, done=None):
+        """三栏宽度从当前值平滑滑到目标值；滑完再回调（收起/展开左右栏用）。"""
+        sp = getattr(self, "splitter", None)
+        if sp is None:
+            if done is not None:
+                done()
+            return
+        start = sp.sizes()
+        target = [max(0, int(v)) for v in target]
+        if len(start) != len(target):
+            sp.setSizes(target)
+            if done is not None:
+                done()
+            return
+        old = getattr(self, "_split_anim", None)
+        if old is not None:
+            try:
+                old.stop()
+            except RuntimeError:
+                pass
+        anim = QVariantAnimation(self)
+        anim.setDuration(200)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        # 滑动期间的中间尺寸别写回 _split_ratio，不然用户下次拖窗就乱跳
+        self._split_applying = True
+
+        def _step(v):
+            t = float(v)
+            sp.setSizes([int(round(a + (b - a) * t))
+                         for a, b in zip(start, target)])
+
+        def _finish():
+            self._split_applying = False
+            if done is not None:
+                done()
+
+        anim.valueChanged.connect(_step)
+        anim.finished.connect(_finish)
+        self._split_anim = anim
+        anim.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+
+    def _restore_split_proportion(self, saved):
+        """滑完以后按折叠前记下的三栏比例把宽度重新分一次。
+
+        只给动画终点值不够：QSplitter 会把自己算不平的余量塞给第一个能撑开的栏，
+        而且折叠期间那一栏的宽度是 0，比例也会被带偏。_rebalance_splitter 会按
+        比例分、按各栏 min/max 夹、余量给正文栏，正是这里需要的。
+        """
+        if not saved:
+            return
+        self._split_ratio = list(saved)
+        self._rebalance_splitter()
+
     def toggle_reader_pane(self):
         """收起 / 展开右侧读信栏（跟 RS 版右上角那颗同一个作用）。"""
         panel = self.splitter.widget(2)
         show = not panel.isVisible()
+        sizes = self.splitter.sizes()
         if show:
+            # 先把宽度收在 0 再滑出来，否则它一显形就整块弹回来
+            panel.setMinimumWidth(0)
             panel.setVisible(True)
-            if getattr(self, "_reader_sizes", None):
-                self.splitter.setSizes(self._reader_sizes)
-        else:
-            self._reader_sizes = self.splitter.sizes()
-            panel.setVisible(False)
-        self.store.set_setting("reader_off", "0" if show else "1")
-        self._sync_reader_toggle()
+            base = self.splitter.sizes()
+            self.splitter.setSizes([base[0], base[1], 0])
+            # 目标宽度按当前可用宽度算，直接套折叠前的绝对像素会把别的栏压到最小宽
+            avail = self.splitter.width() - 2 * self.splitter.handleWidth()
+            rw = (getattr(self, "_reader_sizes", None) or [0, 0, 423])[2] or 423
+            rw = max(360, min(rw, avail - base[0] - 300))
+            target = [base[0], avail - base[0] - rw, rw]
 
-    def _sync_reader_toggle(self):
-        off = not self.splitter.widget(2).isVisible()
+            def _reader_done():
+                panel.setMinimumWidth(360)
+                self._restore_split_proportion(getattr(self, "_reader_ratio", None))
+
+            self._animate_split(target, _reader_done)
+        else:
+            if sizes[2] > 0:
+                self._reader_sizes = sizes
+                self._reader_ratio = list(getattr(self, "_split_ratio", []))
+            target = list(sizes)
+            target[2] = 0
+            self._animate_split(target, lambda: panel.setVisible(False))
+        self.store.set_setting("reader_off", "0" if show else "1")
+        self._sync_reader_toggle(off=not show)
+
+    def _sync_reader_toggle(self, off=None):
+        if off is None:
+            off = not self.splitter.widget(2).isVisible()
         if hasattr(self, "btn_reader"):
             self.btn_reader.setToolTip("展开右侧栏" if off else "关闭右侧栏")
         # 收起后列表吃满右边：顶栏给窗控浮层留出位置，不然「聚合」按钮被压住
@@ -1113,22 +1190,40 @@ class MainWindow(QMainWindow):
         """收起 / 展开左侧账户栏（跟右上角那颗「右侧栏开合」同一套做法）。"""
         panel = self.splitter.widget(0)
         show = not panel.isVisible()
+        sizes = self.splitter.sizes()
         if show:
-            panel.setVisible(True)
             if getattr(self, "_side_sizes", None):
-                self.splitter.setSizes(self._side_sizes)
+                target = list(self._side_sizes)
+            else:
+                target = [238, max(300, sizes[1] - 238), sizes[2]]
+            panel.setMinimumWidth(0)
+            panel.setVisible(True)
+            base = self.splitter.sizes()
+            self.splitter.setSizes([0, base[1], base[2]])
             # 收起期间 _split_ratio 的第 1 项可能被挤成 0，展开时一并还原
             if getattr(self, "_side_ratio", None):
                 self._split_ratio = list(self._side_ratio)
-        else:
-            self._side_sizes = self.splitter.sizes()
-            self._side_ratio = list(getattr(self, "_split_ratio", []))
-            panel.setVisible(False)
-        self.store.set_setting("side_off", "0" if show else "1")
-        self._sync_side_toggle()
 
-    def _sync_side_toggle(self):
-        off = not self.splitter.widget(0).isVisible()
+            def _side_done():
+                # 滑完再放开最小宽，并按折叠前记下的三栏比例摆回去：
+                # 只靠动画终点值的话，QSplitter 会把余量塞给侧栏，展开后比原来宽
+                panel.setMinimumWidth(212)
+                self._restore_split_proportion(getattr(self, "_side_ratio", None))
+
+            self._animate_split(target, _side_done)
+        else:
+            if sizes[0] > 0:
+                self._side_sizes = sizes
+                self._side_ratio = list(getattr(self, "_split_ratio", []))
+            target = list(sizes)
+            target[0] = 0
+            self._animate_split(target, lambda: panel.setVisible(False))
+        self.store.set_setting("side_off", "0" if show else "1")
+        self._sync_side_toggle(off=not show)
+
+    def _sync_side_toggle(self, off=None):
+        if off is None:
+            off = not self.splitter.widget(0).isVisible()
         for b in (getattr(self, "btn_foot_side", None),
                   getattr(self, "btn_stat_side", None)):
             if b is not None:

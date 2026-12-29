@@ -411,7 +411,7 @@ def stylesheet(p: dict) -> str:
     }}
     QSplitter::handle {{ background: {p['border']}; }}
     QSplitter::handle:horizontal {{ width: 1px; }}
-    QStatusBar {{ background: {p['panel_alt']}; border-top: 1px solid {p['border']}; }}
+    QStatusBar {{ background: {p['panel_alt']}; border-top: 1px solid {mix(p['border'], p['panel_alt'], 0.35)}; }}
     QStatusBar QLabel {{ color: {p['text_sub']}; padding: 0 6px; }}
     QMenuBar {{ background: {p['panel']}; border-bottom: 1px solid {p['border']}; }}
     QMenuBar::item {{ padding: 5px 10px; background: transparent; }}
