@@ -317,7 +317,7 @@ input::placeholder { color: var(--text-sub); }
 .acc:hover { background: var(--hover); }
 .acc.open .caret { color: var(--accent); }
 .acc .dot {
-  width: 9px; height: 9px;
+  width: 12px; height: 12px;
   border-radius: 50%;
   background: var(--accent);
   flex: none;
@@ -326,13 +326,13 @@ input::placeholder { color: var(--text-sub); }
 .acc .mail { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .acc .caret { flex: none; color: var(--text-sub); font-size: 11px; width: 10px; }
 .acc .n { flex: none; font-size: 11px; font-weight: 600; color: var(--accent); }
-.acc .accmore { flex: none; color: var(--text-sub); opacity: .45; padding: 0 2px; border-radius: 4px; }
-.acc:hover .accmore { opacity: 1; }
-.acc .accmore:hover { background: var(--border); }
-/* 账户行右端的星标：常用（置顶）的账户是金色实心，其余淡到几乎看不见，悬停才露出来 */
-.acc .accstar { flex: none; color: var(--text-sub); opacity: .35; font-size: 12px; line-height: 1; }
+/* 普通版那个 ⋯ 是一直露着的，不用悬停才出现 */
+.acc .accmore { flex: none; color: var(--text-sub); padding: 0 2px; border-radius: 4px; }
+.acc .accmore:hover { color: var(--text); background: var(--border); }
+/* 账户行右端的星标：常用（置顶）的账户是金色实心，其余淡淡一条，悬停变亮 */
+.acc .accstar { flex: none; color: var(--text-sub); opacity: .45; font-size: 12px; line-height: 1; }
 .acc .accstar.on { color: #f0b429; opacity: 1; }
-.acc:hover .accstar { opacity: .85; }
+.acc:hover .accstar { opacity: .9; }
 
 .folder {
   display: flex;
@@ -1158,8 +1158,20 @@ body { background: transparent; }
   flex: none;
 }
 .grow { flex: 1 1 auto; }
-.setwin { width: min(640px, calc(100vw - 80px)); height: min(860px, calc(100vh - 40px)); }
+.setwin { width: min(680px, calc(100vw - 80px)); height: min(700px, calc(100vh - 40px)); }
 .setbody { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 8px 22px 14px; }
+/* 设置窗分页：顶部页签固定，下面的行自己滚 */
+.setwin .setbody { display: flex; flex-direction: column; overflow: hidden; padding: 6px 22px 10px; }
+.ptabs { display: flex; gap: 4px; padding: 0 0 8px; border-bottom: 1px solid var(--border); margin-bottom: 6px; flex: none; }
+.ptabs button {
+  background: transparent; border: 0; color: var(--text-sub); font-size: 13px;
+  padding: 7px 14px; border-radius: 8px; cursor: pointer; font-family: inherit;
+}
+.ptabs button:hover { background: var(--hover); color: var(--text); }
+.ptabs button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.ppanes { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 4px 2px 0; }
+.ppane { display: none; }
+.ppane.on { display: block; }
 .prow { display: grid; grid-template-columns: 150px 1fr; gap: 12px; align-items: start; padding: 4px 0; }
 .prow > .plabel { color: var(--text-mid); font-size: 13px; padding-top: 9px; }
 .prow .pctl { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -1506,7 +1518,7 @@ body { background: transparent; }
 .folderrow .folder {
   flex: 1; min-width: 0;
   display: flex; align-items: center; gap: 6px;
-  padding: 5px 6px 5px 2px;
+  padding: 7px 6px 7px 2px;
   border: 0; background: transparent; color: inherit;
   font-size: 12.5px; text-align: left; border-radius: 6px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

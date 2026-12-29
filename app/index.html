@@ -11,11 +11,8 @@
 <div class="shell">
 <nav class="menubar" id="menubar" data-tauri-drag-region>
   <div class="mtabs" id="mtabs">
-    <div class="mitem" data-menu="file">文件</div>
-    <div class="mitem" data-menu="mail">邮件</div>
-    <div class="mitem" data-menu="rules">规则</div>
-    <div class="mitem" data-menu="tools">工具</div>
-    <div class="mitem" data-menu="view">视图</div>
+    <div class="mitem" data-menu="account">账户</div>
+    <div class="mitem" data-menu="settings">设置</div>
     <div class="mitem" data-menu="help">帮助</div>
   </div>
   <div class="mstatus" id="mStatus" data-tauri-drag-region></div>
@@ -642,92 +639,60 @@
       <span class="grow"></span>
       <button class="iconbtn" id="sClose" title="关闭">✕</button>
     </div>
-    <div class="setbody prows">
-      <div class="prow"><span class="plabel">自动收信间隔</span><div class="pctl">
-        <select id="sSyncEvery">
-          <option value="0">不自动收信</option>
-          <option value="1">1 分钟</option>
-          <option value="3">3 分钟</option>
-          <option value="5">5 分钟</option>
-          <option value="10">10 分钟</option>
-        </select>
-      </div></div>
-      <div class="prow"><span class="plabel">撤销发送窗口</span><div class="pctl">
-        <select id="sUndo">
-          <option value="0">点了就发</option>
-          <option value="3">3 秒</option>
-          <option value="5">5 秒</option>
-          <option value="10">10 秒</option>
-        </select>
-      </div></div>
-      <div class="prow"><span class="plabel">通知</span><div class="pctl">
-        <label class="chk"><input type="checkbox" id="sNotifyNew"> 收到新邮件时弹托盘气泡</label>
-      </div></div>
-      <div class="prow"><span class="plabel">暂停</span><div class="pctl">
-        <label class="chk"><input type="checkbox" id="sSyncPause"> 暂停自动收信（手动收取不受影响）</label>
-      </div></div>
-      <div class="prow"><span class="plabel">启动</span><div class="pctl">
-        <label class="chk"><input type="checkbox" id="sSyncStart"> 启动后立即收取一次</label>
-      </div></div>
-      <div class="prow"><span class="plabel">窗口记忆</span><div class="pctl">
-        <label class="chk"><input type="checkbox" id="sRememberWin"> 记住手动调整窗口状态（大小 / 位置 / 最大化）</label>
-      </div></div>
-      <div class="prow"><span class="plabel">配色方案</span><div class="pctl">
-        <select id="sVariant">
-          <option value="classic">经典蓝</option>
-          <option value="violet">紫罗兰</option>
-          <option value="teal">松石绿</option>
-          <option value="amber">琥珀橙</option>
-          <option value="rose">玫瑰红</option>
-        </select>
-      </div></div>
-      <div class="prow"><span class="plabel">链接安全检查</span><div class="pctl">
-        <label class="chk"><input type="checkbox" id="sUrlSafe"> 启用本地规则（不联网）</label>
-        <label class="chk"><input type="checkbox" id="sUrlCloud"> 再查云端威胁情报（恶意 / 钓鱼网站）</label>
-      </div></div>
-      <div class="prow"><span class="plabel">VirusTotal key</span><div class="pctl">
-        <input id="sVt" type="password" placeholder="留空就不查 VirusTotal">
-      </div></div>
-      <div class="prow"><span class="plabel">BOCE key</span><div class="pctl">
-        <input id="sBoce" type="password" placeholder="留空就不查 BOCE">
-      </div></div>
-      <div class="prow"><span class="plabel">云附件</span><div class="pctl">
-        <label class="chk"><input type="checkbox" id="sCloudNote"> 上传后把链接自动写进邮件备注</label>
-      </div></div>
-      <div class="prow"><span class="plabel">通知范围</span><div class="pctl">
-        <label class="chk"><input type="checkbox" id="sNotifyInbox"> 只通知「常用收件箱」里的新邮件</label>
-        <label class="chk"><input type="checkbox" id="sNotifySound"> 新邮件提示音</label>
-      </div></div>
-      <div class="prow"><span class="plabel">勿扰时段</span><div class="pctl inlinerow">
-        <input id="sQuietFrom" placeholder="如 22:00，留空不启用">
-        <span class="sub">到</span>
-        <input id="sQuietTo" placeholder="如 07:00">
-      </div></div>
-      <div class="prow"><span class="plabel">网络代理</span><div class="pctl">
-        <input id="sProxy" placeholder="http://127.0.0.1:7890（留空走系统代理）">
-      </div></div>
-      <div class="prow"><span class="plabel">应用安全锁</span><div class="pctl">
-        <div class="inlinerow">
-          <button class="ghost" id="sPinSet">设置启动 PIN...</button>
-          <span class="sub" id="sPinState">未开启</span>
-        </div>
-        <div class="inlinerow" id="sPinEdit" hidden>
-          <input id="sPinNew" type="password" placeholder="新 PIN（4 位以上）">
-          <button class="ghost" id="sPinSet2">保存 PIN</button>
-        </div>
-        <div class="inlinerow"><input id="sPinOld" type="password" placeholder="填现在的 PIN 可取消启动锁"><button class="ghost" id="sPinOff">取消</button></div>
-      </div></div>
-
-      <div class="hintline">提示：撤销发送只在本机生效——延迟期间邮件还没连服务器，点「撤销」等于没发。</div>
-      <div class="inlinerow">
-        <button class="ghost" id="sDavOpen">WebDAV 同步...</button>
-        <span class="sub">同步到你自己的网盘 / NAS（WebDAV），不上任何第三方服务器</span>
+    <div class="setbody">
+      <div class="ptabs" id="sTabs">
+        <button class="on" data-tab="general">常规</button>
+        <button data-tab="win">窗口与外观</button>
+        <button data-tab="notify">通知</button>
+        <button data-tab="keys">快捷键</button>
+        <button data-tab="secure">安全</button>
+        <button data-tab="cloud">云与同步</button>
       </div>
-
-      <div class="morebox">
-        <b>更多</b>
+      <div class="ppanes prows" id="sPanes">
+        <div class="ppane on" data-tab="general">
+        <div class="prow"><span class="plabel">自动收信间隔</span><div class="pctl">
+          <select id="sSyncEvery">
+            <option value="0">不自动收信</option>
+            <option value="1">1 分钟</option>
+            <option value="3">3 分钟</option>
+            <option value="5">5 分钟</option>
+            <option value="10">10 分钟</option>
+          </select>
+        </div></div>
+        <div class="prow"><span class="plabel">撤销发送窗口</span><div class="pctl">
+          <select id="sUndo">
+            <option value="0">点了就发</option>
+            <option value="3">3 秒</option>
+            <option value="5">5 秒</option>
+            <option value="10">10 秒</option>
+          </select>
+        </div></div>
+        <div class="prow"><span class="plabel">启动</span><div class="pctl">
+          <label class="chk"><input type="checkbox" id="sSyncStart"> 启动后立即收取一次</label>
+        </div></div>
+        <div class="prow"><span class="plabel">暂停</span><div class="pctl">
+          <label class="chk"><input type="checkbox" id="sSyncPause"> 暂停自动收信（手动收取不受影响）</label>
+        </div></div>
         <div class="prow"><span class="plabel">每次收取</span><div class="pctl inlinerow">
-          <input id="sLimit" style="max-width:120px" placeholder="50"><span class="sub">封</span>
+          <div class="inlinerow"><input id="sLimit" style="max-width:120px" placeholder="50"><span class="sub">封</span></div>
+        </div></div>
+        <div class="prow"><span class="plabel">发送</span><div class="pctl">
+          <label class="chk"><input type="checkbox" id="sSendToast"> 发送成功后弹提示</label>
+          <label class="chk"><input type="checkbox" id="sReplyQuote"> 回复时自动引原文</label>
+        </div></div>
+          <div class="hintline">提示：撤销发送只在本机生效——延迟期间邮件还没连服务器，点「撤销」等于没发。</div>
+        </div>
+
+        <div class="ppane" data-tab="keys">
+        <div class="prow"><span class="plabel">快捷键</span><div class="pctl">
+          <div class="sub">点一下输入框，直接按想用的组合键就记下来了（Backspace 恢复默认）。</div>
+          <div id="sKeys"></div>
+        </div></div>
+        </div>
+
+        <div class="ppane" data-tab="win">
+        <div class="prow"><span class="plabel">窗口记忆</span><div class="pctl">
+          <label class="chk"><input type="checkbox" id="sRememberWin"> 记住手动调整窗口状态（大小 / 位置 / 最大化）</label>
         </div></div>
         <div class="prow"><span class="plabel">关窗口时</span><div class="pctl">
           <label class="chk"><input type="checkbox" id="sCloseTray"> 收到托盘（不退出）</label>
@@ -735,25 +700,78 @@
         <div class="prow"><span class="plabel">开机自启</span><div class="pctl">
           <label class="chk"><input type="checkbox" id="sAutoStart"> 开机自动启动</label>
         </div></div>
-        <div class="prow"><span class="plabel">过滤名单</span><div class="pctl">
-          <input id="sBlack" placeholder="黑名单：a@b.com, @spam.com（命中进垃圾邮件）">
-          <input id="sWhite" placeholder="白名单：vip@b.com, @mycorp.com（优先放行）">
+        <div class="prow"><span class="plabel">配色方案</span><div class="pctl">
+          <select id="sVariant">
+            <option value="classic">经典蓝</option>
+            <option value="violet">紫罗兰</option>
+            <option value="teal">松石绿</option>
+            <option value="amber">琥珀橙</option>
+            <option value="rose">玫瑰红</option>
+          </select>
         </div></div>
         <div class="prow"><span class="plabel">阅读</span><div class="pctl">
           <label class="chk"><input type="checkbox" id="sShowImages"> 自动加载邮件里的图片</label>
           <div class="inlinerow"><input id="sFontSize" style="max-width:90px" placeholder="14"><span class="sub">px 邮件字号</span></div>
         </div></div>
+        </div>
+
+        <div class="ppane" data-tab="notify">
+        <div class="prow"><span class="plabel">通知</span><div class="pctl">
+          <label class="chk"><input type="checkbox" id="sNotifyNew"> 收到新邮件时弹托盘气泡</label>
+        </div></div>
+        <div class="prow"><span class="plabel">通知范围</span><div class="pctl">
+          <label class="chk"><input type="checkbox" id="sNotifyInbox"> 只通知「常用收件箱」里的新邮件</label>
+          <label class="chk"><input type="checkbox" id="sNotifySound"> 新邮件提示音</label>
+        </div></div>
+        <div class="prow"><span class="plabel">勿扰时段</span><div class="pctl inlinerow">
+          <input id="sQuietFrom" placeholder="如 22:00，留空不启用">
+          <span class="sub">到</span>
+          <input id="sQuietTo" placeholder="如 07:00">
+        </div></div>
         <div class="prow"><span class="plabel">待办提醒</span><div class="pctl">
           <label class="chk"><input type="checkbox" id="sTodoRemind"> 待办到点弹提醒</label>
         </div></div>
-        <div class="prow"><span class="plabel">发送</span><div class="pctl">
-          <label class="chk"><input type="checkbox" id="sSendToast"> 发送成功后弹提示</label>
-          <label class="chk"><input type="checkbox" id="sReplyQuote"> 回复时自动引原文</label>
+        </div>
+
+        <div class="ppane" data-tab="secure">
+        <div class="prow"><span class="plabel">链接安全检查</span><div class="pctl">
+          <label class="chk"><input type="checkbox" id="sUrlSafe"> 启用本地规则（不联网）</label>
+          <label class="chk"><input type="checkbox" id="sUrlCloud"> 再查云端威胁情报（恶意 / 钓鱼网站）</label>
         </div></div>
-        <div class="prow"><span class="plabel">快捷键</span><div class="pctl">
-          <div class="sub">点一下输入框，直接按想用的组合键就记下来了（Backspace 恢复默认）。</div>
-          <div id="sKeys"></div>
+        <div class="prow"><span class="plabel">VirusTotal key</span><div class="pctl">
+          <input id="sVt" type="password" placeholder="留空就不查 VirusTotal">
         </div></div>
+        <div class="prow"><span class="plabel">BOCE key</span><div class="pctl">
+          <input id="sBoce" type="password" placeholder="留空就不查 BOCE">
+        </div></div>
+        <div class="prow"><span class="plabel">网络代理</span><div class="pctl">
+          <input id="sProxy" placeholder="http://127.0.0.1:7890（留空走系统代理）">
+        </div></div>
+        <div class="prow"><span class="plabel">过滤名单</span><div class="pctl">
+          <input id="sBlack" placeholder="黑名单：a@b.com, @spam.com（命中进垃圾邮件）">
+          <input id="sWhite" placeholder="白名单：vip@b.com, @mycorp.com（优先放行）">
+        </div></div>
+        <div class="prow"><span class="plabel">应用安全锁</span><div class="pctl">
+          <div class="inlinerow">
+            <button class="ghost" id="sPinSet">设置启动 PIN...</button>
+            <span class="sub" id="sPinState">未开启</span>
+          </div>
+          <div class="inlinerow" id="sPinEdit" hidden>
+            <input id="sPinNew" type="password" placeholder="新 PIN（4 位以上）">
+            <button class="ghost" id="sPinSet2">保存 PIN</button>
+          </div>
+          <div class="inlinerow"><input id="sPinOld" type="password" placeholder="填现在的 PIN 可取消启动锁"><button class="ghost" id="sPinOff">取消</button></div>
+        </div></div>
+        </div>
+
+        <div class="ppane" data-tab="cloud">
+        <div class="prow"><span class="plabel">云附件</span><div class="pctl">
+          <label class="chk"><input type="checkbox" id="sCloudNote"> 上传后把链接自动写进邮件备注</label>
+        </div></div>
+          <div class="inlinerow">
+            <button class="ghost" id="sDavOpen">WebDAV 同步...</button>
+            <span class="sub">同步到你自己的网盘 / NAS（WebDAV），不上任何第三方服务器</span>
+          </div>
         <div class="prow"><span class="plabel">云附件服务</span><div class="pctl">
           <input id="sDavUrl" placeholder="https://dav.example.com/dav">
           <div class="inlinerow"><input id="sDavUser" placeholder="账号"><input id="sDavPass" type="password" placeholder="密码"></div>
@@ -765,6 +783,7 @@
           <button class="ghost" id="sLabels">标签管理...</button>
           <button class="ghost" id="sTodoDir">待办附件目录...</button>
         </div></div>
+        </div>
       </div>
     </div>
     <div class="cfoot">

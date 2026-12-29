@@ -387,7 +387,8 @@ function renderSidebar() {
       const drawNode = (n, depth) => {
         const kids = n.kids;
         const shut = collapsed.has(n.nm);
-        const pad = 26 + depth * 14;
+        // 普通版是 QTreeWidget 每级缩进 22px，这里照抄，别自己发明 14px
+  const pad = 30 + depth * 22;
         parts.push(`
           <div class="folderrow${kids.length ? ' haskids' : ''}" style="padding-left:${pad}px">
             ${kids.length
@@ -1582,7 +1583,17 @@ const SET_KEYS = {
   webdav_url: 'sDavUrl', webdav_user: 'sDavUser', webdav_pass: 'sDavPass', webdav_folder: 'sDavFolder',
 };
 
+function showSetTab(name) {
+  const bar = $('sTabs');
+  if (bar) bar.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
+  const panes = $('sPanes');
+  if (panes) panes.querySelectorAll('.ppane').forEach((p) => p.classList.toggle('on', p.dataset.tab === name));
+  if (panes) panes.scrollTop = 0;
+}
+
 async function openSettings() {
+  // 每次打开都回到第一个页签，免得停在半截
+  showSetTab('general');
   let s = {};
   try {
     s = (await api('get_settings')) ?? {};
@@ -3832,7 +3843,7 @@ function menuDefs() {
   const autostart = (state.settings?.autostart ?? '0') === '1';
   const paused = (state.settings?.sync_paused ?? '0') === '1';
   return {
-    file: [
+    account: [
       ['添加账户…', () => openAcct()],
       ['查看账户设置…', () => {
         const accId = state.scope.kind === 'account' ? Number(state.scope.id) : Number(state.accounts[0]?.id);
@@ -3842,7 +3853,6 @@ function menuDefs() {
       ['授权登录设置…', () => openAuthSettings()],
       '-',
       ['收取全部邮件', () => syncAllFolders(), 'F5'],
-      '-',
       [`${autostart ? '✓ ' : ''}开机自动启动`, async () => {
         try {
           await applyAutostart(!autostart);
@@ -3852,75 +3862,22 @@ function menuDefs() {
           toast(`开机自启没设上：${e}`);
         }
       }],
-      '-',
-      ['退出', () => quitApp(), 'Ctrl+Q'],
     ],
-    mail: [
-      ['写邮件', () => openCompose(), 'Ctrl+N'],
-      ['回复', () => (cur ? replyMail(cur) : toast('先选一封邮件')), 'Ctrl+R'],
-      ['回复全部', () => (cur ? replyMail(cur, true) : toast('先选一封邮件')), 'Ctrl+Shift+R'],
-      ['转发', () => (cur ? forwardMail(cur) : toast('先选一封邮件')), 'Ctrl+Shift+F'],
+    settings: [
+      ['系统设置…', () => openSettings(), 'Ctrl+,'],
       '-',
-      ['标为未读', () => (n ? markMany(ids, false) : toast('先选一封邮件')), 'Ctrl+U'],
-      [flagged ? '取消星标' : '添加星标', async () => {
-        if (!n) return toast('先选一封邮件');
-        await api('set_flagged', { ids, flagged: !flagged });
-        ids.forEach((id) => { const r = state.allRows.find((x) => Number(x.id) === id); if (r) r.flagged = flagged ? 0 : 1; });
-        if (state.current?.id) state.current.flagged = flagged ? 0 : 1;
-        renderList();
-        if (cur) await openMail(cur.id);
-      }, 'S'],
-      ['归档', async () => {
-        if (!n) return toast('先选一封邮件');
-        await api('archive_messages', { ids });
-        state.current = null;
-        await loadTree(); await loadRows();
-        toast(`已归档 ${n} 封`);
-      }, 'E'],
-      ['删除', async () => (n ? deletePicked() : toast('先选一封邮件')), 'Del'],
-      '-',
-      ['下一封', () => stepRow(1), 'J'],
-      ['上一封', () => stepRow(-1), 'K'],
-      '-',
-      ['快速回复发送', () => quickReply(), 'Ctrl+Enter'],
-      '-',
-      ['添加 / 编辑备注…', async () => {
-        if (!cur) return toast('先选一封邮件');
-        const ex = await api('mail_extra', { id: Number(cur.id) }).catch(() => null);
-        const v = await ask('备注', ex?.note || '', '只存在本机，不写进邮件');
-        if (v === undefined) return;
-        await api('set_note', { id: Number(cur.id), note: String(v) });
-        if (state.current?.id) await openMail(state.current.id);
-        toast(v ? '备注已保存' : '备注已清空');
-      }],
-      ['朗读本封 / 停止朗读', () => (cur ? toggleSpeak(cur) : toast('先选一封邮件'))],
-      ['保存长截图…', () => (cur ? exportCurrent(cur, 'image') : toast('先选一封邮件'))],
-      ['导出 PDF…', () => (cur ? exportCurrent(cur, 'pdf') : toast('先选一封邮件'))],
-    ],
-    rules: [
       ['管理过滤规则…', () => openRules()],
       ['规则包…', () => openPacks()],
       ['立即收取并应用', () => syncAllFolders()],
-    ],
-    tools: [
-      ['系统设置…', () => openSettings(), 'Ctrl+,'],
-      ['立即锁定', () => openLock(), 'Ctrl+L'],
+      '-',
       ['附件中心…', () => openAttCenter(), 'Ctrl+Shift+A'],
       ['最近查看的邮件…', () => goView('recent_all')],
       ['云附件空间…', () => openDav()],
       ['链接安全检查…', () => (cur ? scanLinks(cur) : toast('先选一封邮件'))],
       ['恢复隐藏的文件夹…', () => restoreHiddenFolders()],
       ['把本地删除同步到服务器…', () => pushDeletesNow()],
+      ['立即锁定', () => openLock(), 'Ctrl+L'],
       '-',
-      [`${paused ? '✓ ' : ''}暂停自动收信`, async () => {
-        await api('set_settings', { values: { sync_paused: paused ? '0' : '1' } });
-        state.settings = (await api('get_settings')) ?? state.settings;
-        scheduleAutoSync();
-        toast(paused ? '已恢复自动收信' : '已暂停自动收信（手动收取不受影响）');
-      }],
-      ['立即收取', () => syncAllFolders(), 'F5'],
-    ],
-    view: [
       sub('聚合方式', [
         [`${state.mode === 'thread' ? '✓ ' : ''}按会话`, () => setGroupMode('thread')],
         [`${state.mode === 'sender' ? '✓ ' : ''}按发件人`, () => setGroupMode('sender')],
@@ -3937,6 +3894,14 @@ function menuDefs() {
       ]),
       '-',
       ['刷新列表', async () => { await loadTree(); await loadRows(); toast('已刷新'); }, 'F9'],
+      [`${paused ? '✓ ' : ''}暂停自动收信`, async () => {
+        await api('set_settings', { values: { sync_paused: paused ? '0' : '1' } });
+        state.settings = (await api('get_settings')) ?? state.settings;
+        scheduleAutoSync();
+        toast(paused ? '已恢复自动收信' : '已暂停自动收信（手动收取不受影响）');
+      }],
+      '-',
+      ['退出', () => quitApp(), 'Ctrl+Q'],
     ],
     help: [
       ['快捷键与搜索语法…', () => openShortcuts(), 'F1'],
@@ -4828,6 +4793,7 @@ function bindExtra2() {
   on('sClose', 'click', () => closeSettings());
   on('sCancel', 'click', () => closeSettings());
   on('sSave', 'click', () => saveSettings());
+  $('sTabs')?.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => showSetTab(b.dataset.tab)));
   on('sDavTest', 'click', () => testDav());
   on('sDavOpen', 'click', () => openDav());
   on('sContacts', 'click', () => openContacts());
