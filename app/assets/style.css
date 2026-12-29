@@ -154,7 +154,7 @@ input::placeholder { color: var(--text-sub); }
   /* 列的最小宽度必须能给到 0，否则一封长标题的邮件就能把整列顶出窗口，
      出现「右侧读信区被屏幕边缘裁掉」的现象。 */
   /* 前两列宽度由两条分界线拖动改（--sw / --lw），第三列吃掉剩下的 */
-  grid-template-columns: var(--sw, 262px) var(--lw, 460px) minmax(300px, 1fr);
+  grid-template-columns: var(--sw, 262px) var(--lw, 520px) minmax(300px, 1fr);
   gap: 0;
   height: 100%;
   padding: 0;
@@ -172,7 +172,7 @@ input::placeholder { color: var(--text-sub); }
   cursor: col-resize;
 }
 .vsplit#vsA { left: var(--sw, 262px); }
-.vsplit#vsB { left: calc(var(--sw, 262px) + var(--lw, 460px)); }
+.vsplit#vsB { left: calc(var(--sw, 262px) + var(--lw, 520px)); }
 .vsplit::after {
   content: '';
   position: absolute;

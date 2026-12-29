@@ -4507,7 +4507,7 @@ function bind() {
 /* ------------------------------------------------------- 三栏分界线拖动
    普通版三栏是 QSplitter，线能拖；这边用两条绝对定位的把手改 CSS 变量，
    宽度记在 localStorage，双击把手恢复默认。 */
-const COL_DEF = { sw: 262, lw: 460 };
+const COL_DEF = { sw: 262, lw: 520 };
 function colWidths() {
   const app = document.querySelector('.app');
   const cs = getComputedStyle(app);
