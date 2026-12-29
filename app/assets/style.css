@@ -19,6 +19,9 @@ body.dark[data-variant="rose"] { --accent: #f06a98; --accent-dark: #f78fb2; --ac
   --hover: #f2f6ff;
   --border: #e2e8f2;
   --border-strong: #cfd8e6;
+  /* 窗口最外圈那道描边：比 --border 更淡，只用来让窗口跟桌面分得开，
+     别用 --border 那种偏白的色，否则整圈看着就是一条白边 */
+  --edge: rgba(15, 23, 42, 0.08);
   --text: #1e2430;
   --text-mid: #59647a;
   --text-sub: #8a94a6;
@@ -44,6 +47,7 @@ body.dark {
   --hover: #2b313d;
   --border: #2e3542;
   --border-strong: #3b4352;
+  --edge: rgba(255, 255, 255, 0.08);
   --text: #e6eaf2;
   --text-mid: #aab4c6;
   --text-sub: #7d879a;
@@ -66,7 +70,9 @@ html, body {
 }
 
 body {
-  background: var(--bg);
+  /* 背景色只能画在 .shell 上：body 一铺满就是个矩形直角，
+     会把 .shell 那 16px 圆角整个盖掉，四角看着就是尖的加一圈白边 */
+  background: transparent;
   color: var(--text);
   font: 13px/1.5 var(--font);
   overflow: hidden;
@@ -1061,7 +1067,8 @@ body { background: transparent; }
   flex-direction: column;
   background: var(--bg);
   border-radius: 16px;
-  border: 1px solid var(--border);
+  /* 外圈用 --edge 而不是 --border：后者偏白，一圈下来就是「白边」 */
+  border: 1px solid var(--edge);
   overflow: hidden;
   box-sizing: border-box;
 }

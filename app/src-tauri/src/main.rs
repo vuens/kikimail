@@ -2021,6 +2021,10 @@ fn round_corners(win: &tauri::WebviewWindow) {
     }
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_ROUND: i32 = 2;
+    // 无边框窗口在 Win11 上还会被 DWM 画一圈 1px 的边框（颜色取自系统边框色，
+    // 亮底下就是一条白边）。这里把它设成「不要边框色」，边缘就只剩 CSS 自己那圈淡描边。
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
     if let Ok(h) = win.hwnd() {
         let pref = DWMWCP_ROUND;
         unsafe {
@@ -2029,6 +2033,13 @@ fn round_corners(win: &tauri::WebviewWindow) {
                 DWMWA_WINDOW_CORNER_PREFERENCE,
                 &pref as *const i32 as *const std::ffi::c_void,
                 std::mem::size_of::<i32>() as u32,
+            );
+            let none = DWMWA_COLOR_NONE;
+            DwmSetWindowAttribute(
+                h.0 as isize,
+                DWMWA_BORDER_COLOR,
+                &none as *const u32 as *const std::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
             );
         }
     }
