@@ -364,13 +364,13 @@ class MainWindow(QMainWindow):
         # 状态栏直接被它们撑成一条细栏，左侧只有这一排图标
         self.status_foot = QWidget()
         self._status_foot_lay = QHBoxLayout(self.status_foot)
-        self._status_foot_lay.setContentsMargins(6, 0, 0, 0)
-        self._status_foot_lay.setSpacing(2)
-        # 同一批菜单/动作的第二套小号图标（只在折叠侧栏时露出来）
-        self.btn_stat_acct = self._foot_btn("person", "账户", 22)
-        self.btn_stat_set = self._foot_btn("gear", "设置", 22)
-        self.btn_stat_help = self._foot_btn("help", "帮助", 22)
-        self.btn_stat_side = self._foot_btn("panel", "展开左侧栏", 22)
+        self._status_foot_lay.setContentsMargins(10, 0, 0, 0)
+        self._status_foot_lay.setSpacing(4)
+        # 同一批菜单/动作的第二套图标（只在折叠侧栏时露出来）
+        self.btn_stat_acct = self._foot_btn("person", "账户", 32, 36)
+        self.btn_stat_set = self._foot_btn("gear", "设置", 32, 36)
+        self.btn_stat_help = self._foot_btn("help", "帮助", 32, 36)
+        self.btn_stat_side = self._foot_btn("panel", "展开左侧栏", 32, 36)
         self.btn_stat_side.clicked.connect(lambda *_: self.toggle_side_pane())
         for b in (self.btn_stat_acct, self.btn_stat_set, self.btn_stat_help,
                   self.btn_stat_side):
@@ -389,20 +389,23 @@ class MainWindow(QMainWindow):
         bar.addPermanentWidget(self.status_label)
         bar.addPermanentWidget(self.dav_label)
         bar.addPermanentWidget(self.count_label)
+        # 下栏比原来高一截（1.5 倍），图标也跟着放大，看着才不空
+        bar.setFixedHeight(40)
         self.setStatusBar(bar)
 
-    def _foot_btn(self, kind: str, tip: str, size: int = 30) -> QToolButton:
+    def _foot_btn(self, kind: str, tip: str, size: int = 30,
+                  fixed_width: int | None = None) -> QToolButton:
         """侧栏左下角那几个图标按钮（账户 / 设置 / 帮助 / 侧栏开合）。
 
-        size < 30 的那套是给状态栏用的小号版：宽度固定，免得把状态栏拉宽。
+        传了 fixed_width 的是状态栏那套：宽高都锁死，免得把状态栏拉宽。
         """
         b = QToolButton()
         b.setObjectName("sidefoot")
         b.setToolTip(tip)
         b.setAutoRaise(True)
         b.setFixedHeight(size)
-        if size < 30:
-            b.setFixedWidth(26)
+        if fixed_width:
+            b.setFixedWidth(fixed_width)
             b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         else:
             b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -1427,9 +1430,9 @@ class MainWindow(QMainWindow):
             b = getattr(self, btn, None)
             if b is not None:
                 b.setIcon(line_icon(kind, palette["text_sub"],
-                                    18 if btn.startswith("btn_foot") else 15))
+                                    18 if btn.startswith("btn_foot") else 20))
                 b.setStyleSheet(
-                    "QToolButton { border: 0; border-radius: 7px; background: transparent; }"
+                    "QToolButton { border: 0; border-radius: 8px; background: transparent; }"
                     "QToolButton:hover { background: %s; }" % palette["hover"])
         # 无边框窗口没有系统阴影，给最外层画一圈 1px 边，跟桌面分得开
         self.central.setStyleSheet(
