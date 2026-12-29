@@ -145,7 +145,25 @@ input::placeholder { color: var(--text-sub); }
 
 .grow { flex: 1; }
 
-/* ---------------------------------------------------------------- 外框 */
+/* 阅读区右上角：展开 / 关闭右侧栏（浮在窗控左边，跟着窗口走） */
+.wpanel {
+  position: absolute; top: 6px; right: 148px;
+  width: 26px; height: 22px;
+  display: flex; align-items: center; justify-content: center;
+  border: 0; background: transparent; color: var(--text-sub);
+  border-radius: 6px; cursor: pointer;
+  z-index: 41;
+  pointer-events: auto;   /* 顶部那条拖拽带是 pointer-events:none，按钮得自己开回来 */
+}
+.wpanel:hover { background: var(--hover); color: var(--text); }
+.wpanel svg { width: 15px; height: 15px; }
+body.reader-off .reader { display: none; }
+body.reader-off .app { grid-template-columns: var(--sw, 262px) minmax(300px, 1fr); }
+body.reader-off #vsB { display: none; }
+body.reader-off #vsA { left: var(--sw, 262px); }
+body.reader-off .rhead { padding-right: 172px; }
+
+/* 三栏：都是整块平面，中间只用竖线分 */
 /* 普通版是「一整块平面 + 1px 竖线分栏」，不是三张圆角卡片：
    卡片式会让侧栏/列表/阅读各有自己的边，看起来就不像同一个窗口。 */
 .app {
@@ -262,6 +280,10 @@ input::placeholder { color: var(--text-sub); }
 /* 树顶那两行（常用收件箱 / 所有邮箱）：名字占满中间，右端放未读数和展开箭头 */
 .qrow .qlabel { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qrow .treecaret { flex: none; color: var(--text-sub); font-size: 11px; width: 12px; text-align: center; }
+.qrow .caret { color: var(--text-sub); margin-right: 2px; }
+/* 「所有邮箱」展开后的二级视图行：比分组标题再往里缩一格 */
+.qrow.qsub { padding-left: 30px; font-weight: 500; }
+.qrow.qsub.on { font-weight: 600; }
 .qrow:hover { background: var(--hover); color: var(--text); }
 /* 快捷视图前面的线条图标（内联 SVG，跟着文字颜色走） */
 .qrow .qico { flex: none; width: 15px; height: 15px; display: inline-flex; color: var(--text-sub); }
@@ -345,7 +367,7 @@ input::placeholder { color: var(--text-sub); }
 }
 /* 邮箱名占满中间，太长就省略号；未读数和 ⋯ 固定在右端，别把名字挤掉 */
 .acc .mail { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.acc .caret { flex: none; color: var(--text-sub); font-size: 11px; width: 10px; }
+.acc .caret { color: var(--text-sub); }
 .acc .n { flex: none; font-size: 11px; font-weight: 600; color: var(--accent); }
 /* 普通版那个 ⋯ 是一直露着的，不用悬停才出现 */
 .acc .accmore { flex: none; color: var(--text-sub); padding: 0 2px; border-radius: 4px; }
@@ -455,14 +477,22 @@ input::placeholder { color: var(--text-sub); }
 .cats { display: inline-flex; align-items: center; gap: 2px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
 .cats .chip.cat { padding: 3px 8px; font-size: 12.5px; white-space: nowrap; flex: 0 0 auto; }
 
-/* 自绘小箭头，不用字符拼，免得歪 */
+/* 小三角：纯 CSS 画，元素里一个字都不放。
+   以前这里既画了三角又塞了 ▸ 字符，于是每行前面顶着两个箭头（用户指出的） */
 .caret {
+  flex: none;
   width: 0; height: 0;
-  border-left: 3.5px solid transparent;
-  border-right: 3.5px solid transparent;
-  border-top: 4px solid currentColor;
-  margin-top: 1px;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid currentColor;
   opacity: .7;
+}
+.caret.open {
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid currentColor;
+  border-bottom: 0;
+  margin-top: 2px;
 }
 
 .list {
@@ -1535,7 +1565,9 @@ body { background: transparent; }
   font-size: 9px; text-align: center;
   color: var(--text-sub); cursor: pointer; user-select: none;
 }
-.folderrow .fcaret.ghost { cursor: default; }
+.folderrow .fcaret.blank { cursor: default; }
+/* 注意：占位三角不能叫 .ghost —— 那个类在对话框里是「灰底小按钮」，
+   套到 span 上会画出一个边框来（侧栏文件夹行前面那个小方框就是这么来的） */
 .folderrow .folder {
   flex: 1; min-width: 0;
   display: flex; align-items: center; gap: 6px;

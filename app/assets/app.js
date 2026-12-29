@@ -36,6 +36,9 @@ const state = {
   imgCount: 0,
   // 已经弹过提醒的待办 id，避免每 30 秒重复弹
   todoNotified: new Set(),
+  // 「所有邮箱」这一组是展开着的吗（默认合着，跟普通版一样，点开才铺开跨账户视图）
+  allOpen: false,
+  counts: null,               // 最近一次 view_counts 的结果，给侧栏那些视图行显数字
 };
 
 const $ = (id) => document.getElementById(id);
@@ -267,6 +270,19 @@ const QICONS = {
   mailbox: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M1.8 4.4h4.4l1.2 1.6h6.8v6.4H1.8z"/><path d="M1.8 4.4V3.2h3.6l.8 1.2"/></svg>',
 };
 
+/* 「所有邮箱」里面装的那些跨账户视图：名字和顺序照普通版 config.VIEWS，
+   第三项是 view_counts 里的字段名（没有就不显数字） */
+const ALL_VIEWS = [
+  ['unread_all', '所有未读', 'unread'],
+  ['all_all', '所有邮件', null],
+  ['trash_all', '所有已删除', null],
+  ['junk_all', '所有垃圾邮件', null],
+  ['snoozed_all', '所有稍后处理', 'snoozed'],
+  ['flagged_all', '所有星标', 'flagged'],
+  ['todo_all', '所有待办', 'todos'],
+  ['attach_all', '所有附件', 'attach'],
+];
+
 /* 快捷视图右端的小数字（普通版「常用收件箱 1」「所有未读 3」那种） */
 async function refreshQuickCounts() {
   let c = null;
@@ -279,10 +295,9 @@ async function refreshQuickCounts() {
     ? state.folders.filter((f) => f.role === 'inbox' && pins.has(Number(f.account_id)))
       .reduce((s, f) => s + Number(f.unread || 0), 0)
     : c.inbox;
+  state.counts = c;
   put('qInbox', pinUnread);
-  put('qUnread', c.unread);
-  put('qFlagged', c.flagged);
-  put('qDrafts', c.drafts);
+  for (const [key, , ck] of ALL_VIEWS) if (ck) put('vc_' + key, c[ck]);
 }
 
 function initQuickIcons() {
@@ -350,19 +365,34 @@ function renderSidebar() {
       <span class="qlabel">常用收件箱</span>
       <em id="qInbox">${inboxUnread || ''}</em>
     </button>`);
-  parts.push(`<button class="qrow" id="rowAllMail">
+  // 「所有邮箱」跟普通版一样只当分组标题：点它开合，展开后铺出那些跨账户视图
+  // 当前正在看「所有邮箱」里的某一项时，这一组得自动打开，不然看不见选中项（普通版同此）
+  const allOpen = !!state.allOpen
+    || (state.scope.kind === 'view' && String(state.scope.id) !== 'inbox_all');
+  const cnt = state.counts || {};
+  parts.push(`<button class="qrow" id="rowAllMail" title="跨账户的快捷视图都在这里面：点一下展开 / 收起">
       <span class="qico">${QICONS.mailbox}</span>
       <span class="qlabel">所有邮箱</span>
-      <span class="treecaret">${state.hideAccounts ? '▸' : '▾'}</span>
+      <span class="caret${allOpen ? ' open' : ''}"></span>
     </button>`);
+  if (allOpen) {
+    for (const [key, label, ck] of ALL_VIEWS) {
+      const on = state.scope.kind === 'view' && String(state.scope.id) === key;
+      const num = ck && Number(cnt[ck]) ? String(cnt[ck]) : '';
+      parts.push(`<button class="qrow qsub${on ? ' on' : ''}" data-scope="${key}">
+        <span class="qico">${QICONS[key] ?? QICONS.all_all}</span>
+        <span class="qlabel">${label}</span>
+        <em id="vc_${key}">${num}</em>
+      </button>`);
+    }
+  }
   parts.push('<div class="sep" role="separator"></div>');
   for (const acc of state.accounts) {
-    if (state.hideAccounts) break;      // 点了「所有邮箱」把它收起来，只留上面那行标题
     const folders = sortFolders((groups.get(acc.id) ?? []).filter((f) => f.role !== 'all' && !hidden.has(Number(f.id))));
     const open = state.openAll ? true : Number(state.openAcc) === Number(acc.id);
     parts.push(`
       <div class="acc${open ? ' open' : ''}" data-acc="${acc.id}">
-        <span class="caret">${open ? '▾' : '▸'}</span>
+        <span class="caret${open ? ' open' : ''}"></span>
         <span class="dot" style="background:${esc(acc.color || '#1f6feb')}"></span>
         <span class="mail">${esc(acc.display_name && acc.display_name !== acc.email ? acc.display_name : acc.email)}</span>
         <span class="accstar${Number(acc.pinned) ? ' on' : ''}" title="设为常用（收件箱进「常用收件箱」）">★</span>
@@ -393,7 +423,7 @@ function renderSidebar() {
           <div class="folderrow${kids.length ? ' haskids' : ''}" style="padding-left:${pad}px">
             ${kids.length
               ? `<span class="fcaret" data-fold="${esc(n.nm)}">${shut ? '▸' : '▾'}</span>`
-              : '<span class="fcaret ghost"></span>'}
+              : '<span class="fcaret blank"></span>'}
             <button class="folder" data-folder="${n.f.id}">
               <span>${esc(folderLabel(n.f))}</span>
               ${n.f.unread ? `<span class="n">${n.f.unread}</span>` : ''}
@@ -408,10 +438,9 @@ function renderSidebar() {
 
   // 树顶「所有邮箱」：点一下把整片账号列表收起 / 放下（跟普通版分组标题一样）
   tree.querySelector('#rowAllMail')?.addEventListener('click', () => {
-    state.hideAccounts = !state.hideAccounts;
-    state.openAll = false;
-    if (state.hideAccounts) state.openAcc = null;
+    state.allOpen = !state.allOpen;
     renderSidebar();
+    refreshQuickCounts().catch(() => {});
   });
   // 树顶「常用收件箱」：切到跨账号收件箱视图
   tree.querySelectorAll('[data-scope]').forEach((el) => {
@@ -473,8 +502,6 @@ function renderSidebar() {
   });
   const expBtn = $('btnExpandAll');
   if (expBtn) expBtn.textContent = state.openAll ? '收起其他账号' : '展开全部账号';
-  const caret = $('allMailCaret');
-  if (caret) caret.textContent = state.hideAccounts ? '▸' : '▾';
 
   tree.querySelectorAll('[data-newfolder]').forEach((el) => {
     el.addEventListener('click', () => newFolder(Number(el.dataset.newfolder)));
@@ -4291,14 +4318,20 @@ function bind() {
     });
   });
 
+  /* 阅读区右上角：展开 / 关闭右侧栏。收起后只剩侧栏 + 列表两栏，状态记在本地 */
+  const applyReaderOff = (off) => document.body.classList.toggle('reader-off', !!off);
+  applyReaderOff(localStorage.getItem('kmrs.readerOff') === '1');
+  $('btnPanel')?.addEventListener('click', () => {
+    const off = !document.body.classList.contains('reader-off');
+    applyReaderOff(off);
+    localStorage.setItem('kmrs.readerOff', off ? '1' : '0');
+    const b = $('btnPanel');
+    if (b) b.title = off ? '展开右侧栏' : '关闭右侧栏';
+  });
+
   /* 列表操作条上的「＋ 新建分类」「⚙ 设置自动分类规则」（跟普通版同一排的两个小按钮） */
   $('btnCatAdd')?.addEventListener('click', () => { newLabelForPicked(); });
   $('btnCatRule')?.addEventListener('click', () => openRules());
-  /* 「所有邮箱」那行标题：点一下把整片账号列表收起 / 放下（跟普通版的分组标题一样） */
-  $('btnAllMail')?.addEventListener('click', () => {
-    state.hideAccounts = !state.hideAccounts;
-    renderSidebar();
-  });
 
   /* 展开 / 收起全部账号：手风琴的临时例外，点某个账号名就回到单展开。
      只绑一次，renderSidebar 只负责改文案（重复绑定会让一次点击 toggle 两回） */
