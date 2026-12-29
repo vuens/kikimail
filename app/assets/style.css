@@ -467,6 +467,19 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
 .folder.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .folder .n { margin-left: auto; font-size: 11px; color: var(--accent); }
 
+/* 侧栏开合动画：账户下的文件夹、以及文件夹的子夹都装在这种壳里，
+   高度由 JS 从 0 滑到内容高（或反过来），别用 max-height 硬编码，层数一多就不准。
+   注意别给 .shut 写 height:0 !important —— 内联高度会被 !important 压住，
+   展开时就只剩「到点突然弹出来」，一点过渡都没有。 */
+.accfold, .subfold {
+  overflow: hidden;
+  transition: height .2s cubic-bezier(.4, 0, .2, 1);
+  will-change: height;
+}
+@media (prefers-reduced-motion: reduce) {
+  .accfold, .subfold { transition: none; }
+}
+
 .sidefoot {
   display: flex;
   gap: 4px;
@@ -628,6 +641,23 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
   border-radius: 999px;
   background: var(--accent);
   color: #fff;
+  flex: none;
+  margin-left: 6px;
+}
+
+/* 聚合行点开变二级列表：新内容从右侧轻推入 + 淡入；返回时反向 */
+#list.slide-in { animation: listIn .18s cubic-bezier(.4, 0, .2, 1) both; }
+#list.slide-back { animation: listBack .18s cubic-bezier(.4, 0, .2, 1) both; }
+@keyframes listIn {
+  from { opacity: .2; transform: translateX(18px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes listBack {
+  from { opacity: .2; transform: translateX(-18px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #list.slide-in, #list.slide-back { animation: none; }
 }
 .clip { color: var(--text-sub); font-size: 11px; }
 

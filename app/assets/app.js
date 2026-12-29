@@ -354,6 +354,68 @@ function sortFolders(list) {
   });
 }
 
+/* 一个账号下的文件夹树（服务器上是 "父/子" 这种名字，这里按层级真铺开）。
+   子夹不再直接平铺进父行下面，而是各自装进一个 .subfold 壳里，壳高走 CSS 过渡，
+   点三角时才能「滑」出来而不是一下子蹦出来。 */
+function foldersHtml(folders) {
+  const nodes = new Map();
+  for (const f of folders) {
+    const nm = String(f.name || '').replace(/^\[Gmail\]\//i, '');
+    nodes.set(nm, { f, nm, kids: [] });
+  }
+  const roots = [];
+  for (const n of nodes.values()) {
+    const slash = n.nm.lastIndexOf('/');
+    const parentNm = slash > 0 ? n.nm.slice(0, slash) : '';
+    const parent = parentNm ? nodes.get(parentNm) : null;
+    if (parent) parent.kids.push(n); else roots.push(n);
+  }
+  const collapsed = state.foldCollapsed || (state.foldCollapsed = new Set());
+  const one = (n, depth) => {
+    const kids = n.kids;
+    const shut = collapsed.has(n.nm);
+    // 普通版是 QTreeWidget 每级缩进 22px，这里照抄，别自己发明 14px
+    const pad = 30 + depth * 22;
+    const row = `
+      <div class="folderrow${kids.length ? ' haskids' : ''}" style="padding-left:${pad}px">
+        ${kids.length
+          ? `<span class="fcaret" data-fold="${esc(n.nm)}">${shut ? '▸' : '▾'}</span>`
+          : '<span class="fcaret blank"></span>'}
+        <button class="folder" data-folder="${n.f.id}">
+          <span>${esc(folderLabel(n.f))}</span>
+          ${n.f.unread ? `<span class="n">${n.f.unread}</span>` : ''}
+        </button>
+      </div>`;
+    if (!kids.length) return row;
+    const inner = kids.map((k) => one(k, depth + 1)).join('');
+    return row + `<div class="subfold${shut ? ' shut' : ''}"${shut ? ' style="height:0" aria-hidden="true"' : ''}>${inner}</div>`;
+  };
+  return roots.map((n) => one(n, 0)).join('');
+}
+
+/* 高度过渡的通用干活函数：从当前高度滑到目标高度，开完再落回 auto，
+   这样后面换内容 / 换字号不会卡在某个写死的像素值上。 */
+function slideHeight(el, open, ms = 200) {
+  if (!el) return;
+  const startH = el.getBoundingClientRect().height;
+  el.style.height = 'auto';
+  const full = el.offsetHeight;
+  el.style.height = startH + 'px';
+  void el.offsetHeight;            // 先把起始高度落地，浏览器才会认这次的过渡
+  el.style.height = (open ? full : 0) + 'px';
+  if (open) {
+    if (el._slideTimer) clearTimeout(el._slideTimer);
+    el._slideTimer = setTimeout(() => {
+      el.style.height = 'auto';
+      el.classList.remove('shut');
+    }, ms + 40);
+    el.removeAttribute('aria-hidden');
+  } else {
+    el.classList.add('shut');
+    el.setAttribute('aria-hidden', 'true');
+  }
+}
+
 function renderSidebar() {
   // 正在拖账号排序时别重绘：DOM 一换被拖的那行就没了，pointer 序列也断，松手落不进新位置
   if (state.accDrag?.started) { state.sidebarDirty = true; return; }
@@ -431,41 +493,10 @@ function renderSidebar() {
         <span class="accstar${Number(acc.pinned) ? ' on' : ''}" title="设为常用（收件箱进「常用收件箱」）">★</span>
         <span class="accmore" title="这个账户的更多操作">⋯</span>
       </div>`);
-    if (open) {
-      // 服务器上的子文件夹是 "父/子" 这种名字。这里真按树渲染：
-      // 有子夹的父夹前面带三角，点三角折叠/展开（跟普通版 QTreeWidget 一样），点名字才是选中。
-      const nodes = new Map();
-      for (const f of folders) {
-        const nm = String(f.name || '').replace(/^\[Gmail\]\//i, '');
-        nodes.set(nm, { f, nm, kids: [] });
-      }
-      const roots = [];
-      for (const n of nodes.values()) {
-        const slash = n.nm.lastIndexOf('/');
-        const parentNm = slash > 0 ? n.nm.slice(0, slash) : '';
-        const parent = parentNm ? nodes.get(parentNm) : null;
-        if (parent) parent.kids.push(n); else roots.push(n);
-      }
-      const collapsed = state.foldCollapsed || (state.foldCollapsed = new Set());
-      const drawNode = (n, depth) => {
-        const kids = n.kids;
-        const shut = collapsed.has(n.nm);
-        // 普通版是 QTreeWidget 每级缩进 22px，这里照抄，别自己发明 14px
-  const pad = 30 + depth * 22;
-        parts.push(`
-          <div class="folderrow${kids.length ? ' haskids' : ''}" style="padding-left:${pad}px">
-            ${kids.length
-              ? `<span class="fcaret" data-fold="${esc(n.nm)}">${shut ? '▸' : '▾'}</span>`
-              : '<span class="fcaret blank"></span>'}
-            <button class="folder" data-folder="${n.f.id}">
-              <span>${esc(folderLabel(n.f))}</span>
-              ${n.f.unread ? `<span class="n">${n.f.unread}</span>` : ''}
-            </button>
-          </div>`);
-        if (!shut) kids.forEach((k) => drawNode(k, depth + 1));
-      };
-      roots.forEach((n) => drawNode(n, 0));
-    }
+    // 子文件夹总是渲染进 .accfold 壳里（收起时壳高 0），点账户名时只动壳高，
+    // 不整棵重绘，才能看到滑出来的效果
+    parts.push(`<div class="accfold${open ? '' : ' shut'}" data-accfold="${acc.id}"`
+      + (open ? '' : ' style="height:0" aria-hidden="true"') + `>${foldersHtml(folders)}</div>`);
   }
   tree.innerHTML = parts.join('') || '<div class="empty">还没有账号</div>';
 
@@ -500,23 +531,45 @@ function renderSidebar() {
     });
   });
 
-  // 文件夹树的三角：只折叠/展开子夹，不选中
+  // 文件夹树的三角：只折叠/展开子夹，不选中。子夹装在 .subfold 壳里，动壳高做动画
   tree.querySelectorAll('[data-fold]').forEach((el) => {
     el.addEventListener('click', (e) => {
       e.stopPropagation();
       const nm = el.dataset.fold;
       const set = state.foldCollapsed || (state.foldCollapsed = new Set());
-      if (set.has(nm)) set.delete(nm); else set.add(nm);
-      renderSidebar();
+      const shut = set.has(nm);
+      if (shut) set.delete(nm); else set.add(nm);
+      el.textContent = shut ? '▾' : '▸';
+      slideHeight(el.closest('.folderrow')?.nextElementSibling, shut);
     });
   });
-  // 账号名：点一下只展开/收起（手风琴），右键才是账户菜单
-  tree.querySelectorAll('[data-acc]').forEach((el) => {
+  // 账号名：点一下只展开/收起（手风琴），右键才是账户菜单。
+  // 这里不重绘整个侧栏，改成原地改 .acc/.caret 状态 + 动 .accfold 壳高，
+  // 展开、收起才有过渡；其余账号同时滑回去。
+  tree.querySelectorAll('.acc[data-acc]').forEach((el) => {
     el.addEventListener('click', () => {
       const id = Number(el.dataset.acc);
+      const wasOpen = !state.openAll && Number(state.openAcc) === id;
       state.openAll = false;
-      state.openAcc = Number(state.openAcc) === id ? null : id;
-      renderSidebar();
+      if (wasOpen) {
+        state.openAcc = null;
+        el.classList.remove('open');
+        el.querySelector('.caret')?.classList.remove('open');
+        slideHeight(tree.querySelector(`.accfold[data-accfold="${id}"]`), false);
+        return;
+      }
+      state.openAcc = id;
+      tree.querySelectorAll('.acc[data-acc]').forEach((other) => {
+        const oid = Number(other.dataset.acc);
+        if (oid !== id) {
+          other.classList.remove('open');
+          other.querySelector('.caret')?.classList.remove('open');
+          slideHeight(tree.querySelector(`.accfold[data-accfold="${oid}"]`), false);
+        }
+      });
+      el.classList.add('open');
+      el.querySelector('.caret')?.classList.add('open');
+      slideHeight(tree.querySelector(`.accfold[data-accfold="${id}"]`), true);
     });
     el.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -661,11 +714,12 @@ function rowHtml(r, opts = {}) {
       <div class="lines">
         <div class="l1">
           <span class="from">${esc(r.from_name || r.from_addr)}</span>
-          ${badge}${clip}
+          ${clip}
           <span class="subj">${esc(r.subject || '（无主题）')}</span>
           ${tags}
           <span class="grow"></span>
           <span class="date">${fmtDate(r.date_ts)}</span>
+          ${badge}
         </div>
         <div class="l2">
           <span class="snip">${esc(r.snippet || '')}</span>
@@ -1166,9 +1220,23 @@ async function selectRow(row) {
   await openMail(row.id);
 }
 
+/* 列表换内容时的过渡：进二级列表从右推到左，返回主列表反过来。
+   直接给 #list 加一次性的 animation class，animationend 后摘掉，避免下次不重播。 */
+function animList(dir = 1) {
+  const el = $('list');
+  if (!el) return;
+  el.classList.remove('slide-in', 'slide-back');
+  void el.offsetWidth;                 // 强制重排，同样的 class 再来一次也要重播
+  el.classList.add(dir >= 0 ? 'slide-in' : 'slide-back');
+  const done = () => el.classList.remove('slide-in', 'slide-back');
+  el.addEventListener('animationend', done, { once: true });
+  setTimeout(done, 400);
+}
+
 function openGroup(row) {
   state.group = { ids: row.ids.slice(), title: groupTitle(row), oldFirst: false, rowId: row.id };
   renderList();
+  animList(1);
   const first = currentRows()[0];
   if (first) selectRow(first);
 }
@@ -1186,6 +1254,7 @@ function closeGroup(silent = false) {
     state.current = back;
     renderList();
   }
+  animList(-1);
 }
 
 /* ------------------------------------------------------------------ 读信 */
