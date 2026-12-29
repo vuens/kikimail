@@ -191,7 +191,10 @@ fn add_label(conn: &Connection, msg_id: i64, label: &str) -> Result<()> {
 pub fn apply(conn: &Connection, msg_id: i64, list: &[RuleRow]) -> Result<Vec<String>> {
     let Some(f) = facts(conn, msg_id)? else { return Ok(Vec::new()) };
     let mut hit = Vec::new();
-    for rule in list.iter().filter(|r| r.enabled) {
+    for rule in list
+        .iter()
+        .filter(|r| r.enabled && (r.account_id.is_none() || r.account_id == Some(f.account_id)))
+    {
         if !match_rule(&f, rule) {
             continue;
         }
@@ -267,10 +270,9 @@ pub fn describe(rule: &RuleRow) -> String {
         }
     }
     format!(
-        "{}（{}）{}",
-        cparts.join(if rule.match_all { " 且 " } else { " 或 " }),
-        if rule.enabled { "已启用" } else { "已停用" },
-        if aparts.is_empty() { String::new() } else { format!(" → {}", aparts.join("、" )) }
+        "{} {}",
+        if cparts.is_empty() { "（未设置条件）".to_string() } else { cparts.join(if rule.match_all { " 且 " } else { " 或 " }) },
+        if aparts.is_empty() { String::new() } else { format!("→ {}", aparts.join("、")) }
     )
 }
 
@@ -285,6 +287,7 @@ mod tests {
             enabled: true,
             priority: 100,
             match_all: all,
+            account_id: None,
             conditions: conds.into(),
             actions: acts.into(),
             source: "local".into(),

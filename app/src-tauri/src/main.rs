@@ -56,6 +56,19 @@ fn set_account_order(state: tauri::State<'_, App>, ids: Vec<i64>) -> Result<(), 
     db::set_account_order(&conn, &ids).map_err(|e| e.to_string())
 }
 
+/// 侧栏「常用收件箱」认的账户：设为常用的那些
+#[tauri::command]
+fn pinned_accounts(state: tauri::State<'_, App>) -> Result<Vec<i64>, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::pinned_accounts(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_account_pinned(state: tauri::State<'_, App>, id: i64, pinned: bool) -> Result<(), String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::set_account_pinned(&conn, id, pinned).map_err(|e| e.to_string())
+}
+
 /// 侧栏：账号 + 它们各自的文件夹（已经是 roles 归一化过的中文显示名）
 #[tauri::command]
 fn tree(state: tauri::State<'_, App>) -> Result<Tree, String> {
@@ -895,6 +908,72 @@ fn account_update(
         .map_err(|e| e.to_string())
 }
 
+/// 邮箱设置窗保存：连接参数 + 密码 + 显示 + 签名一起写（普通版 5 个 tab 一次保存）
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn account_update_full(
+    state: tauri::State<'_, App>,
+    id: i64,
+    display_name: String,
+    color: String,
+    signature: String,
+    sync_days: i32,
+    imap_host: String,
+    imap_port: i32,
+    smtp_host: String,
+    smtp_port: i32,
+    smtp_ssl: Option<bool>,
+    starttls: Option<bool>,
+    secret: String,
+) -> Result<(), String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::update_account_full(
+        &conn,
+        id,
+        &display_name,
+        &color,
+        &signature,
+        sync_days,
+        &imap_host,
+        imap_port,
+        &smtp_host,
+        smtp_port,
+        smtp_ssl.unwrap_or(true),
+        starttls.unwrap_or(false),
+        &secret,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// 账户当前完整配置（邮箱设置窗要回填连接参数和加密方式）
+#[tauri::command]
+fn account_detail(state: tauri::State<'_, App>, id: i64) -> Result<serde_json::Value, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    conn.query_row(
+        "SELECT email, display_name, color, signature, sync_days,
+                imap_host, imap_port, smtp_host, smtp_port, smtp_ssl, starttls, oauth
+         FROM accounts WHERE id=?1",
+        rusqlite_::params![id],
+        |r| {
+            Ok(serde_json::json!({
+                "email": r.get::<_, String>(0)?,
+                "display_name": r.get::<_, String>(1)?,
+                "color": r.get::<_, String>(2)?,
+                "signature": r.get::<_, String>(3)?,
+                "sync_days": r.get::<_, i64>(4)?,
+                "imap_host": r.get::<_, String>(5)?,
+                "imap_port": r.get::<_, i64>(6)?,
+                "smtp_host": r.get::<_, String>(7)?,
+                "smtp_port": r.get::<_, i64>(8)?,
+                "smtp_ssl": r.get::<_, i64>(9)? != 0,
+                "starttls": r.get::<_, i64>(10)? != 0,
+                "oauth": r.get::<_, String>(11)?,
+            }))
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
 /// 删账户（连同这个账号的邮件一起清掉）
 #[tauri::command]
 fn account_delete(state: tauri::State<'_, App>, id: i64) -> Result<usize, String> {
@@ -1017,6 +1096,13 @@ fn due_todos(
     db::due_todos(&conn, within.unwrap_or(60), limit.unwrap_or(50)).map_err(|e| e.to_string())
 }
 
+/// 「最近查看的邮件」弹窗：查看时间 / 主题 / 发件人 / 邮箱 / 备注
+#[tauri::command]
+fn recent_viewed(state: tauri::State<'_, App>, limit: Option<i64>) -> Result<Vec<km_core::db::RecentRow>, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::recent_viewed_rows(&conn, limit.unwrap_or(80)).map_err(|e| e.to_string())
+}
+
 /// 清空「最近查看」
 #[tauri::command]
 fn clear_recent(state: tauri::State<'_, App>) -> Result<usize, String> {
@@ -1093,6 +1179,60 @@ fn save_rule(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn rule_save_full(
+    state: tauri::State<'_, App>,
+    name: String,
+    conditions: String,
+    actions: String,
+    match_all: Option<bool>,
+    enabled: Option<bool>,
+    priority: Option<i64>,
+    account_id: Option<i64>,
+) -> Result<i64, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::save_rule_full(
+        &conn,
+        name.trim(),
+        enabled.unwrap_or(true),
+        match_all.unwrap_or(true),
+        priority.unwrap_or(100),
+        account_id,
+        &conditions,
+        &actions,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn rule_update_full(
+    state: tauri::State<'_, App>,
+    id: i64,
+    name: String,
+    conditions: String,
+    actions: String,
+    match_all: Option<bool>,
+    enabled: Option<bool>,
+    priority: Option<i64>,
+    account_id: Option<i64>,
+) -> Result<(), String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::update_rule_full(
+        &conn,
+        id,
+        name.trim(),
+        enabled.unwrap_or(true),
+        match_all.unwrap_or(true),
+        priority.unwrap_or(100),
+        account_id,
+        &conditions,
+        &actions,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn delete_rule(state: tauri::State<'_, App>, id: i64) -> Result<(), String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     db::delete_rule(&conn, id).map_err(|e| e.to_string())
@@ -1104,12 +1244,77 @@ fn toggle_rule(state: tauri::State<'_, App>, id: i64, enabled: bool) -> Result<(
     db::toggle_rule(&conn, id, enabled).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn update_rule(
+    state: tauri::State<'_, App>,
+    id: i64,
+    name: String,
+    conditions: String,
+    actions: String,
+    match_all: Option<bool>,
+) -> Result<(), String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::update_rule(&conn, id, name.trim(), match_all.unwrap_or(true), &conditions, &actions)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn rule_move(state: tauri::State<'_, App>, id: i64, delta: i64) -> Result<(), String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    db::move_rule(&conn, id, delta).map_err(|e| e.to_string())
+}
+
 /// 拿现有邮件试一遍规则（改了规则不用等下一封邮件才知道对不对）
 #[tauri::command]
 fn run_rules_on(state: tauri::State<'_, App>, id: i64) -> Result<Vec<String>, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     let list = db::rules(&conn).map_err(|e| e.to_string())?;
     km_core::rules::apply(&conn, id, &list).map_err(|e| e.to_string())
+}
+
+/// 普通版那个「立即应用到收件箱」：把规则对着历史邮件整批跑一遍。
+/// `folder_id` 给了就只跑那个文件夹，不给就跑全库（跨账号）。
+#[tauri::command]
+fn run_rules_all(
+    state: tauri::State<'_, App>,
+    folder_id: Option<i64>,
+    limit: Option<i64>,
+) -> Result<usize, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    let list = db::rules(&conn).map_err(|e| e.to_string())?;
+    let lim = limit.unwrap_or(20000);
+    let mut ids: Vec<i64> = Vec::new();
+    // 两个闭包类型不同，不能塞进同一个 match，只能各写一支
+    if let Some(fid) = folder_id {
+        let mut stmt = conn
+            .prepare("SELECT id FROM messages WHERE folder_id=?1 ORDER BY id DESC LIMIT ?2")
+            .map_err(|e| e.to_string())?;
+        let it = stmt
+            .query_map(rusqlite_::params![fid, lim], |r| r.get::<_, i64>(0))
+            .map_err(|e| e.to_string())?;
+        for x in it.flatten() {
+            ids.push(x);
+        }
+    } else {
+        let mut stmt = conn
+            .prepare("SELECT id FROM messages ORDER BY id DESC LIMIT ?1")
+            .map_err(|e| e.to_string())?;
+        let it = stmt
+            .query_map(rusqlite_::params![lim], |r| r.get::<_, i64>(0))
+            .map_err(|e| e.to_string())?;
+        for x in it.flatten() {
+            ids.push(x);
+        }
+    }
+    let mut hit = 0usize;
+    for id in ids {
+        if let Ok(names) = km_core::rules::apply(&conn, id, &list) {
+            if !names.is_empty() {
+                hit += 1;
+            }
+        }
+    }
+    Ok(hit)
 }
 
 /// 规则包：从仓库（jsdelivr / GitHub raw / Gitee）拉索引和包，装进本地规则表
@@ -1687,6 +1892,72 @@ fn dav_list(state: tauri::State<'_, App>) -> Result<Vec<km_core::webdav::DavEntr
     dav.list_dir(&dav_folder(&conn))
 }
 
+/// 云附件空间弹窗一行：上传时间 / 文件 / 大小 / 来自哪封邮件 / 链接
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DavRow {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: i64,
+    pub modified: String,
+    pub origin: String,
+    pub url: String,
+}
+
+/// 列云端目录，顺手把「来自哪封邮件」按本地附件名对出来，再拼出可下载链接
+#[tauri::command]
+fn dav_rows(state: tauri::State<'_, App>) -> Result<Vec<DavRow>, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    let dav = dav_from_settings(&conn, None)?;
+    let folder = dav_folder(&conn);
+    let base = db::get_setting(&conn, "webdav_url")
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .to_string();
+    let list = dav.list_dir(&folder)?;
+    let mut out: Vec<DavRow> = Vec::new();
+    for e in list {
+        let mut origin = String::new();
+        if !e.is_dir {
+            let q: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT COALESCE(m.subject,''), COALESCE(m.from_name, m.from_addr, '')
+                       FROM attachments a JOIN messages m ON m.id = a.message_id
+                      WHERE a.name = ?1
+                      ORDER BY m.date_ts DESC LIMIT 1",
+                    [&e.name],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(|x| x.to_string())?;
+            if let Some((sub, from)) = q {
+                origin = if from.trim().is_empty() {
+                    sub
+                } else if sub.trim().is_empty() {
+                    from
+                } else {
+                    format!("{sub} · {from}")
+                };
+            }
+        }
+        let url = if e.is_dir || base.is_empty() {
+            String::new()
+        } else {
+            format!("{}/{}/{}", base, folder, e.name)
+        };
+        out.push(DavRow {
+            url,
+            origin,
+            name: e.name,
+            is_dir: e.is_dir,
+            size: e.size,
+            modified: e.modified,
+        });
+    }
+    Ok(out)
+}
+
 #[tauri::command]
 fn dav_quota(state: tauri::State<'_, App>) -> Result<km_core::webdav::DavQuota, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
@@ -1872,6 +2143,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             tree,
             set_account_order,
+            pinned_accounts,
+            set_account_pinned,
             messages,
             search,
             mail,
@@ -1901,6 +2174,8 @@ fn main() {
             attachments_all,
             set_autostart,
             account_update,
+            account_update_full,
+            account_detail,
             account_delete,
             folder_create,
             folder_delete,
@@ -1909,15 +2184,21 @@ fn main() {
             label_delete,
             due_todos,
             clear_recent,
+            recent_viewed,
             extract_attachment,
             collect_todo_attachments,
             archive_messages,
             move_messages,
             rules_list,
             save_rule,
+            rule_save_full,
+            rule_update_full,
             delete_rule,
             toggle_rule,
+            update_rule,
+            rule_move,
             run_rules_on,
+            run_rules_all,
             rulepack_sync,
             rulepack_state,
             rulepack_toggle,
@@ -1948,6 +2229,7 @@ fn main() {
             scan_links,
             dav_test,
             dav_list,
+            dav_rows,
             dav_quota,
             dav_upload,
             dav_download,

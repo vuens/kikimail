@@ -15,7 +15,7 @@ use crate::model::{
 };
 
 /// 和 Python 版的 user_version 对齐（v8 = 正文图片默认加载那一版）
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS accounts (
@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     color TEXT DEFAULT '#2f6fed',
     signature TEXT DEFAULT '',
     sync_days INTEGER DEFAULT 30,
+    -- 1 = 设为常用：收件箱进侧栏「常用收件箱」
+    pinned INTEGER DEFAULT 0,
     created_at TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS folders (
@@ -167,10 +169,45 @@ pub fn open(path: &Path) -> Result<Connection> {
 
 pub fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
+    // 老库升级：CREATE TABLE IF NOT EXISTS 不会补列，这里按需 ALTER
+    ensure_column(conn, "accounts", "pinned", "INTEGER DEFAULT 0")?;
     let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if v < SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
+    Ok(())
+}
+
+/// 表里没有这一列就加上（专门应付老库升级）
+fn ensure_column(conn: &Connection, table: &str, column: &str, decl: &str) -> Result<()> {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&sql)?;
+    let mut exists = false;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    for name in rows.flatten() {
+        if name.eq_ignore_ascii_case(column) {
+            exists = true;
+            break;
+        }
+    }
+    if !exists {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))?;
+    }
+    Ok(())
+}
+
+/// 设为常用的账户 id（侧栏「常用收件箱」按这个收）
+pub fn pinned_accounts(conn: &Connection) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare("SELECT id FROM accounts WHERE pinned = 1 ORDER BY id")?;
+    let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+    Ok(rows.flatten().collect())
+}
+
+pub fn set_account_pinned(conn: &Connection, id: i64, pinned: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE accounts SET pinned = ?2 WHERE id = ?1",
+        params![id, i32::from(pinned)],
+    )?;
     Ok(())
 }
 
@@ -697,6 +734,11 @@ fn map_message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
 /// 收件箱 / 未读 / 红旗都不该混进已删除、垃圾、已发送、草稿里的邮件——
 /// 这是 Python 版踩过一次的地方（视图把垃圾桶里的信也算进去了）。
 pub fn view_messages(conn: &Connection, view: &str, limit: i64) -> Result<Vec<MessageRow>> {
+    // 有没有设「常用」的账户：inbox_all 要不要按常用过滤全看这个
+    let has_pinned: bool = conn
+        .query_row("SELECT COUNT(*) FROM accounts WHERE pinned = 1", [], |r| r.get::<_, i64>(0))
+        .map(|n| n > 0)
+        .unwrap_or(false);
     let cond = match view {
         "unread_all" => "m.seen = 0 AND f.role NOT IN ('trash','junk','sent','drafts')",
         "flagged_all" => "m.flagged = 1 AND f.role NOT IN ('trash','junk','sent','drafts')",
@@ -705,7 +747,14 @@ pub fn view_messages(conn: &Connection, view: &str, limit: i64) -> Result<Vec<Me
         "attach_all" => "m.has_attachment = 1 AND f.role NOT IN ('trash','junk','sent','drafts')",
         "noted_all" => "COALESCE(m.note,'') <> '' AND f.role NOT IN ('trash','junk','sent','drafts')",
         "recent_all" => "COALESCE(m.viewed_at,0) > 0 AND f.role NOT IN ('trash','junk','sent','drafts')",
-        "inbox_all" => "f.role = 'inbox'",
+        "inbox_all" => {
+        // 「常用收件箱」＝设为常用的那些账户的收件箱；一个都没设就退回全部（别给个空列表）
+        if has_pinned {
+            "f.role = 'inbox' AND f.account_id IN (SELECT id FROM accounts WHERE pinned = 1)"
+        } else {
+            "f.role = 'inbox'"
+        }
+    }
         "all_all" => "f.role NOT IN ('trash','junk','sent','drafts')",
         "junk_all" => "f.role = 'junk'",
         "sent_all" => "f.role = 'sent'",
@@ -1016,6 +1065,44 @@ pub fn recent_viewed(conn: &Connection, limit: i64) -> Result<Vec<MessageRow>> {
     Ok(out)
 }
 
+/// 「最近查看的邮件」弹窗一行：查看时间、主题、发件人、邮箱、备注
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RecentRow {
+    pub id: i64,
+    pub subject: String,
+    pub from_name: String,
+    pub from_addr: String,
+    pub account: String,
+    pub viewed_at: i64,
+    pub note: String,
+}
+
+/// 最近看过的邮件（按查看时间倒序），带账号与备注，给独立弹窗用
+pub fn recent_viewed_rows(conn: &Connection, limit: i64) -> Result<Vec<RecentRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.id, COALESCE(m.subject,''), COALESCE(m.from_name,''), COALESCE(m.from_addr,''),
+                COALESCE(a.email,''), COALESCE(m.viewed_at,0), COALESCE(m.note,'')
+           FROM messages m LEFT JOIN accounts a ON a.id = m.account_id
+          WHERE COALESCE(m.viewed_at,0) > 0
+          ORDER BY m.viewed_at DESC, m.id DESC LIMIT ?1",
+    )?;
+    let rows = stmt.query_map(params![limit], |r| {
+        Ok(RecentRow {
+            id: r.get(0)?,
+            subject: r.get(1)?,
+            from_name: r.get(2)?,
+            from_addr: r.get(3)?,
+            account: r.get(4)?,
+            viewed_at: r.get(5)?,
+            note: r.get(6)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
 /// 有备注/待办/标签的邮件（侧栏「备注」「待办」视图用）
 pub fn view_extra(conn: &Connection, kind: &str, limit: i64) -> Result<Vec<MessageRow>> {
     let cond = match kind {
@@ -1183,6 +1270,8 @@ pub struct RuleRow {
     pub enabled: bool,
     pub priority: i64,
     pub match_all: bool,
+    /// 只对某个账户生效；None＝全部账户
+    pub account_id: Option<i64>,
     /// JSON：`[{"field":"from","op":"contains","value":"aliyun"}]`
     pub conditions: String,
     /// JSON：`[{"kind":"label","value":"账单"}]`
@@ -1202,6 +1291,62 @@ pub fn update_account(
     conn.execute(
         "UPDATE accounts SET display_name=?2, color=?3, signature=?4, sync_days=?5 WHERE id=?1",
         params![id, display_name, color, signature, sync_days],
+    )?;
+    Ok(())
+}
+
+/// 邮箱设置窗（普通版 AccountsDialog 右侧 5 个 tab）：连接参数、密码、显示、签名一起改。
+/// 密码框留空 = 不改原来的；IMAP/SMTP 主机留空 = 保持原值。
+#[allow(clippy::too_many_arguments)]
+pub fn update_account_full(
+    conn: &Connection,
+    id: i64,
+    display_name: &str,
+    color: &str,
+    signature: &str,
+    sync_days: i32,
+    imap_host: &str,
+    imap_port: i32,
+    smtp_host: &str,
+    smtp_port: i32,
+    smtp_ssl: bool,
+    starttls: bool,
+    secret: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE accounts SET
+            display_name=?2, color=?3, signature=?4, sync_days=?5,
+            imap_host=CASE WHEN ?6='' THEN imap_host ELSE ?6 END,
+            imap_port=?7,
+            smtp_host=CASE WHEN ?8='' THEN smtp_host ELSE ?8 END,
+            smtp_port=?9, smtp_ssl=?10, starttls=?11,
+            secret=CASE WHEN ?12='' THEN secret ELSE ?12 END,
+            username=CASE WHEN ?12='' THEN username ELSE ?13 END
+         WHERE id=?1",
+        params![
+            id,
+            display_name,
+            color,
+            signature,
+            sync_days,
+            imap_host,
+            imap_port,
+            smtp_host,
+            smtp_port,
+            smtp_ssl as i32,
+            starttls as i32,
+            secret,
+            if secret.is_empty() {
+                String::new()
+            } else {
+                conn.query_row(
+                    "SELECT email FROM accounts WHERE id=?1",
+                    params![id],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap_or_default()
+            }
+        ],
     )?;
     Ok(())
 }
@@ -1351,7 +1496,7 @@ pub fn clear_viewed(conn: &Connection) -> Result<usize> {
 pub fn rules(conn: &Connection) -> Result<Vec<RuleRow>> {
     let mut stmt = conn.prepare(
         "SELECT id, name, COALESCE(enabled,1), COALESCE(priority,100), COALESCE(match_all,1),
-                COALESCE(conditions,'[]'), COALESCE(actions,'[]'), COALESCE(source,'')
+                COALESCE(conditions,'[]'), COALESCE(actions,'[]'), COALESCE(source,''), account_id
            FROM rules ORDER BY priority ASC, id ASC",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -1364,6 +1509,7 @@ pub fn rules(conn: &Connection) -> Result<Vec<RuleRow>> {
             conditions: r.get(5)?,
             actions: r.get(6)?,
             source: r.get(7)?,
+            account_id: r.get::<_, Option<i64>>(8)?,
         })
     })?;
     let mut out = Vec::new();
@@ -1390,6 +1536,71 @@ pub fn save_rule(
     Ok(conn.last_insert_rowid())
 }
 
+/// 新建一条规则，带启用/优先级/适用账户（编辑器用这个；老的 save_rule 给规则包灌入用）
+#[allow(clippy::too_many_arguments)]
+pub fn save_rule_full(
+    conn: &Connection,
+    name: &str,
+    enabled: bool,
+    match_all: bool,
+    priority: i64,
+    account_id: Option<i64>,
+    conditions: &str,
+    actions: &str,
+) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO rules(name, enabled, priority, match_all, account_id, conditions, actions, source, created_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 'local', ?8)",
+        params![
+            name,
+            if enabled { 1 } else { 0 },
+            priority,
+            if match_all { 1 } else { 0 },
+            account_id,
+            conditions,
+            actions,
+            chrono::Utc::now().to_rfc3339()
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// 改一条规则的名称/启用/优先级/适用账户/条件/动作
+#[allow(clippy::too_many_arguments)]
+pub fn update_rule_full(
+    conn: &Connection,
+    id: i64,
+    name: &str,
+    enabled: bool,
+    match_all: bool,
+    priority: i64,
+    account_id: Option<i64>,
+    conditions: &str,
+    actions: &str,
+) -> Result<()> {
+    let source: String = conn
+        .query_row("SELECT COALESCE(source,'') FROM rules WHERE id=?1", params![id], |r| r.get(0))
+        .unwrap_or_default();
+    if source.starts_with("pack:") {
+        return Err(Error::Config("这条规则是规则包带的，改不了；要自己定就先整包停用".into()));
+    }
+    conn.execute(
+        "UPDATE rules SET name=?2, enabled=?3, priority=?4, match_all=?5, account_id=?6,
+                conditions=?7, actions=?8 WHERE id=?1",
+        params![
+            id,
+            name,
+            if enabled { 1 } else { 0 },
+            priority,
+            if match_all { 1 } else { 0 },
+            account_id,
+            conditions,
+            actions
+        ],
+    )?;
+    Ok(())
+}
+
 pub fn delete_rule(conn: &Connection, id: i64) -> Result<()> {
     conn.execute("DELETE FROM rules WHERE id=?1", params![id])?;
     Ok(())
@@ -1400,6 +1611,55 @@ pub fn toggle_rule(conn: &Connection, id: i64, enabled: bool) -> Result<()> {
         "UPDATE rules SET enabled=?2 WHERE id=?1",
         params![id, if enabled { 1 } else { 0 }],
     )?;
+    Ok(())
+}
+
+/// 改一条规则的名称/条件/动作（规则包带进来的不许改，返回错误让界面提示整包停用）
+pub fn update_rule(
+    conn: &Connection,
+    id: i64,
+    name: &str,
+    match_all: bool,
+    conditions: &str,
+    actions: &str,
+) -> Result<()> {
+    let source: String = conn
+        .query_row("SELECT COALESCE(source,'') FROM rules WHERE id=?1", params![id], |r| r.get(0))
+        .unwrap_or_default();
+    if source.starts_with("pack:") {
+        return Err(Error::Config("这条规则是规则包带的，改不了；要自己定就先整包停用".into()));
+    }
+    conn.execute(
+        "UPDATE rules SET name=?2, match_all=?3, conditions=?4, actions=?5 WHERE id=?1",
+        params![id, name, if match_all { 1 } else { 0 }, conditions, actions],
+    )?;
+    Ok(())
+}
+
+/// 上移/下移一条规则：整体重排 priority，保证顺序真落库（规则按 priority 从上到下匹配）
+pub fn move_rule(conn: &Connection, id: i64, delta: i64) -> Result<()> {
+    let mut stmt = conn.prepare("SELECT id FROM rules ORDER BY priority ASC, id ASC")?;
+    let ids: Vec<i64> = stmt
+        .query_map([], |r| r.get::<_, i64>(0))?
+        .flatten()
+        .collect();
+    let Some(i) = ids.iter().position(|x| *x == id) else { return Ok(()) };
+    let j = if delta < 0 {
+        i.saturating_sub(1)
+    } else {
+        (i + 1).min(ids.len().saturating_sub(1))
+    };
+    if i == j {
+        return Ok(());
+    }
+    let mut next = ids.clone();
+    next.swap(i, j);
+    for (k, rid) in next.iter().enumerate() {
+        conn.execute(
+            "UPDATE rules SET priority=?2 WHERE id=?1",
+            params![rid, ((k as i64) + 1) * 10],
+        )?;
+    }
     Ok(())
 }
 
