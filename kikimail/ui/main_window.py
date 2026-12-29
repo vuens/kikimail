@@ -325,16 +325,6 @@ class MainWindow(QMainWindow):
         self.floatbar.setFixedHeight(30)
         self.floatbar.adjustSize()
 
-        # 侧栏收起后左下角浮一颗「展开左侧栏」，不然收起就找不回来了（跟右上角对称）
-        self.btn_side_open = QToolButton(self)
-        self.btn_side_open.setObjectName("sideToggle")
-        self.btn_side_open.setAutoRaise(True)
-        self.btn_side_open.setFixedSize(28, 28)
-        self.btn_side_open.setToolTip("展开左侧栏")
-        self.btn_side_open.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_side_open.clicked.connect(lambda *_: self.toggle_side_pane())
-        self.btn_side_open.hide()
-
         # 顶部 8px 的拖拽带：无边框窗口得留这么一条能把窗口拖着走。
         # 父控件必须是窗口本身，不能挂在 central 上——否则四边的抓取条（_Grip 是窗口的直接子控件）
         # 会盖在中央控件上面，把这条拖拽带连同双击最大化一起吃掉。
@@ -363,27 +353,59 @@ class MainWindow(QMainWindow):
         root.addWidget(self.splitter, 1)
         self.setCentralWidget(central)
 
+        # 这几条「标题条」都按住空白就能拖窗口：侧栏品牌区、中栏顶栏、读信区头部。
+        # 只有顶部 8px 那条拖拽带太窄，用户基本都是抓着这几条去拖，之前拖不动就是这里没接上。
+        for w in (self.side_head, self.center_toolbar, getattr(self, "reader_head", None)):
+            if w is not None:
+                w.installEventFilter(self)
+
         bar = QStatusBar()
+        # 折叠左侧栏以后，原来侧栏底部那四颗图标挪到状态栏左边（不再浮在列表上挡字）；
+        # 状态栏直接被它们撑成一条细栏，左侧只有这一排图标
+        self.status_foot = QWidget()
+        self._status_foot_lay = QHBoxLayout(self.status_foot)
+        self._status_foot_lay.setContentsMargins(6, 0, 0, 0)
+        self._status_foot_lay.setSpacing(2)
+        # 同一批菜单/动作的第二套小号图标（只在折叠侧栏时露出来）
+        self.btn_stat_acct = self._foot_btn("person", "账户", 22)
+        self.btn_stat_set = self._foot_btn("gear", "设置", 22)
+        self.btn_stat_help = self._foot_btn("help", "帮助", 22)
+        self.btn_stat_side = self._foot_btn("panel", "展开左侧栏", 22)
+        self.btn_stat_side.clicked.connect(lambda *_: self.toggle_side_pane())
+        for b in (self.btn_stat_acct, self.btn_stat_set, self.btn_stat_help,
+                  self.btn_stat_side):
+            self._status_foot_lay.addWidget(b)
+        # 别让状态栏把这一排图标拉宽：宽度就按 sizeHint 来
+        self.status_foot.setSizePolicy(QSizePolicy.Policy.Maximum,
+                                       QSizePolicy.Policy.Preferred)
+        self.status_foot.hide()
         self.status_label = QLabel("就绪")
         self.count_label = QLabel("")
         self.dav_label = QLabel("")
         self.dav_label.setVisible(False)
         self.dav_label.setToolTip("自己的 WebDAV（大师空间）用量，每 30 分钟自动刷新一次")
-        self.version_label = QLabel(f"{APP_NAME} {APP_VERSION} ({APP_BUILD})")
-        bar.addWidget(self.status_label, 1)
+        bar.addWidget(self.status_foot)
+        # 状态文字原来在左下角，跟「左下角那四颗图标」抢位置，挪到右下角
+        bar.addPermanentWidget(self.status_label)
         bar.addPermanentWidget(self.dav_label)
         bar.addPermanentWidget(self.count_label)
-        bar.addPermanentWidget(self.version_label)
         self.setStatusBar(bar)
 
-    def _foot_btn(self, kind: str, tip: str) -> QToolButton:
-        """侧栏左下角那三个图标按钮（账户 / 设置 / 帮助）。"""
+    def _foot_btn(self, kind: str, tip: str, size: int = 30) -> QToolButton:
+        """侧栏左下角那几个图标按钮（账户 / 设置 / 帮助 / 侧栏开合）。
+
+        size < 30 的那套是给状态栏用的小号版：宽度固定，免得把状态栏拉宽。
+        """
         b = QToolButton()
         b.setObjectName("sidefoot")
         b.setToolTip(tip)
         b.setAutoRaise(True)
-        b.setFixedHeight(30)
-        b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        b.setFixedHeight(size)
+        if size < 30:
+            b.setFixedWidth(26)
+            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        else:
+            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b._icon_kind = kind
         return b
@@ -397,25 +419,27 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(10, 12, 8, 10)
         lay.setSpacing(8)
 
-        head = QHBoxLayout()
+        # 侧栏头部：只留 logo + 应用名，版本号那行删掉（版本号不再显示在界面上）；
+        # 应用名跟 logo 一样高、上下居中对齐
+        self.side_lay = lay
+        self.side_head = QWidget()
+        head = QHBoxLayout(self.side_head)
+        head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(8)
-        logo = QLabel()
-        logo.setPixmap(app_icon(28).pixmap(28, 28))
-        head.addWidget(logo)
-        name_box = QVBoxLayout()
-        name_box.setSpacing(0)
-        title = QLabel(APP_NAME)
-        f = QFont(title.font())
+        self.side_logo = QLabel()
+        self.side_logo.setPixmap(app_icon(28).pixmap(28, 28))
+        self.side_logo.setFixedSize(28, 28)
+        head.addWidget(self.side_logo, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.side_title = QLabel(APP_NAME)
+        f = QFont(self.side_title.font())
+        self._brand_pt = f.pointSizeF()
         f.setPointSizeF(f.pointSizeF() + 3)
         f.setBold(True)
-        title.setFont(f)
-        self.side_version = QLabel(f"v{APP_VERSION} · {APP_BUILD}")
-        self.side_version.setObjectName("sub")
-        name_box.addWidget(title)
-        name_box.addWidget(self.side_version)
-        head.addLayout(name_box)
-        head.addStretch(1)
-        lay.addLayout(head)
+        self.side_title.setFont(f)
+        self.side_title.setFixedHeight(28)
+        self.side_title.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        head.addWidget(self.side_title, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(self.side_head)
 
         self.btn_compose_side = QPushButton("＋  写邮件")
         self.btn_compose_side.setObjectName("primary")
@@ -485,6 +509,28 @@ class MainWindow(QMainWindow):
         bar_lay = QHBoxLayout(bar)
         bar_lay.setContentsMargins(12, 10, 12, 8)
         bar_lay.setSpacing(8)
+        self.center_bar_lay = bar_lay
+
+        # 折叠左侧栏时，品牌（logo + 应用名）挪到「收取」前面：搜索框是 stretch，
+        # 会自动跟着变短。展开时这块整体隐藏。
+        self.brand_mini = QWidget()
+        bml = QHBoxLayout(self.brand_mini)
+        bml.setContentsMargins(0, 0, 2, 0)
+        bml.setSpacing(6)
+        self.brand_mini_logo = QLabel()
+        self.brand_mini_logo.setPixmap(app_icon(22).pixmap(22, 22))
+        self.brand_mini_logo.setFixedSize(22, 22)
+        bml.addWidget(self.brand_mini_logo, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.brand_mini_title = QLabel(APP_NAME)
+        mf = QFont(self.brand_mini_title.font())
+        mf.setPointSizeF(max(9.0, getattr(self, "_brand_pt", 9.0) + 0.5))
+        mf.setBold(True)
+        self.brand_mini_title.setFont(mf)
+        self.brand_mini_title.setFixedHeight(22)
+        self.brand_mini_title.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        bml.addWidget(self.brand_mini_title, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.brand_mini.hide()
+        bar_lay.addWidget(self.brand_mini)
 
         # 顶栏三样（收取 / 搜索框 / 聚合）统一 32 高：跟右上角那四颗窗控的中线对齐成一条线，
         # 不然按钮 30、搜索框 36，看着一行两样高。搜索框的 QSS padding 上下改成 0，
@@ -768,6 +814,8 @@ class MainWindow(QMainWindow):
         sep.setObjectName("sep")
         head_lay.addWidget(sep)
         lay.addWidget(head)
+        # 读信区这一条也是「标题条」：按住空白能拖窗口
+        self.reader_head = head
 
         # 正文优先用 Chromium 排版（邮件原样显示）；没装 WebEngine 才退回 QTextBrowser
         self.reader = WebMailReader(self.p) if HAVE_WEBENGINE else MailReader(self.p)
@@ -843,9 +891,6 @@ class MainWindow(QMainWindow):
             self.dragstrip.raise_()
         if hasattr(self, "floatbar"):
             self.floatbar.raise_()
-        pill = getattr(self, "btn_side_open", None)
-        if pill is not None and pill.isVisible():
-            pill.raise_()
 
     def toggle_max_restore(self):
         if self.isMaximized() or self._maxed:
@@ -1022,35 +1067,6 @@ class MainWindow(QMainWindow):
             self.dragstrip.setGeometry(0, 0, self.width(), 8)
             self.dragstrip.raise_()
         self.floatbar.raise_()
-        # 侧栏收起后左下角那颗「展开左侧栏」浮钮，跟着窗口尺寸走
-        pill = getattr(self, "btn_side_open", None)
-        if pill is not None:
-            sb = self.statusBar()
-            sbh = sb.height() if sb is not None else 0
-            pill.move(10, max(0, self.height() - sbh - pill.height() - 10))
-            if pill.isVisible():
-                pill.raise_()
-
-    def eventFilter(self, obj, ev):
-        # 顶部那条 8px 的拖拽带：按住挪窗口，双击最大化（原来 titlebar 上的行为）
-        if obj is getattr(self, "dragstrip", None):
-            t = ev.type()
-            if t == QEvent.Type.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton:
-                gp = ev.globalPosition().toPoint()
-                self.begin_move(gp)
-                self._drag_off = gp - self.geometry().topLeft()
-                self._drag_on = True
-                return True
-            if t == QEvent.Type.MouseMove and getattr(self, "_drag_on", False):
-                self.move(ev.globalPosition().toPoint() - self._drag_off)
-                return True
-            if t == QEvent.Type.MouseButtonRelease and getattr(self, "_drag_on", False):
-                self._drag_on = False
-                return True
-            if t == QEvent.Type.MouseButtonDblClick and ev.button() == Qt.MouseButton.LeftButton:
-                self.toggle_max_restore()
-                return True
-        return super().eventFilter(obj, ev)
 
     # ------------------------------------------------------------ 右侧栏开合
     def toggle_reader_pane(self):
@@ -1110,16 +1126,17 @@ class MainWindow(QMainWindow):
 
     def _sync_side_toggle(self):
         off = not self.splitter.widget(0).isVisible()
-        b = getattr(self, "btn_foot_side", None)
-        if b is not None:
-            b.setToolTip("展开左侧栏" if off else "收起左侧栏")
-        pill = getattr(self, "btn_side_open", None)
-        if pill is not None:
-            pill.setVisible(off)
-            if off:
-                # 刚 show 出来还没走过 resizeEvent，位置在这里补算一次
-                self._place_floatbar()
-                pill.raise_()
+        for b in (getattr(self, "btn_foot_side", None),
+                  getattr(self, "btn_stat_side", None)):
+            if b is not None:
+                b.setToolTip("展开左侧栏" if off else "收起左侧栏")
+        # 折叠后：品牌挪到中栏「收取」前、四颗图标挪到状态栏左边（两套控件，只切显隐）
+        bm = getattr(self, "brand_mini", None)
+        if bm is not None:
+            bm.setVisible(off)
+        sf = getattr(self, "status_foot", None)
+        if sf is not None:
+            sf.setVisible(off)
 
     def _restore_side_off(self):
         if self.store.get_setting("side_off", "0") != "1":
@@ -1264,9 +1281,14 @@ class MainWindow(QMainWindow):
             self._keep_menu_shortcuts(menu)
 
     def _hook_sidefoot(self):
-        """把账户 / 设置 / 帮助 三份菜单挂到侧栏底部那三个图标上（往上弹）。"""
+        """把账户 / 设置 / 帮助 三份菜单挂到侧栏底部那三个图标上（往上弹）。
+
+        折叠侧栏时露出的状态栏那一套小号图标共用同一批菜单。
+        """
         for name, menu in (("btn_foot_acct", self.m_acct), ("btn_foot_set", self.m_set),
-                           ("btn_foot_help", self.m_help)):
+                           ("btn_foot_help", self.m_help),
+                           ("btn_stat_acct", self.m_acct), ("btn_stat_set", self.m_set),
+                           ("btn_stat_help", self.m_help)):
             btn = getattr(self, name, None)
             if btn is None:
                 continue
@@ -1399,22 +1421,16 @@ class MainWindow(QMainWindow):
             for b in (self.btn_min, self.btn_max, self.btn_close):
                 b.set_colors(palette["text_sub"], palette["hover"])
         for btn, kind in (("btn_foot_acct", "person"), ("btn_foot_set", "gear"),
-                          ("btn_foot_help", "help"), ("btn_foot_side", "panel")):
+                          ("btn_foot_help", "help"), ("btn_foot_side", "panel"),
+                          ("btn_stat_acct", "person"), ("btn_stat_set", "gear"),
+                          ("btn_stat_help", "help"), ("btn_stat_side", "panel")):
             b = getattr(self, btn, None)
             if b is not None:
-                b.setIcon(line_icon(kind, palette["text_sub"], 18))
+                b.setIcon(line_icon(kind, palette["text_sub"],
+                                    18 if btn.startswith("btn_foot") else 15))
                 b.setStyleSheet(
                     "QToolButton { border: 0; border-radius: 7px; background: transparent; }"
                     "QToolButton:hover { background: %s; }" % palette["hover"])
-        pill = getattr(self, "btn_side_open", None)
-        if pill is not None:
-            pill.setIcon(line_icon("panel", palette["text_sub"], 16))
-            pill.setStyleSheet(
-                "QToolButton { border: 1px solid %s; border-radius: 8px;"
-                " background: %s; }"
-                "QToolButton:hover { background: %s; border-color: %s; }"
-                % (palette["border"], palette["panel"], palette["hover"],
-                   palette["border_strong"]))
         # 无边框窗口没有系统阴影，给最外层画一圈 1px 边，跟桌面分得开
         self.central.setStyleSheet(
             "QWidget#root { background: %s; border: 1px solid %s; }"
@@ -1434,7 +1450,6 @@ class MainWindow(QMainWindow):
         self.status_label.setStyleSheet(f"color:{palette['text_sub']}")
         self.count_label.setStyleSheet(f"color:{palette['text_sub']}")
         self.dav_label.setStyleSheet(f"color:{palette['text_sub']}")
-        self.version_label.setStyleSheet(f"color:{palette['text_sub']}")
         # 正文里的颜色是内联写死的（灰色详情卡、折叠行、译文面板），
         # 只换样式表不重渲染的话，切到暗黑会变成黑字黑底——这里补一次重渲染。
         if self._rendered_id and self.current_row:
@@ -2546,7 +2561,32 @@ class MainWindow(QMainWindow):
             self._cat_rest = over
 
     def eventFilter(self, obj, ev):  # noqa: N802
-        """窗口变宽变窄时重新摆一下分类页签（摆不下的挪进「更多」）。"""
+        """两件事：顶上那几条「标题条」按住能拖窗口；分类页签按宽度重摆。
+
+        注意这里只能有一份 eventFilter —— 同一个类里后面的定义会把前面的整个盖掉，
+        盖掉以后顶部拖动带就彻底不响应了（表现为「标题栏拖不动窗口」）。
+        """
+        # 顶部 8px 拖拽带 + 侧栏品牌区 / 中栏顶栏 / 读信区头部：按住挪窗口，双击最大化
+        if obj is getattr(self, "dragstrip", None) or obj in (
+                getattr(self, "side_head", None),
+                getattr(self, "center_toolbar", None),
+                getattr(self, "reader_head", None)):
+            t = ev.type()
+            if t == QEvent.Type.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton:
+                gp = ev.globalPosition().toPoint()
+                self.begin_move(gp)
+                self._drag_off = gp - self.geometry().topLeft()
+                self._drag_on = True
+                return True
+            if t == QEvent.Type.MouseMove and getattr(self, "_drag_on", False):
+                self.move(ev.globalPosition().toPoint() - self._drag_off)
+                return True
+            if t == QEvent.Type.MouseButtonRelease and getattr(self, "_drag_on", False):
+                self._drag_on = False
+                return True
+            if t == QEvent.Type.MouseButtonDblClick and ev.button() == Qt.MouseButton.LeftButton:
+                self.toggle_max_restore()
+                return True
         if obj is getattr(self, "listbar", None) and ev.type() == QEvent.Type.Resize:
             if getattr(self, "_cat_busy", False):
                 return super().eventFilter(obj, ev)
