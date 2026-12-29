@@ -635,14 +635,15 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
 .l1 .date { color: var(--text-sub); font-size: 11px; flex: none; margin-left: 6px; }
 .l1 .tag { color: var(--accent); font-size: 11.5px; flex: none; }
 
+/* 聚合组的「篇数」：灰底、放在日期左边，别用蓝色——那颜色容易被当成未读数 */
 .badge {
   font-size: 11px;
   padding: 0 5px;
   border-radius: 999px;
-  background: var(--accent);
-  color: #fff;
+  background: var(--border);
+  color: var(--text-sub);
   flex: none;
-  margin-left: 6px;
+  margin-right: 6px;
 }
 
 /* 聚合行点开变二级列表：新内容从右侧轻推入 + 淡入；返回时反向 */

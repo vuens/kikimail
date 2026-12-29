@@ -31,8 +31,10 @@ const state = {
   pickAnchor: null,
   // 读信区的手动亮/暗（null＝跟全局主题走）
   readerDark: null,
-  // 邮件里的远程图片默认不加载，点「显示图片」才拉
-  showImages: false,
+  // 邮件里的远程图片：跟普通版一个口径，默认就加载；关掉设置里的开关才拦
+  showImages: true,
+  // 用户单独点过「显示图片」的那一封（只放行这一封，不改全局设置）
+  revealId: null,
   imgCount: 0,
   // 已经弹过提醒的待办 id，避免每 30 秒重复弹
   todoNotified: new Set(),
@@ -718,8 +720,8 @@ function rowHtml(r, opts = {}) {
           <span class="subj">${esc(r.subject || '（无主题）')}</span>
           ${tags}
           <span class="grow"></span>
-          <span class="date">${fmtDate(r.date_ts)}</span>
           ${badge}
+          <span class="date">${fmtDate(r.date_ts)}</span>
         </div>
         <div class="l2">
           <span class="snip">${esc(r.snippet || '')}</span>
@@ -1295,14 +1297,14 @@ async function openMail(id) {
   // 注意这一步必须在拼按钮之前做：按钮上的「显示图片（N）」要用到这里数出来的 N。
   let html = m.body_html || '';
   state.imgCount = 0;
-  if (html.trim()) {
-    if (state.showImages) {
-      state.imgCount = countImages(html);
-    } else {
-      const r = stripRemoteImages(html);
-      html = r.html;
-      state.imgCount = r.count;
-    }
+  // 设置里「自动加载邮件里的图片」开着就原样渲染（跟普通版一样，默认开）；
+  // 关掉时才把远程图片挡成占位，并给出「显示图片（N）」按钮。
+  // 点过「显示图片」的那一封单独放行，不动全局设置。
+  const allowImg = state.showImages || state.revealId === Number(m.id);
+  if (html.trim() && !allowImg) {
+    const r = stripRemoteImages(html);
+    html = r.html;
+    state.imgCount = r.count;
   }
 
   const atts = m.has_attachment ? (await api('attachments', { messageId: Number(m.id) })) ?? [] : [];
@@ -1319,7 +1321,7 @@ async function openMail(id) {
     // 邮件里的远程图片默认挡着（不加载＝不发请求、不被追踪），点一下才显示
     ...(state.imgCount > 0
       ? [[`显示图片（${state.imgCount}）`, async () => {
-        state.showImages = true;
+        state.revealId = Number(m.id);
         await openMail(m.id);
         $('listSub').textContent = '图片已加载';
       }]]
@@ -1801,7 +1803,7 @@ async function openSettings() {
   $('sTodoRemind').checked = s.todo_remind !== '0';
   $('sQuietFrom').value = s.quiet_from ?? '';
   $('sQuietTo').value = s.quiet_to ?? '';
-  $('sShowImages').checked = s.show_images === '1';
+  $('sShowImages').checked = s.show_images !== '0';
   $('sFontSize').value = s.font_size ?? '14';
   $('sUndo').value = s.undo_seconds ?? '5';
   $('sSendToast').checked = s.send_sound !== '0';
@@ -1874,11 +1876,18 @@ async function saveSettings() {
     }
   }
   $('sStatus').textContent = '正在保存…';
+  // 保存前记一下跟读信区有关的两项：改了得让当前这封重画，否则要手动切走再点回来才生效
+  const prevImages = state.showImages;
+  const prevFont = state.settings?.font_size ?? '14';
   try {
     await api('set_settings', { values });
     state.settings = { ...(state.settings ?? {}), ...values };
     applyThemeFromSettings();
     state.showImages = values.show_images === '1';
+    if ((prevImages !== state.showImages || prevFont !== values.font_size) && state.current?.id) {
+      state.revealId = null;
+      openMail(state.current.id).catch(() => {});
+    }
     // 开机自启：写/删注册表 Run 项
     await applyAutostart(values.autostart === '1');
     // 自动收信的节拍器按新设置重排
@@ -4860,7 +4869,7 @@ async function main() {
   try {
     state.settings = (await api('get_settings')) ?? {};
     applyThemeFromSettings();
-    state.showImages = state.settings?.show_images === '1';
+    state.showImages = state.settings?.show_images !== '0';
   } catch { /* 浏览器预览里没有设置表，忽略 */ }
   // 收信完成后端会推验证码过来
   try {
