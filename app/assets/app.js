@@ -4015,6 +4015,8 @@ function menuDefs() {
 
 /* 把「待办」邮件里已落盘的附件拷到一个固定目录，然后用资源管理器打开 */
 async function openTodoDir() {
+  // 先把反馈挂出去：待办附件多的时候拷贝要几秒，不然看着像没点动
+  toast('正在整理待办邮件的附件…');
   try {
     const dir = await api('collect_todo_attachments');
     await api('open_path', { path: dir });
@@ -6141,3 +6143,20 @@ window.km = {
   restoreHiddenFolders, hiddenFolders, hideFolders,
   openAcct, openCompose, openDav, openRules, switchTab, renderSidebar,
 };
+
+/* 弹窗叠放顺序：所有 .compose 都是 z-index:50，谁盖住谁全看 DOM 里谁在后面。
+   设置窗口（#setDlg）在 HTML 里排在通讯录/备份前面，于是从「设置 → 云与同步 →
+   其他入口」点「通讯录…」「备份与恢复…」时，新窗口开在设置窗口底下，
+   看起来就是点了没反应（只有排在后面的「标签管理」能正常露出来）。
+   这里在任一层显示出来的那一刻把它提到当前最高之上：最后打开的一定在最上面。 */
+let _zComposeTop = 50;
+function liftCompose(el) {
+  if (!el || el.nodeType !== 1) return;
+  if (!el.classList || !el.classList.contains('compose') || el.hidden) return;
+  _zComposeTop += 1;
+  el.style.zIndex = String(_zComposeTop);
+}
+new MutationObserver((muts) => {
+  for (const m of muts) liftCompose(m.target);
+}).observe(document.body, { attributes: true, attributeFilter: ['hidden'], subtree: true });
+document.querySelectorAll('.compose').forEach(liftCompose);
