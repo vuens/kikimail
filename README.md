@@ -1,10 +1,10 @@
 # KikiMail 奇奇邮 · RS版
 
-两版叫法：PyQt6 那个叫**普通版**，这个 Rust + Tauri 的叫**RS版**。
+**RS版**：Rust + Tauri 重写的 Windows 桌面客户端。
 
 把奇奇邮用 Rust 重写了一遍：**Tauri 2（HTML/CSS/JS 前端 + Rust 后端）**，核心层（账号、SQLite、MIME、IMAP、SMTP、WebDAV、OAuth…）是一个可单独测试的 Rust crate，不依赖任何 Python 运行时。
 
-跟普通版**并存**：各自一份数据库、各自一个应用名，可以同时装在一台机器上互不干扰，账号密码的加密格式（DPAPI `dpapi:<base64>`）也互通 —— 同一台机器上把一个号的密码抄过来就能直接用。
+数据库、应用名都是独立的，可以同时装多套互不干扰；账号密码用 Windows DPAPI 加密落库（`dpapi:<base64>`），同一台机器上密码可以原样沿用。
 
 ## 为什么这么选
 
@@ -42,10 +42,10 @@
 
 **其他**：系统托盘（左键唤出、右键菜单、关闭到托盘）、窗口标题与托盘提示都带未读数、开机自启、通讯录、启动锁（PIN）、链接安全检测（本地启发式 + 可选 VirusTotal / BOCE，两级开关）、设置窗口（主题 / 配色 / 收信 / 通知 / 免打扰 / 黑白名单 / 阅读 / 写信 / 安全 / 快捷键 / 网络 / 链接安全 / WebDAV）。
 
-## 跟普通版的口径差别
+## 实现口径
 
-- **Gmail**：普通版能用 Google 浏览器授权（回环地址接 code，需要自己填客户端密钥）；RS 版走「应用专用密码」，界面上给了获取说明和一键打开 Google 那个页面。两者收到的信完全一样，只是登录方式不同。
-- 界面语言、菜单项、对话框字段、右键菜单项都按普通版对齐；配色变体、快捷键名、状态栏口径也一致。
+- **Gmail**：走「应用专用密码」（Google 的设备码流程不开放 `mail.google.com` 受限 scope），界面上给了获取说明和一键打开 Google 那个页面的按钮。
+- 界面语言、菜单项、对话框字段、右键菜单项用的是同一套口径；配色变体、快捷键名、状态栏口径也一样。
 
 ## 目录
 
@@ -56,7 +56,7 @@ kikimail-rs/
 │   ├── km-core/              # 核心层，纯 Rust，59 个单测
 │   │   └── src/
 │   │       ├── db.rs         # SQLite 读写（账号/文件夹/邮件/规则/设置/翻译缓存…）
-│   │       ├── secret.rs     # 密码落库加密（Windows DPAPI，跟普通版同格式）
+│   │       ├── secret.rs     # 密码落库加密（Windows DPAPI）
 │   │       ├── proxyconn.rs  # 代理隧道（HTTP CONNECT），收信/发信共用
 │   │       ├── imap.rs       # 收信（含 XOAUTH2、UTF-7 文件夹名）
 │   │       ├── smtp.rs       # 组信（lettre）
@@ -108,7 +108,7 @@ cargo test -p km-core
 - 数据库：`%APPDATA%\KikiMail-RS\mail.db`（SQLite，`SCHEMA_VERSION = 8`）
 - 附件：`%APPDATA%\KikiMail-RS\attachments\<account_id>\<uid>\<序号>-<文件名>`
 - 想换位置：设环境变量 `KIKIMAIL_RS_HOME` 指向别的目录
-- 跟普通版的 `%LOCALAPPDATA%\KikiMail` 完全分开，互不影响
+- 数据目录独立，不与其他客户端混在一起
 
 ## 发布
 
@@ -125,7 +125,7 @@ pwsh tools\publish.ps1 -Version 1.0.1 -Message "..." -DryRun     # 只演练
 
 - 只在 Windows 上验过（Linux/macOS 理论上能编，但导出 PDF/长图依赖本机 Edge/Chrome、朗读依赖 SAPI，得另做适配）
 - **发信受出口网络限制**：很多代理节点封 SMTP 的 465/587（表现为「TLS 握手被掐断」或「连上没问候」），换节点或换成能发信的线路即可；协议层本身已实测能走到服务器认证那一步
-- 规则的编辑界面目前是单条件单动作（跟普通版一致）
-- Gmail 只能用应用专用密码（普通版的 Google 浏览器授权没搬过来，原因见上一节）
+- 规则的编辑界面目前是单条件单动作
+- Gmail 只能用应用专用密码（原因见上一节的实现口径）
 - 导出长图按 CSS 像素估高（clamp 700–30000），超长邮件会被截断到上限
 - 桌面通知的发送者名显示为「Windows PowerShell」：exe 没走安装器注册 AppUserModelID，通知本身照常弹出，要显示成「KikiMail」得等以后做安装包装
