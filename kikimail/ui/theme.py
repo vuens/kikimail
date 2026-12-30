@@ -350,6 +350,17 @@ def stylesheet(p: dict) -> str:
     }}
     QPushButton#ghost:hover {{ background: {p['hover']}; border-color: {p['border']}; }}
     QPushButton#ghost:checked {{ background: {p['accent_soft']}; color: {p['accent']}; }}
+    /* 读信页那一排图标钮：星标、翻译、朗读、亮暗、长截图、PDF 都用图标，省地方 */
+    QPushButton#iconbtn {{
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        padding: 0;
+        font-size: 15px;
+        color: {p['text_mid']};
+    }}
+    QPushButton#iconbtn:hover {{ background: {p['hover']}; border-color: {p['border']}; color: {p['text']}; }}
+    QPushButton#iconbtn:checked {{ background: {p['accent_soft']}; color: {p['accent']}; }}
     QLabel#h1 {{ font-size: 17px; font-weight: 700; }}
     /* 列表上方那句「收件箱 · 某某@gmail.com」：比原来的大标题小一号，别压过列表本身 */
     QLabel#listTitle {{ font-size: 14px; font-weight: 700; color: {p['text']}; }}

@@ -3316,28 +3316,31 @@ class ShortcutsDialog(QDialog):
             uniq.setdefault(act.text(), (act, default))
         rows = sorted(uniq.items(), key=lambda kv: kv[0])
 
-        self.table = QTableWidget(len(rows), 2)
-        self.table.setHorizontalHeaderLabels(["动作", "按键"])
-        self.table.verticalHeader().setVisible(False)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.table.horizontalHeader().setStretchLastSection(True)
+        # 两列排版：先铺满左列，再铺右列，一屏放得下就不用滚动条
+        half = (len(rows) + 1) // 2
         self.editors: list[QKeySequenceEdit] = []
         self.defaults: list[str] = []
-        for i, (text, (act, default)) in enumerate(rows):
-            item = QTableWidgetItem(text)
-            item.setData(Qt.ItemDataRole.UserRole, text)
-            self.table.setItem(i, 0, item)
-            editor = QKeySequenceEdit()
-            editor.setKeySequence(QKeySequence(act.shortcut().toString() or default))
-            editor.setClearButtonEnabled(True)
-            editor.editingFinished.connect(self.check_conflicts)
-            self.table.setCellWidget(i, 1, editor)
-            self.editors.append(editor)
-            self.defaults.append(default)
-        self.table.resizeColumnToContents(0)
-        self.table.resizeRowsToContents()
-        root.addWidget(self.table, 2)
+        self.labels: list[QLabel] = []
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 4, 0, 4)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(8)
+        for col, chunk in ((0, rows[:half]), (1, rows[half:])):
+            for r, (text, (act, default)) in enumerate(chunk):
+                lab = QLabel(text)
+                editor = QKeySequenceEdit()
+                editor.setKeySequence(QKeySequence(act.shortcut().toString() or default))
+                editor.setClearButtonEnabled(True)
+                editor.setMaximumWidth(200)
+                editor.editingFinished.connect(self.check_conflicts)
+                grid.addWidget(lab, r, col * 2)
+                grid.addWidget(editor, r, col * 2 + 1)
+                self.editors.append(editor)
+                self.defaults.append(default)
+                self.labels.append(lab)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        root.addLayout(grid, 2)
 
         self.tip = QLabel("")
         self.tip.setObjectName("sub")
@@ -3387,16 +3390,12 @@ class ShortcutsDialog(QDialog):
 
     def check_conflicts(self):
         color = QColor("#e5484d")
-        normal = self.palette().color(QPalette.ColorRole.WindowText)
         bad = self._conflicts()
-        for i in range(self.table.rowCount()):
-            item = self.table.item(i, 0)
-            if item is None:
-                continue
-            item.setForeground(color if any(i in v for v in bad.values()) else normal)
+        for i, lab in enumerate(self.labels):
+            lab.setStyleSheet(f"color: {color.name()}" if any(i in v for v in bad.values()) else "")
         if bad:
             first = sorted(bad.items(), key=lambda kv: kv[0])[0]
-            names = "、".join(self.table.item(i, 0).text() for i in first[1])
+            names = "、".join(self.labels[i].text() for i in first[1])
             self.tip.setText(f"⚠ 快捷键 {first[0]} 被多个动作占用：{names}（保存前先改掉）")
         else:
             self.tip.setText("")
@@ -3415,7 +3414,7 @@ class ShortcutsDialog(QDialog):
             self.accept()
             return
         for i, editor in enumerate(self.editors):
-            text = self.table.item(i, 0).data(Qt.ItemDataRole.UserRole) or ""
+            text = self.labels[i].text() or ""
             key = editor.keySequence().toString().strip()
             default = self.defaults[i]
             # 和内置一致就不占库，删掉自定义项

@@ -752,33 +752,39 @@ class MainWindow(QMainWindow):
         self.btn_images.setObjectName("ghost")
         self.btn_images.clicked.connect(self.show_images)
         self.btn_images.hide()
+
+        def icon_btn(text: str, tip: str) -> QPushButton:
+            """读信页那一排只用图标：方方正正一个格，省出横向空间（说明全在 tooltip 里）"""
+            b = QPushButton(text)
+            b.setObjectName("iconbtn")
+            b.setFixedSize(30, 30)
+            b.setToolTip(tip)
+            return b
+
         self.btn_reply = QPushButton("回复")
         self.btn_reply.setObjectName("ghost")
         self.btn_reply.clicked.connect(lambda: self.reply(False))
+        self.btn_reply.hide()
         self.btn_forward = QPushButton("转发")
         self.btn_forward.setObjectName("ghost")
         self.btn_forward.clicked.connect(self.forward)
-        self.btn_star = QPushButton("☆ 星标")
-        self.btn_star.setObjectName("ghost")
+        self.btn_forward.hide()
+        # 星标 / 翻译 / 朗读 / 亮暗阅读 / 长截图 / PDF：图标钮
+        self.btn_star = icon_btn("☆", "加星标 / 取消星标")
         self.btn_star.clicked.connect(self.toggle_star)
-        self.btn_translate = QPushButton("翻译")
-        self.btn_translate.setObjectName("ghost")
-        self.btn_translate.setToolTip(
-            "把正文译成中文（正文是中文就译成英文）：译文直接盖在原文的位置上，"
-            "版式不动、只换字，再点「原文」切回来")
+        self.btn_translate = icon_btn("译", "把正文译成中文（正文是中文就译成英文）：译文直接盖在原文的位置上，"
+                                            "版式不动、只换字，再点一次切回原文")
+        self.btn_translate.setCheckable(True)
         self.btn_translate.clicked.connect(self.translate_current)
-        # 朗读 / 长截图 / 导出 PDF 原来埋在「更多」里，找起来费劲，直接摆到这一行
-        self.btn_speak = QPushButton("朗读")
-        self.btn_speak.setObjectName("ghost")
-        self.btn_speak.setToolTip("用系统语音把本封读出来（正文 + 主题 + 发件人）；再点一次停止")
+        self.btn_speak = icon_btn("♪", "用系统语音把本封读出来（正文 + 主题 + 发件人）；再点一次停止")
         self.btn_speak.clicked.connect(self.toggle_speak)
-        self.btn_shot = QPushButton("长截图")
-        self.btn_shot.setObjectName("ghost")
-        self.btn_shot.setToolTip("把整封邮件（含正文全文）存成一张长图 PNG")
+        self.btn_body = icon_btn("☀", "只改读信区的正文配色：暗色界面里也能把邮件看成白底黑字（或反过来），"
+                                     "整个软件的亮暗主题不变")
+        self.btn_body.clicked.connect(self.toggle_body_light)
+        self.btn_shot = icon_btn("▤", "把整封邮件（含正文全文）存成一张长图 PNG")
         self.btn_shot.clicked.connect(self.save_long_screenshot)
-        self.btn_pdf = QPushButton("PDF")
-        self.btn_pdf.setObjectName("ghost")
-        self.btn_pdf.setToolTip("把这封邮件导出成 PDF（暗色主题下也按白底排版）")
+        self.btn_pdf = icon_btn("PDF", "把这封邮件导出成 PDF（暗色主题下也按白底排版）")
+        self.btn_pdf.setStyleSheet("font-size:10px; font-weight:600;")
         self.btn_pdf.clicked.connect(self.export_current_pdf)
         # 只有带附件的邮件才出现：一次把附件全传到自己的 WebDAV，链接自动进剪贴板
         self.btn_cloud = QPushButton("云附件")
@@ -786,21 +792,13 @@ class MainWindow(QMainWindow):
         self.btn_cloud.setToolTip("把这封邮件的附件全传到你的 WebDAV，传完把链接复制好")
         self.btn_cloud.clicked.connect(self.upload_all_cloud)
         self.btn_cloud.hide()
-        # 读信正文亮/暗：照网易邮箱大师那颗小太阳，只换正文配色，不动界面主题
-        self.btn_body = QPushButton("正文亮色")
-        self.btn_body.setObjectName("ghost")
-        self.btn_body.setToolTip(
-            "只改读信区的正文配色：暗色界面里也能把邮件看成白底黑字（或反过来），"
-            "整个软件的亮暗主题不变")
-        self.btn_body.clicked.connect(self.toggle_body_light)
-        # 行内只留最常用的几个；标为未读 / 稍后处理 / 归档 / 删除 / 备注 / 解压
-        # 全收进「更多」，否则一行按钮挤成一团，最容易点错
-        for b in (self.btn_images, self.btn_translate, self.btn_speak, self.btn_shot, self.btn_pdf,
-                  self.btn_cloud, self.btn_reply, self.btn_forward, self.btn_star, self.btn_body):
+        # 行内只留图标；回复 / 转发 / 已读 / 稍后处理 / 待办 / 备注 / 其他全收进「更多」
+        for b in (self.btn_images, self.btn_star, self.btn_translate, self.btn_speak,
+                  self.btn_body, self.btn_shot, self.btn_pdf, self.btn_cloud):
             actions.addWidget(b)
         self.btn_more = QPushButton("更多 ▾")
         self.btn_more.setObjectName("ghost")
-        self.btn_more.setToolTip("备注、解压附件、标为未读、稍后处理、归档、删除")
+        self.btn_more.setToolTip("回复、转发、标为已读、稍后处理、待办、备注、归档删除等")
         self.btn_more.clicked.connect(lambda: self._show_reader_more(self.btn_more))
         actions.addWidget(self.btn_more)
         head_lay.addLayout(actions)
@@ -3876,26 +3874,45 @@ class MainWindow(QMainWindow):
                        else "备注只存在本机数据库里，不会写到服务器，也不会改这封邮件")
 
     def _show_reader_more(self, anchor):
-        """阅读区「更多」：把不常用但必须有入口的动作收在这里。"""
-        row = self.current_row
+        """阅读区「更多」：回复 / 转发 / 标为已读 / 稍后处理▸ / 待办▸ / 备注 / 其他▸。"""
+        row = self.current_row or {}
         menu = QMenu(self)
-        menu.addAction(self._action("添加 / 编辑备注…", self.edit_note_current))
-        if row and self._attachment_names(row):
-            menu.addAction(self._action("解压附件到…", lambda: self.pick_attachment_to_extract(anchor)))
-        menu.addSeparator()
-        menu.addAction(self._action("标为未读", self.mark_unread))
+        menu.addAction(self._action("回复", lambda: self.reply(False)))
+        menu.addAction(self._action("转发", self.forward))
+        menu.addAction(self._action("标为已读", self.mark_current_read))
+        # 稍后处理：时间点在子菜单里选
         snooze = menu.addMenu("稍后处理")
         for label, ts in self._snooze_presets():
             snooze.addAction(self._action(label, lambda *_, t=ts: self.snooze_current(t)))
-        if row and int(row.get("snooze_until") or 0) > time.time():
+        if int(row.get("snooze_until") or 0) > time.time():
             snooze.addAction(self._action("取消稍后处理", lambda *_: self.snooze_current(0)))
-        menu.addAction(self._action("归档", self.archive_current))
-        menu.addAction(self._action("删除", self.delete_current))
-        if row and len(row.get("ids") or []) > 1:
-            menu.addAction(self._action(f"删除聚合内所有（{len(row['ids'])} 封）",
-                                        self.delete_group_current))
+        # 待办：同样是时间子菜单，另外能标完成 / 取消
+        todo = menu.addMenu("待办")
+        todo.addAction(self._action("标为待办（置顶）", lambda *_: self.set_todo_current(0)))
+        for label, ts in self._time_presets():
+            todo.addAction(self._action(label, lambda *_, t=ts: self.set_todo_current(t)))
+        todo.addAction(self._action("自定义时间…", self._custom_todo_time))
+        info = self.store.todo_of(int(row.get("id") or 0)) if row.get("id") else {}
+        if int(info.get("todo") or 0) and not int(info.get("todo_done") or 0):
+            todo.addSeparator()
+            todo.addAction(self._action("标为已完成", lambda *_: self.clear_todo_current(True)))
+            todo.addAction(self._action("取消待办", lambda *_: self.clear_todo_current(False)))
+        menu.addAction(self._action("备注…", self.edit_note_current))
+        # 其他：归档、删除、解压、未读、检测链接这些不常用的
+        other = menu.addMenu("其他")
+        other.addAction(self._action("标为未读", self.mark_unread))
+        other.addAction(self._action("归档", self.archive_current))
+        other.addAction(self._action("删除", self.delete_current))
+        if len(row.get("ids") or []) > 1:
+            other.addAction(self._action(f"删除聚合内所有（{len(row['ids'])} 封）",
+                                         self.delete_group_current))
+        if row and self._attachment_names(row):
+            other.addAction(self._action("解压附件到…", lambda: self.pick_attachment_to_extract(anchor)))
+        other.addAction(self._action("检测本封里的链接", self.check_links_current))
+        # 位置：让菜单右缘贴住按钮右缘，别横跨到中间那一栏去
         if anchor is not None:
-            menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+            right_bottom = anchor.mapToGlobal(anchor.rect().bottomRight())
+            menu.exec(QPoint(right_bottom.x() - menu.sizeHint().width(), right_bottom.y() + 2))
         else:
             menu.exec(self.mapToGlobal(self.rect().center()))
 
@@ -3953,8 +3970,8 @@ class MainWindow(QMainWindow):
         btn = getattr(self, "btn_body", None)
         if btn is None:
             return
-        # 按钮上写的是「点了会变成什么」，跟大师那颗小太阳一个意思
-        btn.setText("正文暗色" if self._body_is_light() else "正文亮色")
+        # 图标钮：现在亮底就画太阳（点了变暗），现在是暗底就画月亮
+        btn.setText("☀" if self._body_is_light() else "☾")
         btn.setToolTip(
             "只改读信区的正文配色：现在是%s，点一下换%s；整个软件的亮暗主题不变"
             % ("白底黑字" if self._body_is_light() else "暗色",
@@ -3971,11 +3988,13 @@ class MainWindow(QMainWindow):
         self.set_status("读信正文已切成" + ("白底黑字" if want_light else "暗色") + "（只影响正文）")
 
     def _update_speak_btn(self):
-        """「朗读」按钮的字跟着状态走，正在读就变成「停止朗读」。"""
+        """「朗读」图标钮跟着状态走：正在读就变成方块（点了停）。"""
         btn = getattr(self, "btn_speak", None)
         if btn is None:
             return
-        btn.setText("停止朗读" if self._speak is not None else "朗读")
+        btn.setText("■" if self._speak is not None else "♪")
+        btn.setToolTip("停止朗读" if self._speak is not None
+                       else "用系统语音把本封读出来（正文 + 主题 + 发件人）")
 
     # ------------------------------------------------------------ 长截图 / PDF
     def _export_document(self, palette: dict):
@@ -4379,7 +4398,7 @@ class MainWindow(QMainWindow):
         self._translation_html = ""
         self._translation_lang = ""
         self._load_cached_translation(row)
-        self.btn_translate.setText("原文" if (self._translation_html or self._translation) else "翻译")
+        self._sync_translate_btn()
         if self._grouped_read() and len(ids) > 1:
             self._thread_expanded = 0
             self._thread_loading = 0
@@ -4558,6 +4577,20 @@ class MainWindow(QMainWindow):
         else:
             self.reader.show_mail(row, loading=True)
 
+    def _sync_translate_btn(self, translating: bool = False):
+        """翻译钮只显示一个「译」字，状态靠高亮和提示走（图标钮里塞不下三个汉字）。"""
+        btn = getattr(self, "btn_translate", None)
+        if btn is None:
+            return
+        has = bool(self._translation_html or self._translation)
+        if translating:
+            btn.setChecked(False)
+            btn.setToolTip("正在翻译…")
+            return
+        btn.setChecked(has)
+        btn.setToolTip("点一下切回原文" if has else
+                       "把正文译成中文（正文是中文就译成英文）：译文直接盖在原文的位置上，再点一次切回原文")
+
     def translate_current(self):
         """点「翻译」在原文上就地出译文，再点「原文」切回。译文按邮件缓存，第二次瞬间出来。"""
         row = self.current_row
@@ -4568,7 +4601,7 @@ class MainWindow(QMainWindow):
             self._translation = ""
             self._translation_html = ""
             self._translation_lang = ""
-            self.btn_translate.setText("翻译")
+            self._sync_translate_btn()
             self._rerender_reader()
             self.set_status("已切回原文")
             return
@@ -4585,13 +4618,13 @@ class MainWindow(QMainWindow):
             self._translation_html = cached_html
             self._translation = cached or ""
             self._translation_lang = translate.LANGS.get(lang, lang)
-            self.btn_translate.setText("原文")
+            self._sync_translate_btn()
             self._rerender_reader()
             self.set_status(f"译文已直接显示在原文位置 · 译成{self._translation_lang}（缓存）")
             return
         task = workers.submit(workers.translate_mail, self.store, msg_id, "")
         self._track(task)
-        self.btn_translate.setText("翻译中…")
+        self._sync_translate_btn(translating=True)
         self.set_status(f"正在翻译成{translate.LANGS.get(lang, lang)}…")
         task.signals.progress.connect(self.set_status)
 
@@ -4601,12 +4634,12 @@ class MainWindow(QMainWindow):
             self._translation_html = res.get("html") or ""
             self._translation = res.get("text") or ""
             self._translation_lang = translate.LANGS.get(res.get("lang") or lang, lang)
-            self.btn_translate.setText("原文" if (self._translation_html or self._translation) else "翻译")
+            self._sync_translate_btn()
             self._rerender_reader()
             self.set_status(f"译文已直接显示在原文位置 · 译成{self._translation_lang}（点「原文」切回）")
 
         def failed(message):
-            self.btn_translate.setText("翻译")
+            self._sync_translate_btn()
             self.set_status("翻译失败：" + message)
 
         task.signals.done.connect(done)
@@ -4619,7 +4652,8 @@ class MainWindow(QMainWindow):
             subject += "   " + " ".join(f"#{x}" for x in labels)
         self.subject_label.setText(subject)
         star = "★" if int(row.get("flagged") or 0) else "☆"
-        self.btn_star.setText(f"{star} 星标")
+        self.btn_star.setText(star)
+        self.btn_star.setToolTip("取消星标" if int(row.get("flagged") or 0) else "加星标")
         meta = [
             f"{row.get('from_name') or ''} <{row.get('from_addr') or ''}>",
             fmt_full_date(int(row.get("date_ts") or 0)),
