@@ -109,7 +109,7 @@ def main():
     finally:
         _tr.translate_text = _orig_tr
     win._translation_lang = "英文"
-    win.btn_translate.setText("原文")
+    win._sync_translate_btn()
     win._rerender_reader()
     pump(20)
     shot_window(win).save(str(OUT / "windows-translate.png"))
@@ -118,7 +118,7 @@ def main():
     win._translation = ""
     win._translation_html = ""
     win._translation_lang = ""
-    win.btn_translate.setText("翻译")
+    win._sync_translate_btn()
     win._rerender_reader()
     pump(10)
     win.set_theme_mode("light", persist=False)
@@ -165,6 +165,46 @@ def main():
     win.close_group()
     win.set_group_mode(DEFAULT_GROUP_MODE)
     pump(10)
+
+    # 读信页标题下的「更多 ▾」菜单：回复 / 转发 / 标为已读 / 稍后处理▸ / 待办▸ / 备注 / 其他▸
+    model = win.list.model_
+    for i, row in enumerate(model.rows):
+        if "OTN" in (row.get("subject") or ""):
+            win.list.setCurrentIndex(model.index(i, 0))
+            break
+    pump(20)
+    menu = win._reader_more_menu()
+    menu.setStyleSheet(win.styleSheet())
+    menu.resize(menu.sizeHint())
+    menu.popup(QPoint(-4000, -4000))
+    pump(15)
+    menu_pix = menu.grab()
+    menu.close()
+    pump(5)
+    from PyQt6.QtGui import QPainter as _QP, QPixmap as _QPM
+    base = _QPM(str(OUT / "windows-main.png"))
+    if base.isNull():
+        base = shot_window(win)
+    scale = base.width() / max(1, win.width())
+    anchor = win.btn_more.mapTo(win, QPoint(0, 0))
+    from PyQt6.QtGui import QPainter as _QP
+    painter = _QP(base)
+    painter.drawPixmap(int((anchor.x() + win.btn_more.width()) * scale - menu_pix.width()),
+                       int((anchor.y() + win.btn_more.height() + 2) * scale), menu_pix)
+    painter.end()
+    base.save(str(OUT / "windows-more.png"))
+    print("saved", OUT / "windows-more.png")
+
+    # 快捷键与搜索语法：两列排好、一屏不用滚动条
+    from kikimail.ui.dialogs import ShortcutsDialog
+    sc = ShortcutsDialog(win, win)
+    sc.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    sc.show()
+    pump(25)
+    sc.grab().save(str(OUT / "windows-shortcuts.png"))
+    print("saved", OUT / "windows-shortcuts.png")
+    sc.close()
+    pump(5)
 
     acc = AccountDialog(store, None, win)
     acc.email.setText("demo@example.com")

@@ -3875,6 +3875,16 @@ class MainWindow(QMainWindow):
 
     def _show_reader_more(self, anchor):
         """阅读区「更多」：回复 / 转发 / 标为已读 / 稍后处理▸ / 待办▸ / 备注 / 其他▸。"""
+        menu = self._reader_more_menu()
+        # 位置：让菜单右缘贴住按钮右缘，别横跨到中间那一栏去
+        if anchor is not None:
+            right_bottom = anchor.mapToGlobal(anchor.rect().bottomRight())
+            menu.exec(QPoint(right_bottom.x() - menu.sizeHint().width(), right_bottom.y() + 2))
+        else:
+            menu.exec(self.mapToGlobal(self.rect().center()))
+
+    def _reader_more_menu(self) -> QMenu:
+        """把「更多」菜单单独建出来，截图脚本和界面自己都用同一份。"""
         row = self.current_row or {}
         menu = QMenu(self)
         menu.addAction(self._action("回复", lambda: self.reply(False)))
@@ -3909,12 +3919,7 @@ class MainWindow(QMainWindow):
         if row and self._attachment_names(row):
             other.addAction(self._action("解压附件到…", lambda: self.pick_attachment_to_extract(anchor)))
         other.addAction(self._action("检测本封里的链接", self.check_links_current))
-        # 位置：让菜单右缘贴住按钮右缘，别横跨到中间那一栏去
-        if anchor is not None:
-            right_bottom = anchor.mapToGlobal(anchor.rect().bottomRight())
-            menu.exec(QPoint(right_bottom.x() - menu.sizeHint().width(), right_bottom.y() + 2))
-        else:
-            menu.exec(self.mapToGlobal(self.rect().center()))
+        return menu
 
     def _snooze_presets(self) -> list[tuple[str, float]]:
         now = time.time()
