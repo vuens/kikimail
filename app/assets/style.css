@@ -689,6 +689,16 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
   color: var(--text-mid);
 }
 .actions button:hover { background: var(--hover); color: var(--text); }
+/* 图标钮：翻译 / 朗读 / 亮暗 / 长截图 / PDF / 星标 只用图标，方格里一个字符 */
+.actions button.ico {
+  width: 30px; height: 30px;
+  padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 15px;
+  border-radius: 7px;
+}
+.actions button.ico.tiny { font-size: 10px; font-weight: 600; letter-spacing: .2px; }
+.actions button.ico.on { color: var(--accent); background: var(--accent-soft, rgba(88,128,255,.16)); }
 
 .rule { border: 0; border-top: 1px solid var(--border); margin: 8px 0 0; }
 
@@ -1441,6 +1451,22 @@ body { background: transparent; }
 .crow input[type='checkbox'] { width: 16px; height: 16px; accent-color: var(--accent); flex: none; }
 .chead .dlgico + b { margin-left: 2px; }
 
+/* 快捷键页：两列（左列前一半、右列后一半），行高压缩到一屏放得下，不用滚动条 */
+#setDlg .cwin { height: min(680px, calc(100vh - 60px)); }
+/* 设置页只要竖向滚动，横向那 10 来个像素的溢出别给出一条横滚动条 */
+#setDlg .ppanes { overflow-x: hidden; }
+#sKeys {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 0 20px;
+  padding: 2px 0 0;
+}
+#sKeys .crow { padding: 1px 0; gap: 8px; align-items: center; }
+#sKeys .crow label { width: auto; flex: 0 0 78px; font-size: 12.5px; white-space: nowrap; }
+#sKeys .crow input:not([type='checkbox']) { height: 26px; flex: 0 0 auto; }
+#sKeys .crow .sub { font-size: 11px; white-space: nowrap; opacity: .85; }
+
 /* 账户颜色色块：8 个固定色，选中加白圈（暗色下用面板底色描边更清楚） */
 .swatches .sw { background: #2f6fed; }
 .swatches .sw:nth-child(1) { background: #2f6fed; }
@@ -1681,6 +1707,14 @@ body { background: transparent; }
 
 /* 侧栏文件夹行：三角 + 名字按钮，二级按层级缩进 */
 .folderrow { display: flex; align-items: center; gap: 2px; }
+/* 账户展开后、文件夹还没到位时的占位提示（列夹中 / 列夹失败） */
+.foldhint {
+  padding: 6px 8px 8px 24px;
+  font-size: 12px;
+  color: var(--text-sub);
+  line-height: 1.45;
+  word-break: break-all;
+}
 .folderrow .fcaret {
   width: 14px; flex: 0 0 14px;
   font-size: 9px; text-align: center;

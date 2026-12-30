@@ -46,16 +46,21 @@ impl ImapConfig {
 
 /// XOAUTH2：服务端先发一个空 challenge，客户端回 `user=…\x01auth=Bearer …\x01\x01`；
 /// 如果 token 不对，服务端会带着错误描述再发一次 challenge，这时回空串结束握手。
+/// 那个错误描述要留下来——不然接口只报一句「连接被关掉」，看不出到底是哪一步不认。
 struct Xoauth2 {
     payload: String,
     sent: bool,
+    said: std::sync::Arc<std::sync::Mutex<String>>,
 }
 
 impl async_imap::Authenticator for Xoauth2 {
     type Response = String;
 
-    fn process(&mut self, _challenge: &[u8]) -> String {
+    fn process(&mut self, challenge: &[u8]) -> String {
         if self.sent {
+            if let Ok(mut s) = self.said.lock() {
+                *s = String::from_utf8_lossy(challenge).to_string();
+            }
             String::new()
         } else {
             self.sent = true;
@@ -70,11 +75,16 @@ async fn login(cfg: &ImapConfig, stream: TlsStream) -> Result<async_imap::Sessio
     if let Some(refresh) = &cfg.refresh {
         let token = crate::oauth::token_from_refresh(refresh).map_err(Error::Config)?;
         let payload = crate::oauth::xoauth2_string(&cfg.user, &token.access_token);
-        let auth = Xoauth2 { payload, sent: false };
-        return client
-            .authenticate("XOAUTH2", auth)
-            .await
-            .map_err(|(e, _)| Error::Imap(format!("OAuth 认证失败：{e}（授权可能过期了，重新登录一次）")));
+        let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let auth = Xoauth2 { payload, sent: false, said: said.clone() };
+        return client.authenticate("XOAUTH2", auth).await.map_err(|(e, _)| {
+            let extra = said.lock().map(|s| s.trim().to_string()).unwrap_or_default();
+            if extra.is_empty() {
+                Error::Imap(format!("OAuth 认证失败：{e}（token 没通过服务器校验，重新授权一次）"))
+            } else {
+                Error::Imap(format!("OAuth 认证失败：服务器说 {extra}"))
+            }
+        });
     }
     client
         .login(cfg.user.clone(), cfg.pass.clone())
@@ -104,10 +114,45 @@ async fn connect(cfg: &ImapConfig) -> Result<TlsStream> {
     let _ = tcp.set_nodelay(true);
     let server_name = rustls::pki_types::ServerName::try_from(cfg.host.clone())
         .map_err(|_| Error::Config(format!("服务器名不合法：{}", cfg.host)))?;
-    Ok(connector
+    let mut tls = connector
         .connect(server_name, tcp)
         .await
-        .map_err(|e| Error::Imap(format!("TLS 握手失败：{e}（证书/网络问题）")))?)
+        .map_err(|e| Error::Imap(format!("TLS 握手失败：{e}（证书/网络问题）")))?;
+    // 先把服务器问候语（`* OK ...`）读掉再交给 async-imap。
+    // 微软的服务器会把问候语和 `+` 续行挤在同一个 TLS 记录里发，async-imap 自己没先读问候语，
+    // 一上来就发 AUTHENTICATE，收到这一坨以后解析就乱了，最后只能看到「连接被关掉」。
+    read_greeting(&mut tls).await?;
+    Ok(tls)
+}
+
+/// 读一行服务器问候语（到 `\n` 为止），顺便确认它是以 `*` 开头的正常问候
+async fn read_greeting(stream: &mut TlsStream) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let mut line: Vec<u8> = Vec::new();
+    let mut one = [0u8; 1];
+    loop {
+        let n = stream
+            .read(&mut one)
+            .await
+            .map_err(|e| Error::Imap(format!("读服务器问候语失败：{e}")))?;
+        if n == 0 {
+            return Err(Error::Imap("服务器没发问候语就断开了连接".into()));
+        }
+        if one[0] == b'\n' {
+            break;
+        }
+        if one[0] != b'\r' {
+            line.push(one[0]);
+        }
+        if line.len() > 8192 {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&line);
+    if !text.trim_start().starts_with('*') {
+        return Err(Error::Imap(format!("服务器问候语看不懂：{}", text.trim())));
+    }
+    Ok(())
 }
 
 /// 新建文件夹（IMAP CREATE）。名字用服务器那边的原样写法（Gmail 的自定义标签就是名字本身）。

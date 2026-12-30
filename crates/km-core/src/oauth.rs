@@ -64,17 +64,26 @@ pub enum Poll {
     Failed(String),
 }
 
-fn client() -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
+fn client(use_proxy: bool) -> Result<reqwest::blocking::Client, String> {
+    let mut b = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
-        .user_agent("KikiMail-RS/0.1")
-        .build()
-        .map_err(|e| format!("HTTP 客户端起不来：{e}"))
+        .user_agent("KikiMail-RS/0.1");
+    // 微软登录服务在国内被拦，跟收信、翻译一样走系统代理；代理没开时回退直连
+    if use_proxy {
+        if let Some(px) = crate::translate::system_proxy() {
+            if let Ok(p) = reqwest::Proxy::all(&px) {
+                b = b.proxy(p);
+            }
+        }
+    } else {
+        b = b.no_proxy();
+    }
+    b.build().map_err(|e| format!("HTTP 客户端起不来：{e}"))
 }
 
-fn post_form(url: &str, form: Vec<(String, String)>) -> Result<(u16, String), String> {
-    let c = client()?;
-    let resp = c.post(url).form(&form).send().map_err(|e| {
+fn send_once(url: &str, form: &[(String, String)], use_proxy: bool) -> Result<(u16, String), String> {
+    let c = client(use_proxy)?;
+    let resp = c.post(url).form(form).send().map_err(|e| {
         if e.is_timeout() {
             "连接微软登录服务超时，检查一下网络/代理".to_string()
         } else {
@@ -84,6 +93,17 @@ fn post_form(url: &str, form: Vec<(String, String)>) -> Result<(u16, String), St
     let status = resp.status().as_u16();
     let body = resp.text().unwrap_or_default();
     Ok((status, body))
+}
+
+fn post_form(url: &str, form: Vec<(String, String)>) -> Result<(u16, String), String> {
+    // 先按系统代理走；代理没开/连不上时再直连一次，两条路都堵才报错
+    match send_once(url, &form, true) {
+        Ok(v) => Ok(v),
+        Err(e1) => match send_once(url, &form, false) {
+            Ok(v) => Ok(v),
+            Err(_) => Err(e1),
+        },
+    }
 }
 
 fn parse_error(body: &str) -> String {

@@ -572,6 +572,25 @@ function renderSidebar() {
       el.classList.add('open');
       el.querySelector('.caret')?.classList.add('open');
       slideHeight(tree.querySelector(`.accfold[data-accfold="${id}"]`), true);
+      // 一个文件夹都没有（OAuth 账号刚授权、或以前列夹失败过）：展开时顺手去服务器拉一次
+      const hasFolders = state.folders.some((f) => Number(f.account_id) === id && f.role !== 'all');
+      if (!hasFolders) {
+        const box = tree.querySelector(`.accfold[data-accfold="${id}"]`);
+        if (box) {
+          box.innerHTML = '<div class="foldhint">正在列文件夹…</div>';
+          slideHeight(box, true);
+        }
+        api('refresh_folders', { accountId: id })
+          .then(async () => {
+            await loadTree();
+            state.openAcc = id;
+            renderSidebar();
+          })
+          .catch((e) => {
+            if (box) box.innerHTML = `<div class="foldhint">列文件夹失败：${esc(String(e))}</div>`;
+            slideHeight(box, true);
+          });
+      }
     });
     el.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -1309,14 +1328,18 @@ async function openMail(id) {
 
   const atts = m.has_attachment ? (await api('attachments', { messageId: Number(m.id) })) ?? [] : [];
   const speaking = state.speaking === Number(m.id);
+  // 图标钮（第 3 项是配置）：星标、翻译、朗读、亮/暗阅读、长截图、PDF 只用图标，说明放 title
   const buttons = [
-    ['翻译', () => translateCurrent(m)],
-    [speaking ? '停止朗读' : '朗读', () => toggleSpeak(m)],
-    ['长截图', () => exportCurrent(m, 'image')],
-    ['PDF', () => exportCurrent(m, 'pdf')],
-    ['回复', () => replyMail(m)],
-    ['转发', () => forwardMail(m)],
-    [m.flagged ? '★ 已星标' : '☆ 星标', () => toggleFlag(m)],
+    [m.flagged ? '★' : '☆', () => toggleFlag(m), { ico: true, on: !!m.flagged, tip: m.flagged ? '取消星标' : '加星标' }],
+    ['译', () => translateCurrent(m), { ico: true, tip: '把正文译成中文（正文是中文就译成英文）' }],
+    [speaking ? '■' : '♪', () => toggleSpeak(m), { ico: true, on: speaking, tip: speaking ? '停止朗读' : '用系统语音读这封' }],
+    [dark ? '☀' : '☾', async () => {
+      state.readerDark = !dark;
+      await openMail(m.id);
+      $('listSub').textContent = state.readerDark ? '正文按暗色显示' : '正文按亮色显示';
+    }, { ico: true, tip: dark ? '正文改亮色（只影响这封的正文）' : '正文改暗色（只影响这封的正文）' }],
+    ['▤', () => exportCurrent(m, 'image'), { ico: true, tip: '把整封存成一张长图 PNG' }],
+    ['PDF', () => exportCurrent(m, 'pdf'), { ico: true, tiny: true, tip: '导出成 PDF' }],
     ...(m.has_attachment ? [[`附件 ${atts.length || ''}`.trim(), () => showAttachBar(atts, m)]] : []),
     // 邮件里的远程图片默认挡着（不加载＝不发请求、不被追踪），点一下才显示
     ...(state.imgCount > 0
@@ -1326,20 +1349,19 @@ async function openMail(id) {
         $('listSub').textContent = '图片已加载';
       }]]
       : []),
-    // 读信区自己的亮/暗，不影响整个程序的主题
-    [dark ? '亮色阅读' : '暗色阅读', async () => {
-      state.readerDark = !dark;
-      await openMail(m.id);
-      $('listSub').textContent = state.readerDark ? '正文按暗色显示' : '正文按亮色显示';
-    }],
-    ['更多 ▾', () => openMore(m)],
+    ['更多 ▾', (el) => showMenu('readerMore', el, readerMoreItems(m, extra))],
   ];
   const actions = $('actions');
   actions.innerHTML = '';
-  for (const [label, fn] of buttons) {
+  for (const [label, fn, opt] of buttons) {
     const b = document.createElement('button');
     b.textContent = label;
-    b.addEventListener('click', fn);
+    if (opt?.ico) {
+      b.className = 'ico' + (opt.tiny ? ' tiny' : '') + (opt.on ? ' on' : '');
+      b.title = opt.tip || label;
+    }
+    // 点完别让事件继续冒泡到 document 的「点空白处关菜单」，否则菜单刚弹出来就被关掉
+    b.addEventListener('click', (e) => { e.stopPropagation(); fn(b); });
     actions.appendChild(b);
   }
 
@@ -1499,64 +1521,94 @@ function showExportBar(path, kind) {
   if (head) head.after(bar); else document.querySelector('.rhead').after(bar);
 }
 
-/* --------------------------------------------------------- 更多 ▾ 的操作条 */
-function openMore(m) {
-  const extra = state.extra ?? { note: '', labels: '', todo: false };
-  toggleGroupBar([
-    ['标为未读', async () => { await api('mark_seen', { ids: [Number(m.id)], seen: false }); await loadRows(); await openMail(m.id); }],
-    ['标为已读', async () => { await api('mark_seen', { ids: [Number(m.id)], seen: true }); await loadRows(); await openMail(m.id); }],
+/* ------------------------------------------------- 更多 ▾ 的下拉菜单（读信区）
+   顺序按用户定的来：回复、转发、标为已读、稍后处理▸、待办▸、备注、其他▸ */
+function readerMoreItems(m, extra) {
+  const id = Number(m.id);
+  const now = Math.floor(Date.now() / 1000);
+  const snoozed = Number(m.snooze_until || 0) > now;
+  const setSnooze = async (until, said) => {
+    await api('set_snooze', { id, until });
+    $('listSub').textContent = said;
+  };
+  const askSnooze = async () => {
+    const v = await ask('什么时候再看', '', '写「3小时」「明天 08:00」都行');
+    if (v === undefined) return;
+    const ts = parseWhen(String(v));
+    if (!ts) { $('listSub').textContent = '时间没看懂，换个写法试试'; return; }
+    await setSnooze(ts, `已稍后到 ${new Date(ts * 1000).toLocaleString('zh-CN')}`);
+  };
+  const setTodo = async (due, said) => {
+    await api('set_todo', { id, todo: true, ...(due ? { due } : {}) });
+    await openMail(id);
+    $('listSub').textContent = said;
+  };
+  const askTodo = async () => {
+    const v = await ask('什么时候提醒我', '', '写「2小时」「3天」「明天 09:00」或「2026-01-05 14:30」都行');
+    if (v === undefined) return;
+    const ts = parseWhen(String(v));
+    if (!ts) { $('listSub').textContent = '时间没看懂，换个写法试试'; return; }
+    await setTodo(ts, `已加入待办，${new Date(ts * 1000).toLocaleString('zh-CN')} 提醒`);
+  };
+  const snoozeItems = [
+    ['1 小时后', () => setSnooze(now + 3600, '一小时后提醒（到点回到收件箱）')],
+    ['3 小时后', () => setSnooze(now + 3 * 3600, '三小时后提醒（到点回到收件箱）')],
+    ['明天上午 9:00', () => setSnooze(parseWhen('明天 09:00'), '明天上午 9:00 提醒')],
+    ['自定义时间…', askSnooze],
+  ];
+  if (snoozed) snoozeItems.push(['取消稍后处理', () => setSnooze(0, '已取消稍后处理')]);
+  const todoItems = [
+    [extra?.todo ? '移出待办' : '标为待办（置顶）', async () => {
+      await api('set_todo', { id, todo: !extra?.todo });
+      await openMail(id);
+      $('listSub').textContent = extra?.todo ? '已移出待办' : '已加入待办';
+    }],
+    ['1 小时后提醒', () => setTodo(now + 3600, '已加入待办，一小时后提醒')],
+    ['明天上午 9:00 提醒', () => setTodo(parseWhen('明天 09:00'), '已加入待办，明天上午 9:00 提醒')],
+    ['自定义时间…', askTodo],
+  ];
+  const otherItems = [
+    ['标为未读', async () => {
+      await api('mark_seen', { ids: [id], seen: false });
+      await loadRows();
+      await openMail(id);
+    }],
     ['归档', async () => {
-      await api('archive_messages', { ids: [Number(m.id)] });
+      await api('archive_messages', { ids: [id] });
       state.current = null;
       await loadTree();
       await loadRows();
       $('listSub').textContent = '已归档';
     }],
-    ['移动到…', async () => { await moveTo([Number(m.id)]); }],
+    ['移动到…', () => moveTo([id])],
     ['改标签', async () => {
-      const v = await ask('标签', extra.labels || '', '多个标签用逗号隔开，留空就清掉');
+      const v = await ask('标签', extra?.labels || '', '多个标签用逗号隔开，留空就清掉');
       if (v === undefined) return;
-      await api('set_labels', { id: Number(m.id), labels: v });
-      await openMail(m.id);
+      await api('set_labels', { id, labels: v });
+      await openMail(id);
       $('listSub').textContent = v ? '标签已更新' : '标签已清空';
     }],
-    ['写备注', async () => {
-      const v = await ask('备注', extra.note || '', '只存在本机，不写进邮件');
+    ['检测链接', () => scanLinks(m)],
+  ];
+  return [
+    ['回复', () => replyMail(m)],
+    ['转发', () => forwardMail(m)],
+    ['标为已读', async () => {
+      await api('mark_seen', { ids: [id], seen: true });
+      await loadRows();
+      await openMail(id);
+    }],
+    sub('稍后处理', snoozeItems),
+    sub('待办', todoItems),
+    ['备注…', async () => {
+      const v = await ask('备注', extra?.note || '', '只存在本机，不写进邮件');
       if (v === undefined) return;
-      await api('set_note', { id: Number(m.id), note: v });
-      await openMail(m.id);
+      await api('set_note', { id, note: v });
+      await openMail(id);
       $('listSub').textContent = v ? '备注已保存' : '备注已清空';
     }],
-    [extra.todo ? '移出待办' : '加入待办', async () => {
-      await api('set_todo', { id: Number(m.id), todo: !extra.todo });
-      await openMail(m.id);
-      $('listSub').textContent = extra.todo ? '已移出待办' : '已加入待办';
-    }],
-    ['待办定时间…', async () => {
-      const hint = '写「2小时」「3天」「明天 09:00」或「2026-01-05 14:30」都行';
-      const v = await ask('什么时候提醒我', '', hint);
-      if (v === undefined) return;
-      const ts = parseWhen(String(v));
-      if (!ts) { $('listSub').textContent = '时间没看懂，换个写法试试'; return; }
-      await api('set_todo', { id: Number(m.id), todo: true, due: ts });
-      await openMail(m.id);
-      $('listSub').textContent = `已加入待办，${new Date(ts * 1000).toLocaleString('zh-CN')} 提醒`;
-    }],
-    ['稍后处理 1 小时', async () => {
-      const until = Math.floor(Date.now() / 1000) + 3600;
-      await api('set_snooze', { id: Number(m.id), until });
-      $('listSub').textContent = '一小时后提醒（到点回到收件箱）';
-    }],
-    ['稍后处理定时间…', async () => {
-      const v = await ask('什么时候再看', '', '写「3小时」「明天 08:00」都行');
-      if (v === undefined) return;
-      const ts = parseWhen(String(v));
-      if (!ts) { $('listSub').textContent = '时间没看懂，换个写法试试'; return; }
-      await api('set_snooze', { id: Number(m.id), until: ts });
-      $('listSub').textContent = `已稍后到 ${new Date(ts * 1000).toLocaleString('zh-CN')}`;
-    }],
-    ['检测链接', () => scanLinks(m)],
-  ]);
+    sub('其他', otherItems),
+  ];
 }
 
 /* 「2小时 / 3天 / 明天 09:00 / 2026-01-05 14:30」→ 秒级时间戳；看不懂就返回 0 */
@@ -2237,9 +2289,13 @@ function renderKeySettings() {
   const box = $('sKeys');
   if (!box) return;
   const custom = customKeys();
+  // 两列排：左列前一半、右列后一半，行数按条目数算，一屏放得下就不用滚动条
+  const rows = Math.max(1, Math.ceil(KEYACTIONS.length / 2));
+  box.style.gridTemplateRows = `repeat(${rows}, minmax(0, auto))`;
   box.innerHTML = KEYACTIONS.map((a) => `<div class="crow"><label>${esc(a.label)}</label>
-    <input class="keybox" data-key="${a.id}" readonly value="${esc(custom[a.id] || a.def)}" style="max-width:160px">
-    <span class="sub">默认 ${esc(a.def)}</span></div>`).join('');
+    <input class="keybox" data-key="${a.id}" readonly value="${esc(custom[a.id] || a.def)}"
+      title="默认 ${esc(a.def)}；点一下输入框直接按新组合，Backspace 恢复默认"
+      style="max-width:132px"></div>`).join('');
   box.querySelectorAll('.keybox').forEach((el) => {
     el.addEventListener('keydown', (ev) => {
       ev.preventDefault();
@@ -2751,7 +2807,7 @@ async function openContextMenu(ev, row) {
       await selectRow(row);
       const ex = await extraNow();
       state.extra = ex;
-      openMore(row);
+      showMenu('readerMore', document.getElementById('listTitle') || document.body, readerMoreItems(row, ex));
     }],
     [many ? '复制这一组的主题' : '复制主题', async () => {
       try { await navigator.clipboard.writeText(String(row.subject || '')); say('主题已复制'); }
@@ -4288,9 +4344,9 @@ function fillMenu(d, items, depth = 0) {
   }
 }
 
-function showMenu(name, anchorEl) {
+function showMenu(name, anchorEl, items) {
   hideMenu();
-  const defs = menuDefs()[name] ?? [];
+  const defs = items ?? menuDefs()[name] ?? [];
   const d = document.createElement('div');
   d.className = 'mdrop';
   d.id = 'mDrop';
@@ -5130,7 +5186,6 @@ function bindExtra2() {
   /* 邮箱设置（多账户） */
   on('eDone', 'click', () => { $('accEditDlg').hidden = true; });
   on('eClose', 'click', () => { $('accEditDlg').hidden = true; });
-  on('eTest', 'click', () => accEditTest());
   on('eSave', 'click', () => saveAccEdit());
   on('eAddAcc', 'click', () => { $('accEditDlg').hidden = true; openAcct(); });
   document.querySelectorAll('.accsplit .tabs').forEach((bar) => {
@@ -6143,15 +6198,26 @@ function bindExtra() {
     sw.classList.add('on');
     $('eColor').value = sw.dataset.c;
   });
-  // 测试连接：真去连一次 IMAP，成功就把文件夹数报出来
+  // 测试连接：真去连一次 IMAP，成功就把文件夹数报出来（失败把原因原样写出来）
   $('eTest').addEventListener('click', async () => {
-    if (!editAccId) return;
-    $('eStatus').textContent = '正在连接服务器…';
+    const st = $('eStatus');
+    if (!editAccId) {
+      // 还没选账户（比如刚点「添加账户」）：只体检一下表单
+      const host = ($('eImap')?.value ?? '').trim();
+      const port = ($('eImapPort')?.value ?? '').trim();
+      if (st) st.textContent = !host || !port ? '先填 IMAP 服务器和端口' : `将连接 ${host}:${port}；保存时统一验证。`;
+      return;
+    }
+    if (st) st.textContent = '正在连接服务器…';
     try {
       const n = await api('refresh_folders', { accountId: Number(editAccId) });
-      $('eStatus').textContent = `连接成功，服务器上有 ${n} 个文件夹。`;
+      if (st) st.textContent = `连接成功，服务器上有 ${n} 个文件夹。`;
+      // 列出来的夹子要马上进侧栏，不然用户以为没生效
+      await loadTree();
+      state.openAcc = Number(editAccId);
+      renderSidebar();
     } catch (err) {
-      $('eStatus').textContent = `连接失败：${err}`;
+      if (st) st.textContent = `连接失败：${err}`;
     }
   });
   $('eHowPwd').addEventListener('click', () => openHelp('about'));
