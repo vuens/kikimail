@@ -45,7 +45,7 @@ if (-not $DryRun) {
         Set-Content -LiteralPath $conf -NoNewline -Encoding utf8
 
     $idx = Join-Path $root 'app\index.html'
-    (Get-Content -LiteralPath $idx -Raw) -replace '(id="ver">RS )[0-9][^<]*(<)', "`${1}$Version`${2}" |
+    (Get-Content -LiteralPath $idx -Raw) -replace '(id="ver"[^>]*>RS )[0-9][^<]*(<)', "`${1}$Version`${2}" |
         Set-Content -LiteralPath $idx -NoNewline -Encoding utf8
 }
 
