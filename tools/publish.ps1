@@ -84,9 +84,10 @@ KikiMail 奇奇邮 · RS版 $Version
   %APPDATA%\KikiMail-RS\ 下（想换位置：设环境变量 KIKIMAIL_RS_HOME）。
   同机可以和别的邮箱客户端并存，互不影响。
 
-快捷键
-  Ctrl+N 写信   Ctrl+R 收信   Ctrl+F 搜索   Ctrl+, 设置
-  Ctrl+Q 快速回复   Ctrl+D 切主题   j / k 上下走一封
+快捷键（设置 → 快捷键 里每条都能改，两列一屏、不用滚动）
+  Ctrl+N 写信   Ctrl+R 收信   Ctrl+Shift+R 全部收   Ctrl+Enter 快速回复
+  Ctrl+F 搜索   Ctrl+, 设置   Ctrl+L 锁定   Ctrl+Q 退出   F1 快捷键表
+  F5 收取   j / k 上下走一封   Ctrl+Shift+D 切亮 / 暗
 
 能干什么
   · 列表里任意一行点右键：已读、星标、移动到…、归档、删除（删整组也行）、
