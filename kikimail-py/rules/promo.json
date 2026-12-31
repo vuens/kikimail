@@ -1,0 +1,37 @@
+{
+  "id": "promo",
+  "name": "营销推广",
+  "version": "2026.12.31",
+  "updated": "2026-12-27",
+  "note": "只打「推广」标签，不改未读——未读状态一律跟服务器走，免得网页和客户端数字对不上。",
+  "rules": [
+    {
+      "name": "促销主题词",
+      "match_all": 0,
+      "conditions": [
+        {"field": "subject", "op": "contains", "value": "优惠券"},
+        {"field": "subject", "op": "contains", "value": "限时特惠"},
+        {"field": "subject", "op": "contains", "value": "大促"},
+        {"field": "subject", "op": "contains", "value": "低至"},
+        {"field": "subject", "op": "contains", "value": "秒杀"},
+        {"field": "subject", "op": "contains", "value": "新品首发"},
+        {"field": "subject", "op": "contains", "value": "满减"},
+        {"field": "subject", "op": "contains", "value": "会员日"}
+      ],
+      "actions": [
+        {"type": "label", "value": "推广"}
+      ]
+    },
+    {
+      "name": "群发正文带退订，且主题带营销词",
+      "match_all": 1,
+      "conditions": [
+        {"field": "snippet", "op": "contains", "value": "退订"},
+        {"field": "subject", "op": "regex", "value": "促销|特价|折扣|优惠|福利|活动|开抢|直降"}
+      ],
+      "actions": [
+        {"type": "label", "value": "推广"}
+      ]
+    }
+  ]
+}

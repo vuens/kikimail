@@ -174,6 +174,9 @@ pub fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
     // 老库升级：CREATE TABLE IF NOT EXISTS 不会补列，这里按需 ALTER
     ensure_column(conn, "accounts", "pinned", "INTEGER DEFAULT 0")?;
+    // 「这一封是本机主动标的已读，还没确认推上服务器」——同步时别再拿服务器的
+    // 未读把它盖回去（推成功就清掉，之后重新跟随服务器）
+    ensure_column(conn, "messages", "seen_local", "INTEGER NOT NULL DEFAULT 0")?;
     let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if v < SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -393,7 +396,7 @@ pub fn upsert_message(
                               attach_names, snippet, body_text, body_html)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT(account_id, folder_id, uid) DO UPDATE SET
-             seen=excluded.seen,
+             seen=CASE WHEN messages.seen_local=1 THEN 1 ELSE excluded.seen END,
              flagged=excluded.flagged,
              size=excluded.size,
              subject=CASE WHEN excluded.subject<>'' THEN excluded.subject ELSE messages.subject END,
@@ -639,6 +642,11 @@ pub fn search_messages(
             let v = unq(v);
             sql.push_str(" AND lower(COALESCE(labels,'')) LIKE ?");
             args.push(rusqlite::types::Value::Text(format!("%{v}%")));
+        } else if let Some(v) = low.strip_prefix("acc:") {
+            // acc:15 ＝ 只看 15 号账户（侧栏某个邮箱下面的「标签」行用它限定账户）
+            if let Ok(id) = unq(v).parse::<i64>() {
+                sql.push_str(&format!(" AND account_id = {id}"));
+            }
         } else if let Some(v) = low.strip_prefix("body:") {
             let v = unq(v);
             sql.push_str(
@@ -706,11 +714,114 @@ pub fn set_seen_many(conn: &Connection, ids: &[i64], seen: bool) -> Result<usize
         return Ok(0);
     }
     let marks = vec!["?"; ids.len()].join(",");
-    let sql = format!("UPDATE messages SET seen = ? WHERE id IN ({marks})");
-    let mut args: Vec<i64> = vec![if seen { 1 } else { 0 }];
+    // 先把涉及到的文件夹记下来：侧栏的未读数字读的是 folders.unread 这一列缓存，
+    // 只改 messages.seen 不重算它，数字就会一直停在旧值（点了已读也不掉）。
+    let folders: Vec<i64> = {
+        let fsql = format!("SELECT DISTINCT folder_id FROM messages WHERE id IN ({marks})");
+        let mut stmt = conn.prepare(&fsql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(ids.iter()))?;
+        let mut got = Vec::new();
+        while let Some(row) = rows.next()? {
+            got.push(row.get::<_, i64>(0)?);
+        }
+        got
+    };
+    let sql = format!("UPDATE messages SET seen = ?, seen_local = ? WHERE id IN ({marks})");
+    let mut args: Vec<i64> = vec![if seen { 1 } else { 0 }, if seen { 1 } else { 0 }];
     args.extend_from_slice(ids);
     let n = conn.execute(&sql, rusqlite::params_from_iter(args.iter()))?;
+    for fid in folders {
+        refresh_counts(conn, fid)?;
+    }
     Ok(n)
+}
+
+/// 这封邮件在本地库里有没有（同步时用来区分「真新增」和「老信又取了一遍」）
+pub fn message_exists(conn: &Connection, account_id: i64, folder_id: i64, uid: u32) -> Result<bool> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM messages WHERE account_id=?1 AND folder_id=?2 AND uid=?3",
+        params![account_id, folder_id, uid],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+/// 本地库里这封邮件记的已读状态；本地还没这封就返回 None。
+/// 同步时拿它跟服务器的 FLAGS 对一下：本地已读、服务器还是未读，
+/// 说明上一次「推已读」没成功（OAuth token 过期、代理断了都会这样），要补推一次。
+/// 这一封是不是「本机刚标了已读、还没确认推上服务器」（`seen_local = 1`）。
+///
+/// 补推只针对这种：服务器说未读、本地也确实是本机刚点的已读，才去把它标上。
+/// 要是本地的已读是从服务器同步下来的（网页/手机读的），那反推回去就成了
+/// 「本机把自己的旧状态强塞给服务器」，网页上刚标的未读会被又吃掉。
+pub fn seen_local_pending(
+    conn: &Connection,
+    account_id: i64,
+    folder_id: i64,
+    uid: u32,
+) -> Result<Option<bool>> {
+    let mut stmt = conn.prepare(
+        "SELECT seen_local FROM messages
+          WHERE account_id=?1 AND folder_id=?2 AND uid=?3 LIMIT 1",
+    )?;
+    let mut rows = stmt.query(params![account_id, folder_id, uid as i64])?;
+    match rows.next()? {
+        Some(r) => Ok(Some(r.get::<_, Option<i64>>(0)?.unwrap_or(0) != 0)),
+        None => Ok(None),
+    }
+}
+
+pub fn local_seen(
+    conn: &Connection,
+    account_id: i64,
+    folder_id: i64,
+    uid: u32,
+) -> Result<Option<bool>> {
+    Ok(conn
+        .query_row(
+            "SELECT seen FROM messages WHERE account_id=?1 AND folder_id=?2 AND uid=?3",
+            params![account_id, folder_id, uid],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .map(|v| v != 0))
+}
+
+/// 某个文件夹里已经落库的全部 uid：全量收取时拿它跟服务器对差集，只拉本地没有的
+pub fn folder_uids(conn: &Connection, folder_id: i64) -> Result<std::collections::HashSet<u32>> {
+    let mut stmt = conn.prepare("SELECT uid FROM messages WHERE folder_id=?1")?;
+    let rows = stmt.query_map(params![folder_id], |r| r.get::<_, i64>(0))?;
+    let mut out = std::collections::HashSet::new();
+    for row in rows {
+        out.insert(row? as u32);
+    }
+    Ok(out)
+}
+
+/// 取若干封邮件对应的（账号 id、文件夹名、uid），用来把「已读」推回服务器
+pub fn seen_targets(conn: &Connection, ids: &[i64]) -> Result<Vec<(i64, String, u32)>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let marks = vec!["?"; ids.len()].join(",");
+    let sql = format!(
+        "SELECT m.account_id, f.name, m.uid FROM messages m
+           JOIN folders f ON f.id = m.folder_id
+          WHERE m.id IN ({marks})"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)? as u32,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
 }
 
 /// 把一行 messages 查询结果（列顺序固定）读成 MessageRow
@@ -739,6 +850,11 @@ fn map_message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
 /// 视图对应的 WHERE 条件。`view_messages` 和「视图 × 账户」计数共用这一份，
 /// 免得两处 SQL 各写一遍、以后改条件漏掉一处。
 fn view_cond(conn: &Connection, view: &str) -> String {
+    // 侧栏账户下的「标签」行：view 写成 `label:订阅`，只挑带这个标签的邮件（跨文件夹）
+    if let Some(name) = view.strip_prefix("label:") {
+        let esc = name.replace('\'', "''");
+        return format!("(',' || COALESCE(m.labels,'') || ',') LIKE '%,{esc},%'");
+    }
     // 有没有设「常用」的账户：inbox_all 要不要按常用过滤全看这个
     let has_pinned: bool = conn
         .query_row("SELECT COUNT(*) FROM accounts WHERE pinned = 1", [], |r| r.get::<_, i64>(0))
@@ -816,6 +932,122 @@ pub fn view_account_counts(conn: &Connection, views: &[&str]) -> Result<Vec<(Str
     }
     Ok(out)
 }
+
+/// 老邮件只更新「已读 / 星标」两列（正文已经在本库里，不用再下载一遍）。
+///
+/// 已读以服务器为准：网页/手机上读走了，本机就跟着变已读；网页上又标回未读，
+/// 本机也跟着变未读——只升不降会让「Gmail 网页 2 封未读、本机 0」这种永远对不上。
+/// 唯一的例外是本机刚点过已读、还没确认推上服务器的（`seen_local = 1`）：那时候
+/// 按住本地的已读，等 `push_seen` 成功再把它交还给服务器（见 `set_seen_local_done`）。
+pub fn update_flags(
+    conn: &Connection,
+    folder_id: i64,
+    uid: u32,
+    seen: bool,
+    flagged: bool,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE messages
+            SET seen = CASE WHEN seen_local = 1 THEN 1 ELSE ?2 END,
+                flagged = ?3
+          WHERE folder_id = ?1 AND uid = ?4",
+        params![
+            folder_id,
+            if seen { 1 } else { 0 },
+            if flagged { 1 } else { 0 },
+            uid as i64
+        ],
+    )?;
+    Ok(())
+}
+
+/// 推送确认完成后交还控制权：之后这一封的已读状态完全跟着服务器走
+pub fn set_seen_local_done(conn: &Connection, ids: &[i64]) -> Result<usize> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let marks = vec!["?"; ids.len()].join(",");
+    let sql = format!("UPDATE messages SET seen_local = 0 WHERE id IN ({marks})");
+    let n = conn.execute(&sql, rusqlite::params_from_iter(ids.iter()))?;
+    Ok(n)
+}
+
+/// 按「账号 + 文件夹名 + uid」清掉本地已读标记（push_seen 那一侧只知道 uid）
+pub fn set_seen_local_done_uids(
+    conn: &Connection,
+    account_id: i64,
+    folder_name: &str,
+    uids: &[u32],
+) -> Result<usize> {
+    if uids.is_empty() {
+        return Ok(0);
+    }
+    // 参数位要显式编号：?1 账号，?2..?k 各 uid，?k+1 文件夹名
+    let ph: Vec<String> = (0..uids.len()).map(|i| format!("?{}", i + 2)).collect();
+    let fn_idx = uids.len() + 2;
+    let sql = format!(
+        "UPDATE messages SET seen_local = 0
+          WHERE account_id = ?1 AND uid IN ({})
+            AND folder_id IN (SELECT id FROM folders WHERE account_id = ?1 AND name = ?{fn_idx})",
+        ph.join(",")
+    );
+    let mut vals: Vec<rusqlite::types::Value> = Vec::with_capacity(uids.len() + 2);
+    vals.push(rusqlite::types::Value::Integer(account_id));
+    for u in uids {
+        vals.push(rusqlite::types::Value::Integer(*u as i64));
+    }
+    vals.push(rusqlite::types::Value::Text(folder_name.to_string()));
+    let mut stmt = conn.prepare(&sql)?;
+    let n = stmt.execute(rusqlite::params_from_iter(vals.iter()))?;
+    Ok(n)
+}
+
+/// 服务器上已经不存在的邮件：本地那一行直接清掉。
+///
+/// 跟 `delete_messages` 的区别是**不写墓碑**——墓碑的语义是「用户删了它，别再拉回来」，
+/// 这里是被别的客户端（手机、网页）删掉或移走了，服务器本来就没有它了，写墓碑没意义。
+pub fn purge_missing(
+    conn: &Connection,
+    folder_id: i64,
+    keep: &std::collections::HashSet<u32>,
+) -> Result<usize> {
+    let mut ids: Vec<i64> = Vec::new();
+    {
+        let mut stmt = conn.prepare("SELECT id, uid FROM messages WHERE folder_id=?1")?;
+        let mut rows = stmt.query(params![folder_id])?;
+        while let Some(r) = rows.next()? {
+            let id: i64 = r.get(0)?;
+            let uid: i64 = r.get(1)?;
+            if !keep.contains(&(uid as u32)) {
+                ids.push(id);
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    for id in &ids {
+        // 附件文件跟登记行一起清，别在磁盘上留孤儿
+        if let Ok(list) = attachments(conn, *id) {
+            for a in list {
+                let _ = std::fs::remove_file(&a.path);
+            }
+        }
+        conn.execute("DELETE FROM attachments WHERE message_id=?1", params![id])?;
+    }
+    let mut n = 0usize;
+    for chunk in ids.chunks(500) {
+        let list = chunk
+            .iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        n += conn.execute(&format!("DELETE FROM messages WHERE id IN ({list})"), [])?;
+    }
+    refresh_counts(conn, folder_id)?;
+    Ok(n)
+}
+
 
 /// 删掉若干封。删之前按 (账号, 文件夹名, uid) 写墓碑，
 /// 否则下一轮同步会把它们从服务器上又拉回来（Python 版的老毛病）。
@@ -978,6 +1210,23 @@ pub fn clear_tombstones(
     Ok(())
 }
 
+/// 把一个文件夹的墓碑全清掉。
+///
+/// 用在「全量收取」之前：全量的意思就是照服务器重新对一遍，本地删过但服务器
+/// 还留着的邮件必须能回来。误删、或者墓碑被误记一封（本地没有、服务器还在），
+/// 都靠点一次全量自愈；平时每分钟的增量同步照旧尊重墓碑，删掉的不往回拉。
+pub fn clear_tombstones_all(
+    conn: &Connection,
+    account_id: i64,
+    folder_name: &str,
+) -> Result<usize> {
+    let n = conn.execute(
+        "DELETE FROM deleted_uids WHERE account_id=?1 AND folder_name=?2",
+        params![account_id, folder_name],
+    )?;
+    Ok(n)
+}
+
 /* --------------------------------------------------------------- 通讯录 */
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1070,6 +1319,61 @@ pub fn set_todo(conn: &Connection, id: i64, todo: bool, due: i64) -> Result<()> 
 pub fn set_labels(conn: &Connection, id: i64, labels: &str) -> Result<()> {
     conn.execute("UPDATE messages SET labels=?2 WHERE id=?1", params![id, labels])?;
     Ok(())
+}
+
+/// 一封邮件现在的标签（推送前算增删用）
+pub fn message_labels(conn: &Connection, id: i64) -> Result<String> {
+    Ok(conn
+        .query_row("SELECT COALESCE(labels,'') FROM messages WHERE id=?1", params![id], |r| r.get(0))
+        .unwrap_or_default())
+}
+
+/// 一批本地邮件在服务器上的落点：(账号, 邮箱路径, uid)，uid>0 的才推得动
+pub fn label_targets(conn: &Connection, ids: &[i64]) -> Result<Vec<(i64, String, u32)>> {
+    let mut out = Vec::new();
+    for chunk in ids.chunks(300) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let sql = format!(
+            "SELECT m.account_id, f.name, m.uid FROM messages m JOIN folders f ON f.id=m.folder_id \
+             WHERE m.uid>0 AND m.id IN ({marks})"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, u32>(2)?))
+        })?;
+        for row in rows {
+            out.push(row?);
+        }
+    }
+    Ok(out)
+}
+
+/// 带某个标签的邮件 id（改名前先记下来，改完照着这些推服务器）
+pub fn ids_with_label(conn: &Connection, name: &str) -> Result<Vec<i64>> {
+    let like = format!("%{name}%");
+    let mut stmt = conn.prepare(
+        "SELECT id FROM messages WHERE uid>0 AND labels LIKE ?1
+           AND (',' || COALESCE(labels,'') || ',') LIKE ?2",
+    )?;
+    let rows = stmt.query_map(params![like, format!("%,{name},%")], |r| r.get::<_, i64>(0))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+/// 某账号里所有带标签的邮件 id（「把标签全推到服务器」用）
+pub fn ids_with_any_label(conn: &Connection, account_id: i64) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM messages WHERE uid>0 AND account_id=?1 AND COALESCE(labels,'')<>''",
+    )?;
+    let rows = stmt.query_map(params![account_id], |r| r.get::<_, i64>(0))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
 }
 
 /// 稍后处理：到点后从「延后」视图回到收件箱
@@ -1285,6 +1589,47 @@ pub fn ensure_folder(
     Ok(conn.last_insert_rowid())
 }
 
+/// 服务器改名成功后改本地：这条夹子换名字，挂在它下面的子夹前缀也跟着换。
+pub fn rename_folder_local(
+    conn: &Connection,
+    folder_id: i64,
+    new_path: &str,
+    new_display: &str,
+) -> Result<()> {
+    let (account_id, old, old_disp): (i64, String, String) = conn.query_row(
+        "SELECT account_id, name, COALESCE(NULLIF(display,''), name) FROM folders WHERE id=?1",
+        params![folder_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    conn.execute(
+        "UPDATE folders SET name=?2, display=?3 WHERE id=?1",
+        params![folder_id, new_path, new_display],
+    )?;
+    let sep = if old.contains('/') || !old.contains('\\') { "/" } else { "\\" };
+    let prefix = format!("{old}{sep}");
+    let mut stmt = conn.prepare(
+        "SELECT id, name, COALESCE(NULLIF(display,''), name) FROM folders
+          WHERE account_id=?1 AND name LIKE ?2",
+    )?;
+    let kids: Vec<(i64, String, String)> = stmt
+        .query_map(params![account_id, format!("{prefix}%")], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for (id, name, disp) in kids {
+        let tail = name.strip_prefix(&prefix).unwrap_or("");
+        conn.execute(
+            "UPDATE folders SET name=?2, display=?3 WHERE id=?1",
+            params![
+                id,
+                format!("{new_path}{sep}{tail}"),
+                disp.replacen(&old_disp, new_display, 1)
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 fn refresh_all_counts(conn: &Connection) -> Result<()> {
     let mut ids: Vec<i64> = Vec::new();
     {
@@ -1442,8 +1787,16 @@ pub fn attachments_all(conn: &Connection, q: &str, limit: i64) -> Result<Vec<Att
 
 /// 标签统计：labels 是逗号分隔串，这里拉全表在内存里数
 pub fn labels_summary(conn: &Connection) -> Result<Vec<LabelCount>> {
-    let mut stmt = conn.prepare("SELECT COALESCE(labels,'') FROM messages WHERE COALESCE(labels,'') <> ''")?;
-    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    labels_summary_of(conn, None)
+}
+
+/// 标签汇总；传 account_id 就只统计这个账户下用过的标签（侧栏「标签」那一组要用）
+pub fn labels_summary_of(conn: &Connection, account_id: Option<i64>) -> Result<Vec<LabelCount>> {
+    let mut stmt = conn.prepare(
+        "SELECT COALESCE(labels,'') FROM messages
+          WHERE COALESCE(labels,'') <> '' AND (?1 IS NULL OR account_id = ?1)",
+    )?;
+    let rows = stmt.query_map(params![account_id], |r| r.get::<_, String>(0))?;
     let mut map: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     for row in rows {
         for part in row?.split(',') {

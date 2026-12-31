@@ -1,6 +1,9 @@
-# KikiMail 奇奇邮 · RS 版（Windows）
+# KikiMail 奇奇邮（Windows）
 
 Rust + Tauri 2 写的 Windows 邮件客户端：多账户聚合收件箱、本地过滤规则、聚合二级列表、稍后处理与待办、正文翻译与朗读、云附件（WebDAV）与自动备份。
+
+> **版本说明（2026-12-31）**：仓库根目录这版（Rust + Tauri 2）就是**正式版**，原来名字里的「RS」标记已经全部去掉——程序名、窗口标题、托盘提示、图标都只叫 KikiMail。
+> 早期的 Python / PyQt6 版源码归档在 [`kikimail-py/`](kikimail-py/)，只作参考、**不再更新**；它的完整提交历史保留在分支 `archive-py` 上。
 
 - **后端全是 Rust**：账号、SQLite、MIME、IMAP、SMTP、WebDAV、OAuth、翻译、规则引擎都在一个可单独测试的 crate（`km-core`）里
 - **界面是 HTML/CSS/JS**：正文交给系统自带的 WebView2（Chromium 内核）渲染，邮件原版式进来、原版式出来
@@ -13,11 +16,11 @@ Rust + Tauri 2 写的 Windows 邮件客户端：多账户聚合收件箱、本�
 
 | 文件 | 说明 |
 | --- | --- |
-| `KikiMail-RS-<版本>-win64.zip` | 解开是一个文件夹：`KikiMail-RS.exe` + `说明.txt`，双击 exe 即用，免安装 |
-| `KikiMail-RS-win64.zip` | 与最新一版内容相同的**不带版本号**副本，标 `latest`，适合收藏固定地址 |
+| `KikiMail-<版本>-win64.zip` | 解开是一个文件夹：`KikiMail.exe` + `说明.txt`，双击 exe 即用，免安装 |
+| `KikiMail-win64.zip` | 与最新一版内容相同的**不带版本号**副本，标 `latest`，适合收藏固定地址 |
 
 - 需要 WebView2 运行时（Windows 10/11 自带；Win10 早期版本可能需要装一次 Microsoft Edge WebView2 Runtime）。
-- 数据目录：`%APPDATA%\KikiMail-RS`；想换位置设环境变量 `KIKIMAIL_RS_HOME`。
+- 数据目录：`%APPDATA%\KikiMail`；想换位置设环境变量 `KIKIMAIL_HOME`。
 - 数据库独立，和机器上其它邮件客户端互不干扰，可以同时装多套。
 
 ## 界面预览
@@ -26,9 +29,9 @@ Rust + Tauri 2 写的 Windows 邮件客户端：多账户聚合收件箱、本�
 | --- | --- |
 | ![暗黑主界面](docs/screenshots/rs-main-dark.png) | ![聚合二级列表](docs/screenshots/rs-group.png) |
 
-读信页动作条只用图标，常用的都在这儿；其余收进「更多 ▾」：
+读信页标题下面第一行是常用动作（回复、转发、标为已读、稍后处理、待办、备注…、其他），后面跟一排图标钮；「其他 ▾」里是不常用的那些：
 
-![更多菜单](docs/screenshots/rs-more.png)
+![其他菜单](docs/screenshots/rs-other.png)
 
 | 系统设置 | 快捷键（两列，一屏不用滚动） |
 | --- | --- |
@@ -53,7 +56,7 @@ Rust + Tauri 2 写的 Windows 邮件客户端：多账户聚合收件箱、本�
 ### 读信
 
 - **正文 iframe 渲染**：限宽 860px，图片默认加载，远程图片可关；邮件里的脚本不跑。
-- **动作条**：星标、翻译、朗读、亮 / 暗阅读、长截图、PDF 只用图标（说明在 tooltip 里）；标题栏下面「更多 ▾」里是 回复、转发、标为已读、稍后处理（时间子菜单）、待办（时间子菜单）、备注、其他（未读、归档、删除、解压附件、检测链接）。
+- **动作条**：标题栏下面一行是 `回复 · 转发 · 标为已读 · 稍后处理▾ · 待办▾ · 备注… · 其他▾`，紧跟 `♡ · 译 · 🔊 · ☀/☾ · ▤ · PDF` 这排图标钮（说明在 tooltip 里，朗读时 🔊 变 ■，带附件时多一枚「附件 N」）；「其他 ▾」里只放标为未读、归档、移动到…、改标签、检测链接。星标就是那颗心，标上变红心，列表里标星的邮件在日期前也有一颗红心。
 - **暗色阅读**：邮件自带的浅色底（白卡片、`bgcolor="#fff"`）重映射成透明，文字统一成阅读色、链接用强调色，**不做整页反色**；长截图 / 导出 PDF 走同一套处理。
 - **翻译**：Google gtx + MyMemory 兜底，命中本地缓存；**朗读**走 Windows SAPI；**导出** PDF / 长图（调本机 Edge / Chrome 无头模式）。
 
@@ -111,10 +114,10 @@ Rust + Tauri 2 写的 Windows 邮件客户端：多账户聚合收件箱、本�
 
 ```powershell
 cargo build --release -p kikimail-rs
-# 产物：target\release\kikimail-rs.exe（单文件，前端资源已嵌进去）
+# 产物：target\release\KikiMail.exe（单文件，前端资源已嵌进去）
 ```
 
-灌演示数据（不动真实账号，写进 `%APPDATA%\KikiMail-RS` 或 `KIKIMAIL_RS_HOME` 指向的库）：
+灌演示数据（不动真实账号，写进 `%APPDATA%\KikiMail` 或 `KIKIMAIL_HOME` 指向的库）：
 
 ```powershell
 cargo run -q -p km-cli -- seed-demo
@@ -131,7 +134,7 @@ cargo test -p km-core
 `tools\publish.ps1` 一条命令跑完：提版本号（`Cargo.toml` / `tauri.conf.json` / 界面那行小字）→ 编译 → 打包（exe + 说明）→ 推 GitHub 与 Gitee 同一 commit → 打 tag → 两端建 Release（带版本号的正身 + 不带版本号的 latest 副本）。
 
 ```powershell
-pwsh tools\publish.ps1 -Version 1.3.17 -Message "1.3.17: 读信页图标条 + 更多菜单重排" 
+pwsh tools\publish.ps1 -Version 1.3.17 -Message "1.3.17: 读信页动作条重排 + 快捷键两列" 
 pwsh tools\publish.ps1 -Version 1.3.17 -Message "..." -DryRun     # 只演练
 ```
 
@@ -139,15 +142,19 @@ pwsh tools\publish.ps1 -Version 1.3.17 -Message "..." -DryRun     # 只演练
 
 ## 数据放在哪
 
-- 数据库：`%APPDATA%\KikiMail-RS\mail.db`（SQLite）
-- 附件：`%APPDATA%\KikiMail-RS\attachments\<account_id>\<uid>\<序号>-<文件名>`
-- 换位置：设环境变量 `KIKIMAIL_RS_HOME` 指向别的目录
+- 数据库：`%APPDATA%\KikiMail\mail.db`（SQLite）
+- 附件：`%APPDATA%\KikiMail\attachments\<account_id>\<uid>\<序号>-<文件名>`
+- 换位置：设环境变量 `KIKIMAIL_HOME` 指向别的目录
 
 ## 目录
 
 ```
-kikimail-rs/
+kikimail/                    # 仓库根 = 正式版（Rust + Tauri 2）
 ├── Cargo.toml                # workspace
+├── kikimail-py/              # 旧 Python / PyQt6 版源码（已归档，不再更新）
+│   ├── kikimail/             # PyQt6 界面与逻辑
+│   ├── android/              # 纯 Java 安卓端
+│   └── tools/                # 打包、冒烟脚本
 ├── crates/
 │   ├── km-core/              # 核心层，纯 Rust，59 个单测
 │   │   └── src/

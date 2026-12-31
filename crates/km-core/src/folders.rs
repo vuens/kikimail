@@ -53,6 +53,41 @@ pub fn utf7_decode(value: &str) -> String {
     out
 }
 
+/// IMAP 修改版 UTF-7 编码：非 ASCII 段写成 `&<base64(UTF-16BE), 去掉补零的 =>-`。
+///
+/// Gmail 的标签名在服务器上就是这么存的（「订阅」＝`&i6KWBQ-`），
+/// 发中文标签必须先转成这种纯 ASCII 形式，否则服务器一律 BAD「Could not parse command」。
+pub fn utf7_encode(value: &str) -> String {
+    let mut out = String::new();
+    let mut buf: Vec<u16> = Vec::new();
+    for ch in value.chars() {
+        if ch == '&' {
+            push_b64(&mut out, &mut buf);
+            out.push_str("&-");
+        } else if ('\u{20}'..='\u{7e}').contains(&ch) {
+            push_b64(&mut out, &mut buf);
+            out.push(ch);
+        } else {
+            let mut tmp = [0u16; 2];
+            buf.extend_from_slice(ch.encode_utf16(&mut tmp));
+        }
+    }
+    push_b64(&mut out, &mut buf);
+    out
+}
+
+fn push_b64(out: &mut String, buf: &mut Vec<u16>) {
+    if buf.is_empty() {
+        return;
+    }
+    let raw: Vec<u8> = buf.iter().flat_map(|u| u.to_be_bytes()).collect();
+    let b64 = B64.encode(&raw).trim_end_matches('=').replace('/', ",");
+    out.push('&');
+    out.push_str(&b64);
+    out.push('-');
+    buf.clear();
+}
+
 fn utf16be_to_string(raw: &[u8]) -> String {
     let units: Vec<u16> = raw
         .chunks(2)

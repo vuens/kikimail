@@ -27,7 +27,7 @@ fn auto_name(ts: i64) -> String {
     let dt = chrono::DateTime::from_timestamp(ts, 0)
         .unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap())
         .with_timezone(&chrono::Local);
-    format!("KikiMail-RS-{}.zip", dt.format("%Y%m%d-%H%M%S"))
+    format!("KikiMail-{}.zip", dt.format("%Y%m%d-%H%M%S"))
 }
 
 /// 统计一下库里有多少东西，写进 backup.json 方便恢复前确认
@@ -73,7 +73,7 @@ pub fn export(
     .map_err(|e| Error::Other(format!("导出数据库失败：{e}")))?;
 
     let info = BackupInfo {
-        app: "KikiMail-RS".into(),
+        app: "KikiMail".into(),
         version: version.to_string(),
         created: now,
         schema: crate::db::SCHEMA_VERSION,
@@ -131,7 +131,7 @@ pub fn peek(src: &Path) -> Result<BackupInfo> {
 /// 调用方要保证这之前已经关掉数据库连接。
 pub fn restore(src: &Path, home: &Path) -> Result<String> {
     let info = peek(src)?;
-    if info.app != "KikiMail-RS" {
+    if info.app != "KikiMail" && info.app != "KikiMail-RS" {   // 旧备份也认
         return Err(Error::Config("这个备份不是 RS 版打的".into()));
     }
     let file = std::fs::File::open(src).map_err(|e| Error::Other(format!("打不开备份：{e}")))?;
@@ -174,14 +174,14 @@ pub fn restore(src: &Path, home: &Path) -> Result<String> {
     ))
 }
 
-/// 自动备份：目录里只留最近 `keep` 个 `KikiMail-RS-*.zip`
+/// 自动备份：目录里只留最近 `keep` 个 `KikiMail-*.zip`（改名前的 `KikiMail-RS-*.zip` 也算在内）
 pub fn prune_dir(dir: &Path, keep: usize) -> Result<Vec<String>> {
     let Ok(rd) = std::fs::read_dir(dir) else { return Ok(Vec::new()) };
     let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     for ent in rd.flatten() {
         let p = ent.path();
         let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        if name.starts_with("KikiMail-RS-") && name.ends_with(".zip") {
+        if (name.starts_with("KikiMail-") || name.starts_with("KikiMail-RS-")) && name.ends_with(".zip") {
             let t = ent.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
             found.push((t, p));
         }
@@ -196,7 +196,7 @@ pub fn prune_dir(dir: &Path, keep: usize) -> Result<Vec<String>> {
     Ok(removed)
 }
 
-/// 打备份常用的名字：KikiMail-RS-20260101-120000.zip
+/// 打备份常用的名字：KikiMail-20260101-120000.zip
 pub fn default_name(ts: i64) -> String {
     auto_name(ts)
 }

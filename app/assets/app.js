@@ -127,6 +127,9 @@ async function demo(cmd, args) {
   if (cmd === 'add_account') return 1;
   if (cmd === 'refresh_folders') return 3;
   if (cmd === 'sync_folder') return '取回 0 封（浏览器预览）';
+  if (cmd === 'sync_all') return '取回 0 封（浏览器预览）';
+  if (cmd === 'sync_full') return '全量收取：拉取 0 封，新增 0 封（浏览器预览）';
+  if (cmd === 'speak_running') return false;
   if (cmd === 'search') {
     // 浏览器里预览时用同一套语法的简化版，够看效果就行
     const q = String(args?.q ?? '').toLowerCase().trim();
@@ -272,6 +275,23 @@ const QICONS = {
   mailbox: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M1.8 4.4h4.4l1.2 1.6h6.8v6.4H1.8z"/><path d="M1.8 4.4V3.2h3.6l.8 1.2"/></svg>',
 };
 
+/* 侧栏账户下二级/三级那些行用的短名图标：跟普通版 line_icon 的同一套形状。
+   已有的跨账户视图图标直接借过来，别再画一遍。 */
+Object.assign(QICONS, {
+  inbox: QICONS.inbox_all,
+  drafts: QICONS.drafts_all,
+  junk: QICONS.junk_all,
+  trash: QICONS.trash_all,
+  allem: QICONS.all_all,
+  sent: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.2 8.4 15.4 2.6 10.6 15.2 7.8 10z"/><path d="M7.8 10 15.4 2.6"/></svg>',
+  star: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M8 1.9 9.9 6l4.4.4-3.3 2.9 1 4.3L8 11.4 4 13.6l1-4.3L1.7 6.4 6.1 6z"/></svg>',
+  important: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="5.7"/><path d="M8 4.9v3.7"/><circle cx="8" cy="11" r="0.75" fill="currentColor" stroke="none"/></svg>',
+  // 形状照普通版 line_icon 的 folder / label 抠出来（同一套 18 基准等比缩到 16），
+  // 两版侧栏的图标必须长得一样，别各画各的
+  folder: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M1.8 4.1h4.4l1.3 1.4h6.7v8.2H1.8z"/></svg>',
+  labelChip: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.0 2.8h6.2L13.2 7.1 8.5 12.6H3.0z"/><circle cx="5.7" cy="5.7" r="1" fill="currentColor" stroke="none"/></svg>',
+});
+
 /* 「所有邮箱」里面装的那些跨账户视图：名字和顺序照普通版 config.VIEWS，
    第三项是 view_counts 里的字段名（没有就不显数字） */
 const ALL_VIEWS = [
@@ -286,11 +306,26 @@ const ALL_VIEWS = [
 ];
 
 /* 快捷视图右端的小数字（普通版「常用收件箱 1」「所有未读 3」那种） */
+/* 侧栏未读数字的显示规则：>99 收成 99+，跟账号角标、文件夹行一致 */
+const fmtBadge = (n) => (Number(n) > 99 ? '99+' : String(Number(n) || ''));
+
 async function refreshQuickCounts() {
   let c = null;
   try { c = await api('view_counts'); } catch { return; }
   if (!c) return;
-  const put = (id, n) => { const el = $(id); if (el) el.textContent = Number(n) ? String(n) : ''; };
+  const put = (id, n) => {
+    const el = $(id);
+    if (!el) return;
+    // 这一行已经展开（数字改由下一级各邮箱行显示）时，一级行不再挂数字
+    if (el.dataset.hide === '1') { el.textContent = ''; el.classList.remove('unreadbadge'); return; }
+    const num = Number(n) || 0;
+    el.textContent = num ? fmtBadge(num) : '';
+    // 只给「未读」这类数字上红胶囊；「所有邮件 / 所有已删除」这种是灰字，
+    // 数字从 0 变正数时也要把 class 补回来（首渲染时 num 为空是没有 class 的）
+    if (id === 'qInbox' || id === 'qAll' || id === 'vc_unread_all') {
+      el.classList.toggle('unreadbadge', num > 0);
+    }
+  };
   // 「常用收件箱」的数只算设为常用的账户，不能用全量视图的计数
   const pins = new Set(state.accounts.filter((a) => Number(a.pinned)).map((a) => Number(a.id)));
   const pinUnread = pins.size
@@ -299,6 +334,8 @@ async function refreshQuickCounts() {
     : c.inbox;
   state.counts = c;
   put('qInbox', pinUnread);
+  // 「所有邮箱」那一行的未读总数（＝所有账户的未读之和，口径同 unread 视图）
+  put('qAll', c.unread);
   for (const [key, , ck] of ALL_VIEWS) if (ck) put('vc_' + key, c[ck]);
   // 「视图 × 账户」的细分数字：视图展开后每个邮箱行尾那个灰数字
   try {
@@ -335,6 +372,102 @@ const SYS_LABEL = {
   spam: '垃圾邮件',
   trash: '已删除邮件',
 };
+
+/* 账户下直接铺开的「标准文件夹」用的短图标（跟普通版的 line_icon 一一对应），
+   以及显示名——名字照网易邮箱大师，其余自建夹收进「我的文件夹」、标签收进「标签」 */
+const STD_ICONS = {
+  inbox: 'inbox',
+  starred: 'star',
+  important: 'important',
+  sent: 'sent',
+  drafts: 'drafts',
+  archive: 'allem',
+  junk: 'junk',
+  spam: 'junk',
+  trash: 'trash',
+};
+const STD_NAMES = {
+  inbox: '收件箱',
+  starred: '星标邮件',
+  important: '重要邮件',
+  sent: '已发送',
+  drafts: '草稿箱',
+  archive: '存档',
+  junk: '垃圾邮件',
+  spam: '垃圾邮件',
+  trash: '已删除',
+};
+
+/* 账户下面那棵树：二级＝标准夹（带图标），三级＝「我的文件夹」「标签」两个分组。
+   普通版也是这个结构，两边必须长得一样。 */
+const STD_ORDER = ['inbox', 'starred', 'flagged', 'important', 'sent', 'drafts', 'archive', 'junk', 'spam', 'trash'];
+
+function accTreeHtml(acc, folders) {
+  const std = folders.filter((f) => STD_ICONS[f.role])
+    .sort((a, b) => STD_ORDER.indexOf(a.role) - STD_ORDER.indexOf(b.role));
+  const rest = folders.filter((f) => !STD_ICONS[f.role]);
+  // Gmail 上「标签」和「文件夹」在服务器是同一个东西，LIST 会把标签也列成文件夹：
+  // 同名的已经在下面「标签」分组里，这里不再重复一遍（跟普通版口径一致）
+  const _lset0 = new Set(((state.accLabels ?? {})[String(acc.id)] ?? []).map((s) => String(s)));
+  const rest2 = _lset0.size
+    ? rest.filter((f) => {
+      const nm = String(f.display || f.name || '').replace(/^\[Gmail\]\//i, '').trim();
+      return !_lset0.has(nm) && !_lset0.has(nm.slice(nm.lastIndexOf('/') + 1).trim());
+    })
+    : rest;
+  const grpOpen = state.grpOpen || (state.grpOpen = new Set());
+  const mfKey = `mf:${acc.id}`;
+  const lbKey = `lb:${acc.id}`;
+  const mfOpen = grpOpen.has(mfKey);
+  const lbOpen = grpOpen.has(lbKey);
+  const row = (f, pad, icon, name) => `
+    <div class="folderrow" style="padding-left:${pad}px">
+      <span class="fcaret blank"></span>
+      <button class="folder" data-folder="${f.id}">
+        <span class="fico">${QICONS[icon] ?? ''}</span>
+        <span>${esc(name)}</span>
+        ${f.unread ? `<span class="n unreadbadge">${f.unread > 99 ? '99+' : f.unread}</span>` : ''}
+      </button>
+    </div>`;
+  let html = std.map((f) => row(f, 30, STD_ICONS[f.role], STD_NAMES[f.role])).join('');
+
+  const grpRow = (key, open, icon, name, kids) => `
+    <div class="folderrow grprow" style="padding-left:30px">
+      <span class="fcaret" data-grp="${key}">${open ? '▾' : '▸'}</span>
+      <button class="folder grpbtn" data-grpbtn="${key}">
+        <span class="fico">${QICONS[icon] ?? ''}</span>
+        <span>${esc(name)}</span>
+      </button>
+    </div>
+    <div class="subfold${open ? '' : ' shut'}"${open ? '' : ' style="height:0" aria-hidden="true"'}>${kids}</div>`;
+
+  // 我的文件夹：服务器上的自建夹（父/子照样挂成层，缩进从 52px 起）
+  // 空组也照样出这一行（三级菜单的形状固定），展开看到一行灰字提示，跟普通版一致
+  const hintRow = (text) => `
+      <div class="folderrow foldhint" style="padding-left:52px">
+        <span class="fcaret blank"></span><span class="foldhint-t">${esc(text)}</span>
+      </div>`;
+  const mfKids = rest2.length
+    ? foldersHtml(rest2).replace(/padding-left:(\d+)px/g,
+      (_, n) => `padding-left:${Number(n) + 22}px`)
+    : hintRow('还没有自建文件夹');
+  html += grpRow(mfKey, mfOpen, 'folder', '我的文件夹', mfKids);
+
+  // 标签：这个账户用过的标签，点了只看带这个标签的邮件（没有标签也给个空组提示）
+  const names = (state.accLabels ?? {})[String(acc.id)] ?? [];  const lbKids = names.length ? names.map((nm) => `
+      <div class="folderrow" style="padding-left:52px">
+        <span class="fcaret blank"></span>
+        <button class="folder lbtag${state.scope.kind === 'label' && state.scope.id === nm
+          && Number(state.scope.acc) === Number(acc.id) ? ' on' : ''}"
+          data-label="${esc(nm)}" data-labelacc="${acc.id}">
+          <span class="fico">${QICONS.labelChip ?? ''}</span>
+          <span>${esc(nm)}</span>
+        </button>
+      </div>`).join('') : hintRow('还没有标签');
+  html += grpRow(lbKey, lbOpen, 'labelChip', '标签', lbKids);
+  return html;
+}
+
 function folderLabel(f) {
   if (SYS_LABEL[f.role]) return SYS_LABEL[f.role];
   // 自建夹只显示末段名（跟普通版树一样：父夹一行、子夹缩进一行）
@@ -384,8 +517,9 @@ function foldersHtml(folders) {
           ? `<span class="fcaret" data-fold="${esc(n.nm)}">${shut ? '▸' : '▾'}</span>`
           : '<span class="fcaret blank"></span>'}
         <button class="folder" data-folder="${n.f.id}">
+          <span class="fico">${QICONS.folder}</span>
           <span>${esc(folderLabel(n.f))}</span>
-          ${n.f.unread ? `<span class="n">${n.f.unread}</span>` : ''}
+          ${n.f.unread ? `<span class="n unreadbadge">${n.f.unread > 99 ? '99+' : n.f.unread}</span>` : ''}
         </button>
       </div>`;
     if (!kids.length) return row;
@@ -440,16 +574,18 @@ function renderSidebar() {
   parts.push(`<button class="qrow${inboxOn ? ' on' : ''}" data-scope="inbox_all">
       <span class="qico">${QICONS.inbox_all}</span>
       <span class="qlabel">常用收件箱</span>
-      <em id="qInbox">${inboxUnread || ''}</em>
+      <em id="qInbox"${inboxUnread ? ' class="unreadbadge"' : ''}>${inboxUnread ? fmtBadge(inboxUnread) : ''}</em>
     </button>`);
   // 「所有邮箱」跟普通版一样只当分组标题：点它开合，展开后铺出那些跨账户视图
   // 当前正在看「所有邮箱」里的某一项时，这一组得自动打开，不然看不见选中项（普通版同此）
   const allOpen = !!state.allOpen
     || (state.scope.kind === 'view' && String(state.scope.id) !== 'inbox_all');
   const cnt = state.counts || {};
+  const allUnread = Number(cnt.unread || 0);
   parts.push(`<button class="qrow" id="rowAllMail" title="跨账户的快捷视图都在这里面：点一下展开 / 收起">
       <span class="qico">${QICONS.mailbox}</span>
       <span class="qlabel">所有邮箱</span>
+      <em id="qAll"${!allOpen && allUnread ? ' class="unreadbadge"' : ''}${allOpen ? ' data-hide="1"' : ''}>${!allOpen && allUnread ? fmtBadge(allUnread) : ''}</em>
       <span class="caret${allOpen ? ' open' : ''}"></span>
     </button>`);
   if (allOpen) {
@@ -459,13 +595,13 @@ function renderSidebar() {
     const accCnt = state.accCounts || {};
     for (const [key, label, ck] of ALL_VIEWS) {
       const on = state.scope.kind === 'view' && String(state.scope.id) === key && !state.scope.acc;
-      const num = ck && Number(cnt[ck]) ? String(cnt[ck]) : '';
+      const num = ck && Number(cnt[ck]) ? fmtBadge(cnt[ck]) : '';
       const open = openViews.has(key)
         || (state.scope.kind === 'view' && String(state.scope.id) === key && !!state.scope.acc);
       parts.push(`<button class="qrow qsub${on ? ' on' : ''}" data-scope="${key}">
         <span class="qico">${QICONS[key] ?? QICONS.all_all}</span>
         <span class="qlabel">${label}</span>
-        <em id="vc_${key}">${num}</em>
+        <em id="vc_${key}"${key === 'unread_all' && num && !open ? ' class="unreadbadge"' : ''}${open ? ' data-hide="1"' : ''}>${open ? '' : num}</em>
         <span class="caret${open ? ' open' : ''}" data-viewfold="${key}" title="展开 / 收起各邮箱的细分"></span>
       </button>`);
       if (open) {
@@ -477,7 +613,7 @@ function renderSidebar() {
             title="${esc(acc.email)} · 只在这个邮箱里看「${label}」，共 ${n} 封">
             <span class="qdot" style="background:${esc(acc.color || '#1f6feb')}"></span>
             <span class="qlabel">${esc(acc.email)}</span>
-            <em>${n || ''}</em>
+            <em${key === 'unread_all' && n ? ' class="unreadbadge"' : ''}>${n || ''}</em>
           </button>`);
         }
       }
@@ -487,18 +623,28 @@ function renderSidebar() {
   for (const acc of state.accounts) {
     const folders = sortFolders((groups.get(acc.id) ?? []).filter((f) => f.role !== 'all' && !hidden.has(Number(f.id))));
     const open = state.openAll ? true : Number(state.openAcc) === Number(acc.id);
+    // 账号行右端的未读角标：把该账号各文件夹的未读加起来（已发送/草稿/已删除/垃圾邮件/标签视图
+    // 不算，那些不是「等你去看」的信），任何一个夹子里有未读都会体现在这一格；
+    // 收起来的时候才挂角标，展开后细数交给下面的文件夹行
+    const SKIP_UNREAD = new Set(['sent', 'drafts', 'trash', 'junk', 'all', 'starred', 'flagged']);
+    const accUnread = (groups.get(acc.id) ?? [])
+      .filter((f) => !SKIP_UNREAD.has(String(f.role || '')))
+      .reduce((s, f) => s + Number(f.unread || 0), 0);
+    // 记下来：点账号名展开/收起时是原地动壳高、不重绘，要靠这份数把角标摘掉 / 挂回去
+    (state.accUnreadMap || (state.accUnreadMap = {}))[String(acc.id)] = accUnread;
     parts.push(`
       <div class="acc${open ? ' open' : ''}" data-acc="${acc.id}">
         <span class="caret${open ? ' open' : ''}"></span>
         <span class="dot" style="background:${esc(acc.color || '#1f6feb')}"></span>
         <span class="mail">${esc(acc.display_name && acc.display_name !== acc.email ? acc.display_name : acc.email)}</span>
+        ${accUnread && !open ? `<span class="accbadge" title="这个邮箱还有 ${accUnread} 封未读">${accUnread > 99 ? '99+' : accUnread}</span>` : ''}
         <span class="accstar${Number(acc.pinned) ? ' on' : ''}" title="设为常用（收件箱进「常用收件箱」）">★</span>
         <span class="accmore" title="这个账户的更多操作">⋯</span>
       </div>`);
     // 子文件夹总是渲染进 .accfold 壳里（收起时壳高 0），点账户名时只动壳高，
     // 不整棵重绘，才能看到滑出来的效果
     parts.push(`<div class="accfold${open ? '' : ' shut'}" data-accfold="${acc.id}"`
-      + (open ? '' : ' style="height:0" aria-hidden="true"') + `>${foldersHtml(folders)}</div>`);
+      + (open ? '' : ' style="height:0" aria-hidden="true"') + `>${accTreeHtml(acc, folders)}</div>`);
   }
   tree.innerHTML = parts.join('') || '<div class="empty">还没有账号</div>';
 
@@ -548,6 +694,17 @@ function renderSidebar() {
   // 账号名：点一下只展开/收起（手风琴），右键才是账户菜单。
   // 这里不重绘整个侧栏，改成原地改 .acc/.caret 状态 + 动 .accfold 壳高，
   // 展开、收起才有过渡；其余账号同时滑回去。
+  // 展开后该行的未读角标要摘掉（细数由下面的文件夹行显示），收起时再挂回去
+  const setAccBadge = (el, n) => {
+    const old = el.querySelector('.accbadge');
+    if (old) old.remove();
+    if (!n) return;
+    const b = document.createElement('span');
+    b.className = 'accbadge';
+    b.title = `这个邮箱还有 ${n} 封未读`;
+    b.textContent = n > 99 ? '99+' : String(n);
+    el.querySelector('.accstar')?.before(b) ?? el.append(b);
+  };
   tree.querySelectorAll('.acc[data-acc]').forEach((el) => {
     el.addEventListener('click', () => {
       const id = Number(el.dataset.acc);
@@ -558,6 +715,7 @@ function renderSidebar() {
         el.classList.remove('open');
         el.querySelector('.caret')?.classList.remove('open');
         slideHeight(tree.querySelector(`.accfold[data-accfold="${id}"]`), false);
+        setAccBadge(el, Number((state.accUnreadMap || {})[String(id)] || 0));
         return;
       }
       state.openAcc = id;
@@ -567,11 +725,17 @@ function renderSidebar() {
           other.classList.remove('open');
           other.querySelector('.caret')?.classList.remove('open');
           slideHeight(tree.querySelector(`.accfold[data-accfold="${oid}"]`), false);
+          setAccBadge(other, Number((state.accUnreadMap || {})[String(oid)] || 0));
         }
       });
       el.classList.add('open');
       el.querySelector('.caret')?.classList.add('open');
+      // 展开的这一行不挂未读角标（数字看下面各文件夹行）
+      setAccBadge(el, 0);
       slideHeight(tree.querySelector(`.accfold[data-accfold="${id}"]`), true);
+      // 展开就等于进这个账号的收件箱（跟普通版一致），不再只把夹子拉开、视图还停在别的账户上
+      const inbox = (state.folders || []).find((f) => Number(f.account_id) === id && f.role === 'inbox');
+      if (inbox) selectFolder(Number(inbox.id));
       // 一个文件夹都没有（OAuth 账号刚授权、或以前列夹失败过）：展开时顺手去服务器拉一次
       const hasFolders = state.folders.some((f) => Number(f.account_id) === id && f.role !== 'all');
       if (!hasFolders) {
@@ -632,6 +796,39 @@ function renderSidebar() {
     el.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       openFolderMenu(e, Number(el.dataset.folder));
+    });
+  });
+
+  // 账户下的「我的文件夹」「标签」两个分组：点箭头或点名字都开合（跟「所有邮箱」一个手感）
+  const toggleGrp = (key) => {
+    const set = state.grpOpen || (state.grpOpen = new Set());
+    if (set.has(key)) set.delete(key); else set.add(key);
+    renderSidebar();
+    refreshQuickCounts().catch(() => {});
+  };
+  tree.querySelectorAll('[data-grp]').forEach((el) => {
+    el.addEventListener('click', (e) => { e.stopPropagation(); toggleGrp(el.dataset.grp); });
+    el.addEventListener('contextmenu', (e) => { e.preventDefault(); openGrpMenu(e, el.dataset.grp); });
+  });
+  tree.querySelectorAll('[data-grpbtn]').forEach((el) => {
+    el.addEventListener('click', (e) => { e.stopPropagation(); toggleGrp(el.dataset.grpbtn); });
+    el.addEventListener('contextmenu', (e) => { e.preventDefault(); openGrpMenu(e, el.dataset.grpbtn); });
+  });
+
+  // 账户下「标签」里的每一行：只看这个邮箱里带这个标签的邮件
+  tree.querySelectorAll('[data-labelacc]').forEach((el) => {
+    el.addEventListener('click', () => {
+      closeGroup(true);
+      state.filter = null;
+      state.cat = '';
+      state.scope = { kind: 'label', id: el.dataset.label, acc: Number(el.dataset.labelacc) };
+      state.current = null;
+      renderSidebar();
+      loadRows();
+    });
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      openLabelMenu(e, el.dataset.label, Number(el.dataset.labelacc));
     });
   });
 
@@ -724,6 +921,8 @@ function rowHtml(r, opts = {}) {
   const count = opts.count ?? r.count ?? 0;
   const clip = r.has_attachment ? '<span class="clip">▤</span>' : '';
   const badge = count > 1 ? `<span class="badge">${count}</span>` : '';
+  // 标了星标的：日期前面一颗红心（跟读信页那颗心同一个意思）
+  const heart = r.flagged ? '<span class="flagheart" title="已加星标">♥</span>' : '';
   // 跨账户视图才标「这封属于哪个邮箱」；文件夹视图和「某邮箱里的视图」都不用标
   const acct = opts.showAccount ? `<span class="acct">${esc(r.account_email || '')}</span>` : '';
   // 普通版把标签显示成主题后面的蓝色 `#订阅`，不是灰底小徽章
@@ -740,6 +939,7 @@ function rowHtml(r, opts = {}) {
           ${tags}
           <span class="grow"></span>
           ${badge}
+          ${heart}
           <span class="date">${fmtDate(r.date_ts)}</span>
         </div>
         <div class="l2">
@@ -853,7 +1053,7 @@ function renderPickBar() {
       await loadTree(); await loadRows();
     }],
     ['删除…', async () => {
-      if (!window.confirm(`删除选中的 ${n} 封邮件？本地直接删掉，之后再收取也不会拉回来。`)) return;
+      if (!(await askConfirm(`删除选中的 ${n} 封邮件？本地直接删掉，之后再收取也不会拉回来。`))) return;
       await api('delete_messages', { ids: ids() });
       state.picked.clear(); state.current = null;
       await loadTree(); await loadRows();
@@ -913,7 +1113,12 @@ function scopeTitle() {
     snoozed_all: '稍后处理', attach_all: '带附件的邮件', all_all: '所有邮件',
     junk_all: '垃圾邮件', trash_all: '已删除邮件',
   };
-  if (state.scope.kind === 'label') return `标签：${state.scope.id}`;
+  if (state.scope.kind === 'label') {
+    // 侧栏账户下点进来的标签：标题写「标签 · 订阅 · 邮箱」
+    const a = state.scope.acc
+      ? state.accounts.find((x) => Number(x.id) === Number(state.scope.acc)) : null;
+    return `标签 · ${state.scope.id}${a ? ' · ' + a.email : ''}`;
+  }
   const base = labels[state.scope.id] ?? '邮件';
   // 侧栏第三级：只看某个邮箱里的这个视图，标题后面挂上邮箱（普通版同样写「所有未读 · 邮箱」）
   if (state.scope.kind === 'view' && state.scope.acc) {
@@ -943,6 +1148,16 @@ async function loadTree() {
     const set = new Set(pins.map(Number));
     for (const a of state.accounts) a.pinned = set.has(Number(a.id)) ? 1 : 0;
   } catch { /* 老库还没这列时忽略 */ }
+  // 每个账户用过的标签（侧栏「标签」那一组要用）：并行拉一次，别在渲染里现查
+  try {
+    const lists = await Promise.all(state.accounts.map((a) =>
+      api('labels_list', { accountId: Number(a.id) }).catch(() => [])));
+    const map = {};
+    state.accounts.forEach((a, i) => {
+      map[String(a.id)] = (lists[i] ?? []).map((l) => String(l.label ?? l.name ?? '')).filter(Boolean);
+    });
+    state.accLabels = map;
+  } catch { state.accLabels = state.accLabels ?? {}; }
   renderSidebar();
   renderLabelBar().catch(() => {});
   refreshCats().catch(() => {});
@@ -968,8 +1183,10 @@ async function loadRows() {
       ? await api('search', { ...(kw ? {} : { folderId: fid }), q, limit: 500 })
       : await api('messages', { folderId: fid, limit: 500 })) ?? [];
   } else if (state.scope.kind === 'label') {
-    // 标签视图：标签存在 messages.labels 里（逗号分隔），用搜索语法查
-    const lq = [`label:${state.scope.id}`, qt, catQ, kw].filter(Boolean).join(' ');
+    // 标签视图：标签存在 messages.labels 里（逗号分隔），用搜索语法查；
+    // 从侧栏账户下点进来时会带上 acc，只在这个邮箱里查
+    const acc = state.scope.acc ? ` acc:${Number(state.scope.acc)}` : '';
+    const lq = [`label:${state.scope.id}`, acc.trim(), qt, catQ, kw].filter(Boolean).join(' ');
     state.allRows = (await api('search', { q: lq, limit: 500 })) ?? [];
   } else {
     // 侧栏的固定视图（未读/红旗/草稿/备注/待办…）走 view / view_extra 命令，跨账号跨文件夹查
@@ -1328,11 +1545,12 @@ async function openMail(id) {
 
   const atts = m.has_attachment ? (await api('attachments', { messageId: Number(m.id) })) ?? [] : [];
   const speaking = state.speaking === Number(m.id);
-  // 图标钮（第 3 项是配置）：星标、翻译、朗读、亮/暗阅读、长截图、PDF 只用图标，说明放 title
+  // 一行排下来：回复 / 转发 / 标为已读 / 稍后处理▾ / 待办▾ / 备注… / 其他▾，往右才是图标钮
   const buttons = [
-    [m.flagged ? '★' : '☆', () => toggleFlag(m), { ico: true, on: !!m.flagged, tip: m.flagged ? '取消星标' : '加星标' }],
+    ...readerRowActions(m, extra),
+    [m.flagged ? '♥' : '♡', () => toggleFlag(m), { ico: true, heart: true, on: !!m.flagged, tip: m.flagged ? '取消星标' : '加星标（变成红心）' }],
     ['译', () => translateCurrent(m), { ico: true, tip: '把正文译成中文（正文是中文就译成英文）' }],
-    [speaking ? '■' : '♪', () => toggleSpeak(m), { ico: true, on: speaking, tip: speaking ? '停止朗读' : '用系统语音读这封' }],
+    [speaking ? '■' : '🔊', () => toggleSpeak(m), { ico: true, on: speaking, tip: speaking ? '停止朗读' : '用系统语音读这封' }],
     [dark ? '☀' : '☾', async () => {
       state.readerDark = !dark;
       await openMail(m.id);
@@ -1349,7 +1567,6 @@ async function openMail(id) {
         $('listSub').textContent = '图片已加载';
       }]]
       : []),
-    ['更多 ▾', (el) => showMenu('readerMore', el, readerMoreItems(m, extra))],
   ];
   const actions = $('actions');
   actions.innerHTML = '';
@@ -1357,7 +1574,7 @@ async function openMail(id) {
     const b = document.createElement('button');
     b.textContent = label;
     if (opt?.ico) {
-      b.className = 'ico' + (opt.tiny ? ' tiny' : '') + (opt.on ? ' on' : '');
+      b.className = 'ico' + (opt.tiny ? ' tiny' : '') + (opt.heart ? ' heart' : '') + (opt.on ? ' on' : '');
       b.title = opt.tip || label;
     }
     // 点完别让事件继续冒泡到 document 的「点空白处关菜单」，否则菜单刚弹出来就被关掉
@@ -1463,9 +1680,33 @@ async function askLang() {
 }
 
 /* --------------------------------------------------------- 朗读：起/停 */
+let speakTimer = null;
+
+function watchSpeak() {
+  // 后端只负责起进程，念完不会回调前端；不轮询的话按钮永远是「■」，
+  // 用户再点一次反而成了「停止」，看着就像朗读点了没反应。
+  clearInterval(speakTimer);
+  speakTimer = setInterval(async () => {
+    if (state.speaking === null) { clearInterval(speakTimer); return; }
+    try {
+      const alive = await api('speak_running');
+      if (!alive) {
+        clearInterval(speakTimer);
+        state.speaking = null;
+        $('listSub').textContent = '朗读结束';
+        const cur = state.current;          // state.current 是行对象，不是 id
+        if (cur && cur.id) await openMail(cur.id);
+      }
+    } catch (_) {
+      clearInterval(speakTimer);
+    }
+  }, 600);
+}
+
 async function toggleSpeak(m) {
   try {
     if (state.speaking === Number(m.id)) {
+      clearInterval(speakTimer);
       await api('stop_speak');
       state.speaking = null;
       $('listSub').textContent = '朗读已停止';
@@ -1473,9 +1714,11 @@ async function toggleSpeak(m) {
       await api('speak_mail', { id: Number(m.id) });
       state.speaking = Number(m.id);
       $('listSub').textContent = '正在朗读…（再点一次停）';
+      watchSpeak();
     }
     await openMail(m.id);
   } catch (e) {
+    state.speaking = null;
     $('listSub').textContent = `朗读失败：${e}`;
   }
 }
@@ -1521,9 +1764,9 @@ function showExportBar(path, kind) {
   if (head) head.after(bar); else document.querySelector('.rhead').after(bar);
 }
 
-/* ------------------------------------------------- 更多 ▾ 的下拉菜单（读信区）
-   顺序按用户定的来：回复、转发、标为已读、稍后处理▸、待办▸、备注、其他▸ */
-function readerMoreItems(m, extra) {
+/* ------------------------------------------------- 读信区那一行的动作（含下拉菜单）
+   顺序按用户定的来：回复、转发、标为已读、稍后处理▾、待办▾、备注…、其他▾，再往右是图标钮 */
+function readerMenuContext(m, extra) {
   const id = Number(m.id);
   const now = Math.floor(Date.now() / 1000);
   const snoozed = Number(m.snooze_until || 0) > now;
@@ -1590,25 +1833,38 @@ function readerMoreItems(m, extra) {
     }],
     ['检测链接', () => scanLinks(m)],
   ];
+  const markRead = async () => {
+    await api('mark_seen', { ids: [id], seen: true });
+    await loadRows();
+    await openMail(id);
+  };
+  const note = async () => {
+    const v = await ask('备注', extra?.note || '', '只存在本机，不写进邮件');
+    if (v === undefined) return;
+    await api('set_note', { id, note: v });
+    await openMail(id);
+    $('listSub').textContent = v ? '备注已保存' : '备注已清空';
+  };
+  return { id, snoozeItems, todoItems, otherItems, markRead, note };
+}
+
+/* 行内那 7 枚文字钮：前三个直接执行，后面四个点开各自的菜单 */
+function readerRowActions(m, extra) {
+  const c = readerMenuContext(m, extra);
   return [
     ['回复', () => replyMail(m)],
     ['转发', () => forwardMail(m)],
-    ['标为已读', async () => {
-      await api('mark_seen', { ids: [id], seen: true });
-      await loadRows();
-      await openMail(id);
-    }],
-    sub('稍后处理', snoozeItems),
-    sub('待办', todoItems),
-    ['备注…', async () => {
-      const v = await ask('备注', extra?.note || '', '只存在本机，不写进邮件');
-      if (v === undefined) return;
-      await api('set_note', { id, note: v });
-      await openMail(id);
-      $('listSub').textContent = v ? '备注已保存' : '备注已清空';
-    }],
-    sub('其他', otherItems),
+    ['标为已读', c.markRead],
+    ['稍后处理 ▾', (el) => showMenu('readerSnooze', el, c.snoozeItems)],
+    ['待办 ▾', (el) => showMenu('readerTodo', el, c.todoItems)],
+    ['备注…', c.note],
+    ['其他 ▾', (el) => showMenu('readerOther', el, c.otherItems)],
   ];
+}
+
+/* 右键菜单里的「更多」：就是「其他 ▾」那一份 */
+function readerMoreItems(m, extra) {
+  return readerMenuContext(m, extra).otherItems;
 }
 
 /* 「2小时 / 3天 / 明天 09:00 / 2026-01-05 14:30」→ 秒级时间戳；看不懂就返回 0 */
@@ -1809,11 +2065,12 @@ function lkPick(row) {
 /* ------------------------------------------------------------------ 设置 */
 const SET_KEYS = {
   sync_limit: 'sLimit', sync_on_start: 'sSyncStart',
+  new_account_full_sync: 'sNewFull',
   sync_every: 'sSyncEvery', sync_paused: 'sSyncPause',
   close_to_tray: 'sCloseTray', remember_win: 'sRememberWin', autostart: 'sAutoStart',
   notify_new_mail: 'sNotifyNew', notify_only_inbox: 'sNotifyInbox',
   notify_sound: 'sNotifySound', todo_remind: 'sTodoRemind',
-  quiet_from: 'sQuietFrom', quiet_to: 'sQuietTo',
+  quiet_from: 'sQuietFrom', quiet_to: 'sQuietTo', dnd: 'sDnd',
   show_images: 'sShowImages', font_size: 'sFontSize',
   undo_seconds: 'sUndo', send_sound: 'sSendToast', reply_quote: 'sReplyQuote',
   proxy_url: 'sProxy', urlsafe_enabled: 'sUrlSafe', urlsafe_cloud: 'sUrlCloud',
@@ -1842,17 +2099,37 @@ async function openSettings() {
   state.settings = s;
   renderKeySettings();
   $('sVariant').value = s.theme_variant ?? 'classic';
+  $('sOpacity').value = s.win_opacity ?? '100';
+  $('sOpacityVal').textContent = ($('sOpacity').value || '100') + '%';
   $('sLimit').value = s.sync_limit ?? '50';
+  $('sNewFull').checked = s.new_account_full_sync !== '0';
   $('sSyncStart').checked = s.sync_on_start === '1';
   $('sSyncEvery').value = s.sync_every ?? '0';
   $('sSyncPause').checked = s.sync_paused === '1';
   $('sCloseTray').checked = s.close_to_tray === '1';
   $('sRememberWin').checked = s.remember_win !== '0';
   $('sAutoStart').checked = s.autostart === '1';
+  // 默认邮箱客户端看的是注册表真实状态（不是设置表），默认不勾
+  try {
+    const st = await api('default_mail_state');
+    const reg = st?.registered === true;
+    $('sDefaultMail').checked = reg;
+    const hint = $('sDefMailHint');
+    if (hint) {
+      hint.textContent = reg
+        ? (st?.ours
+          ? '已设为默认邮箱客户端'
+          : `已登记；Windows 里「邮件」指向 ${st?.current || '别的程序'}，去默认应用里改成 KikiMail 就生效`)
+        : '默认不设置，勾上才登记';
+    }
+  } catch (_) {
+    $('sDefaultMail').checked = false;
+  }
   $('sNotifyNew').checked = s.notify_new_mail !== '0';
   $('sNotifyInbox').checked = s.notify_only_inbox === '1';
   $('sNotifySound').checked = s.notify_sound !== '0';
   $('sTodoRemind').checked = s.todo_remind !== '0';
+  $('sDnd').checked = s.dnd === '1';
   $('sQuietFrom').value = s.quiet_from ?? '';
   $('sQuietTo').value = s.quiet_to ?? '';
   $('sShowImages').checked = s.show_images !== '0';
@@ -1886,7 +2163,9 @@ async function saveSettings() {
   const values = {
     theme: state.settings?.theme ?? 'system',
     theme_variant: $('sVariant').value,
+    win_opacity: String($('sOpacity').value || '100'),
     sync_limit: $('sLimit').value.trim() || '50',
+    new_account_full_sync: $('sNewFull').checked ? '1' : '0',
     sync_on_start: $('sSyncStart').checked ? '1' : '0',
     sync_every: ($('sSyncEvery').value.trim() || '0').replace(/[^\d]/g, '') || '0',
     sync_paused: $('sSyncPause').checked ? '1' : '0',
@@ -1897,6 +2176,7 @@ async function saveSettings() {
     notify_only_inbox: $('sNotifyInbox').checked ? '1' : '0',
     notify_sound: $('sNotifySound').checked ? '1' : '0',
     todo_remind: $('sTodoRemind').checked ? '1' : '0',
+    dnd: $('sDnd').checked ? '1' : '0',
     quiet_from: $('sQuietFrom').value.trim(),
     quiet_to: $('sQuietTo').value.trim(),
     show_images: $('sShowImages').checked ? '1' : '0',
@@ -1942,6 +2222,8 @@ async function saveSettings() {
     }
     // 开机自启：写/删注册表 Run 项
     await applyAutostart(values.autostart === '1');
+    // 默认邮箱客户端：勾了就接管 mailto:，勾掉就还回去
+    await applyDefaultMail($('sDefaultMail').checked);
     // 自动收信的节拍器按新设置重排
     scheduleAutoSync();
     $('sStatus').textContent = '已保存';
@@ -1962,6 +2244,42 @@ async function applyAutostart(on) {
   }
 }
 
+/* 默认邮箱客户端：跳过后端登记 / 撤销 mailto: 协议（HKCU，不用管理员） */
+async function applyDefaultMail(on) {
+  try {
+    const r = await api('set_default_mail', { on });
+    const hint = $('sDefMailHint');
+    if (!on) {
+      if (hint) hint.textContent = '默认不设置，勾上才登记';
+      return;
+    }
+    if (r?.needs_confirm) {
+      // Windows 上「邮件」默认应用还记在别的程序上（UserChoice），协议键会被它盖住
+      const who = r.current || '别的程序';
+      if (hint) hint.textContent = `已登记；Windows 里「邮件」现在指向 ${who}，需要在默认应用里改成 KikiMail`;
+      toast(`已登记。Windows 里「邮件」还指向 ${who}，去「设置 → 默认应用 → 邮件」选 KikiMail 就生效`);
+      return;
+    }
+    if (hint) hint.textContent = '已设为默认邮箱客户端';
+    toast('已设为默认邮箱客户端');
+  } catch (e) {
+    $('sStatus').textContent = `默认邮箱客户端没设上：${e}`;
+    $('sStatus').style.color = '#d64545';
+  }
+}
+
+/* 收到 mailto: 链接：拆字段 → 打开发信窗口并预填 */
+async function openMailto(uri) {
+  let d = {};
+  try {
+    d = await api('parse_mailto', { uri: uri || 'mailto:' });
+  } catch (e) {
+    d = {};
+  }
+  const cur = state.scope?.acc ?? state.scope?.accountId ?? undefined;
+  openCompose({ to: d.to || '', cc: d.cc || '', subject: d.subject || '', body: d.body || '', ...(cur ? { accountId: cur } : {}) });
+}
+
 /* 自动收信节拍器：间隔改成 0 或勾了「暂停」就不再自己收 */
 function scheduleAutoSync() {
   clearInterval(state.syncTimer);
@@ -1970,7 +2288,7 @@ function scheduleAutoSync() {
   if (s.sync_paused === '1') return;
   const mins = Number(s.sync_every ?? 0);
   if (!mins || mins < 1) return;
-  state.syncTimer = setInterval(() => { syncAllFolders().catch(() => {}); }, Math.min(mins, 240) * 60000);
+  state.syncTimer = setInterval(() => { syncAllFolders(true).catch(() => {}); }, Math.min(mins, 240) * 60000);
 }
 
 /* 窗口大小/位置：记住就存进设置，下次启动按这个开 */
@@ -2017,6 +2335,18 @@ function applyThemeFromSettings() {
   state.dark = pref === 'dark' ||
     (pref === 'system' && (window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false));
   applyTheme();
+  applyWinOpacity(state.settings?.win_opacity ?? '100');
+}
+
+/// 窗口透明度：只作用在主窗口根元素上，0% 就是完全看不见（弹窗小窗不受影响）
+function applyWinOpacity(v) {
+  const n = Math.max(0, Math.min(100, Math.round(Number(v))));
+  const val = Number.isFinite(n) ? n : 100;
+  document.documentElement.style.opacity = String(val / 100);
+  const lb = $('sOpacityVal');
+  if (lb) lb.textContent = val + '%';
+  const sl = $('sOpacity');
+  if (sl && Number(sl.value) !== val) sl.value = String(val);
 }
 
 /* ------------------------------------------------------------ 云附件（WebDAV） */
@@ -2153,13 +2483,111 @@ function showCode(hit) {
   $('cpCode').textContent = hit.code;
   $('cpMeta').textContent = `${hit.from_name || ''} · ${hit.subject || ''}`;
   $('codePop').hidden = false;
+  // 新邮件卡片也在右下角，两张同时出现时让它往上让一格
+  if ($('mailPop') && !$('mailPop').hidden) $('mailPop').classList.add('above');
   // 12 秒没人理就自己收起来，别一直压着右下角
   clearTimeout(showCode.timer);
   showCode.timer = setTimeout(() => { $('codePop').hidden = true; }, 12000);
 }
 
-async function copyCode() {
-  if (!codeNow) return;
+/* 新邮件提示：右下角一张应用内卡片（跟界面同款配色），不再用 Windows 系统通知。
+   系统通知在新版 Windows 上会挂到启动它的宿主进程名下（这机器上显示成「Windows PowerShell」），
+   图标、标题、配色都不归程序管，跟界面完全是两个风格。 */
+function beep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 880;
+    gain.gain.value = 0.06;
+    osc.connect(gain).connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.12);
+    setTimeout(() => ctx.close().catch(() => {}), 400);
+  } catch { /* 没声音就算了 */ }
+}
+
+function showNewMail(note) {
+  if (!note || !note.show) return;      // 关了通知或正在免打扰时段，就只刷列表不弹
+  const pop = $('mailPop');
+  if (!pop) return;
+  $('mpTitle').textContent = note.title || `${note.count || 0} 封新邮件`;
+  const rows = $('mpRows');
+  rows.innerHTML = (note.items || []).map((it) => `
+    <div class="mrow" data-id="${Number(it.id)}">
+      <span class="who">${esc(it.who || '')}</span>
+      <span class="subj">${esc(it.subject || '（无主题）')}</span>
+    </div>`).join('');
+  // 验证码卡片也在右下角，两张同时出现时往上让一格
+  pop.classList.toggle('above', $('codePop') && !$('codePop').hidden);
+  pop.hidden = false;
+  if (note.sound) beep();
+  clearTimeout(showNewMail.timer);
+  showNewMail.timer = setTimeout(() => { pop.hidden = true; }, 9000);
+}
+
+function hideNewMail() {
+  const pop = $('mailPop');
+  if (pop) pop.hidden = true;
+  clearTimeout(showNewMail.timer);
+}
+
+function initMailPop() {
+  const pop = $('mailPop');
+  if (!pop) return;
+  window.__kmShowNewMail = showNewMail;   // 方便调试时手动弹一张看看样式
+  window.__kmAsk = askConfirm;            // 同上：手动弹一次确认框
+  $('mpClose')?.addEventListener('click', hideNewMail);
+  $('mpOpen')?.addEventListener('click', () => {
+    hideNewMail();
+    if (state.scope.kind !== 'view' || state.scope.id !== 'inbox_all') {
+      const el = document.querySelector('[data-scope="inbox_all"]');
+      if (el) el.click();
+    }
+  });
+  // 点卡片里的某一行，直接打开那封
+  $('mpRows')?.addEventListener('click', async (e) => {
+    const row = e.target.closest('.mrow');
+    if (!row) return;
+    hideNewMail();
+    try { await openMail(Number(row.dataset.id)); } catch { /* 打不开就算了 */ }
+  });
+}
+
+/* 确认框：把原来 20 来处 window.confirm 全换成本程序的卡片。
+   返回 Promise<boolean>，调用处写成 if (!(await askConfirm('...'))) return; */
+function askConfirm(msg, opts = {}) {
+  const mask = $('askMask');
+  if (!mask) return Promise.resolve(window.confirm(msg));   // 老页面兜底
+  $('askTitle').textContent = opts.title || '确认操作';
+  $('askBody').textContent = msg;
+  $('askYes').textContent = opts.ok || '确定';
+  $('askNo').textContent = opts.cancel || '取消';
+  mask.hidden = false;
+  // 危险操作默认落在「取消」上，回车也不至于手滑删掉
+  $('askNo').focus();
+  return new Promise((resolve) => {
+    const done = (val) => {
+      mask.hidden = true;
+      $('askYes').onclick = null;
+      $('askNo').onclick = null;
+      mask.onclick = null;
+      document.removeEventListener('keydown', onKey, true);
+      resolve(val);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); done(false); }
+      else if (e.key === 'Enter') { e.preventDefault(); done(true); }
+    };
+    $('askYes').onclick = () => done(true);
+    $('askNo').onclick = () => done(false);
+    mask.onclick = (e) => { if (e.target === mask) done(false); };
+    document.addEventListener('keydown', onKey, true);
+  });
+}
+
+async function copyCode() {  if (!codeNow) return;
   try {
     await navigator.clipboard.writeText(codeNow.code);
     $('cpCopy').textContent = '已复制';
@@ -2242,7 +2670,7 @@ function archiveMany() {
 async function deletePicked() {
   const ids = curIds();
   if (!ids.length) return;
-  if (!window.confirm(`删除选中的 ${ids.length} 封邮件？`)) return;
+  if (!(await askConfirm(`删除选中的 ${ids.length} 封邮件？`))) return;
   try {
     await api('delete_messages', { ids });
     state.current = null;
@@ -2356,12 +2784,15 @@ function bindShortcuts() {
       e.preventDefault();
       const ids = curIds();
       if (!ids.length) return;
-      if (!window.confirm(`删除选中的 ${ids.length} 封邮件？`)) return;
-      api('delete_messages', { ids }).then(async () => {
-        state.current = null; state.picked.clear();
-        await loadTree(); await loadRows();
-        toast(`已删除 ${ids.length} 封`);
-      }).catch((err) => toast(`删除失败：${err}`));
+      // 这里是同步的键盘处理器，用它自己的 then 链，别把整个监听改成 async
+      askConfirm(`删除选中的 ${ids.length} 封邮件？`).then((ok) => {
+        if (!ok) return;
+        api('delete_messages', { ids }).then(async () => {
+          state.current = null; state.picked.clear();
+          await loadTree(); await loadRows();
+          toast(`已删除 ${ids.length} 封`);
+        }).catch((err) => toast(`删除失败：${err}`));
+      });
       return;
     }
     if (e.key === 'Enter') { e.preventDefault(); const r = currentRows()[0]; if (r) selectRow(r); }
@@ -2552,7 +2983,7 @@ async function openContextMenu(ev, row) {
     const tip = many
       ? `删除这一组里的 ${ids.length} 封邮件？本地直接删掉，之后再收取也不会拉回来。`
       : '删除这封邮件？本地直接删掉，之后再收取也不会拉回来。';
-    if (!window.confirm(tip)) return;
+    if (!(await askConfirm(tip))) return;
     try {
       const done = await api('delete_messages', { ids });
       if (state.current && ids.includes(Number(state.current.id))) state.current = null;
@@ -2755,7 +3186,7 @@ async function openContextMenu(ev, row) {
   items.push(['删除', del, 'danger']);
   if (many) {
     items.push([`删除聚合内所有（${ids.length} 封）`, async () => {
-      if (!window.confirm(`把这一组里的 ${ids.length} 封邮件全部删掉？删的是本地副本，之后不再拉回来。`)) return;
+      if (!(await askConfirm(`把这一组里的 ${ids.length} 封邮件全部删掉？删的是本地副本，之后不再拉回来。`))) return;
       try {
         const done = await api('delete_messages', { ids });
         state.current = null;
@@ -3002,7 +3433,7 @@ function fmtSize(n) {
 async function deleteMany(ids) {
   if (!ids.length) return;
   const n = ids.length;
-  if (!window.confirm(`删除这 ${n} 封邮件？本地会直接删掉，之后收取也不会再拉回来。`)) return;
+  if (!(await askConfirm(`删除这 ${n} 封邮件？本地会直接删掉，之后收取也不会再拉回来。`))) return;
   try {
     const done = await api('delete_messages', { ids });
     state.allRows = state.allRows.filter((r) => !ids.includes(r.id));
@@ -3558,7 +3989,7 @@ async function loadContacts() {
     del.className = 'rbtn off';
     del.textContent = '删除';
     del.addEventListener('click', async () => {
-      if (!window.confirm(`从通讯录里删掉 ${c.email}？`)) return;
+      if (!(await askConfirm(`从通讯录里删掉 ${c.email}？`))) return;
       await api('contact_delete', { email: c.email });
       await loadContacts();
     });
@@ -3704,7 +4135,7 @@ function loadBackupSettings() {
 
 async function backupNow() {
   try {
-    const name = `KikiMail-RS-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.zip`;
+    const name = `KikiMail-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.zip`;
     const dest = await invoke('plugin:dialog|save', {
       options: { defaultPath: name, title: '备份到', filters: [{ name: '备份包', extensions: ['zip'] }] },
     });
@@ -3732,7 +4163,7 @@ async function restoreNow() {
       return ($('bkStatus').textContent = `这个包不对：${e}`);
     }
     const when = new Date((info.created || 0) * 1000).toLocaleString();
-    if (!window.confirm(`备份打于 ${when}，共 ${info.messages} 封邮件、${info.attachments} 个附件。\n恢复会覆盖当前数据库（旧库会改名留底），继续？`)) return;
+    if (!(await askConfirm(`备份打于 ${when}，共 ${info.messages} 封邮件、${info.attachments} 个附件。\n恢复会覆盖当前数据库（旧库会改名留底），继续？`))) return;
     $('bkStatus').textContent = '正在恢复…';
     const msg = await api('backup_restore', { src });
     $('bkStatus').textContent = msg;
@@ -4167,6 +4598,7 @@ function menuDefs() {
       ['授权登录设置…', () => openAuthSettings()],
       '-',
       ['收取全部邮件', () => syncAllFolders(), 'F5'],
+      ['全量收取（全部历史邮件）…', () => syncFull()],
       [`${autostart ? '✓ ' : ''}开机自动启动`, async () => {
         try {
           await applyAutostart(!autostart);
@@ -4253,22 +4685,50 @@ function setGroupMode(mode) {
   renderList();
 }
 
-/* 全部收取：每个账号的收件箱都拉一遍（挨个来，别把连接挤爆） */
-async function syncAllFolders() {
-  const boxes = state.folders.filter((f) => f.role === 'inbox');
-  if (!boxes.length) return toast('还没有账号');
-  for (const f of boxes) {
-    toast(`正在收取 ${f.display || f.name}…`);
-    try {
-      const r = await api('sync_folder', { folderId: Number(f.id) });
-      if (r) { const ms = $('mStatus'); if (ms) ms.textContent = `${f.display || f.name}：${r}`; }
-    } catch (e) {
-      toast(`${f.display || f.name} 收取失败：${e}`);
-    }
+/* 全部收取：所有账号、所有常规文件夹并发收一遍（收多少由「每次收取」决定） */
+async function syncAllFolders(silent = false) {
+  if (!state.accounts.length) { if (!silent) toast('还没有账号'); return; }
+  // 定时器每分钟来一次，大邮箱一轮要跑一分多钟：上一轮没回来就跳过，
+  // 否则取信会一轮压一轮地叠，越叠越卡（后端也有闸门，这里先拦住多余的调用）
+  if (state.syncingAll) return;
+  state.syncingAll = true;
+  const sb = $('listSub');
+  if (sb) sb.textContent = '正在收取…';
+  try {
+    const r = await api('sync_all');
+    await loadTree();
+    if (state.scope.id) await loadRows();
+    if (sb) sb.textContent = r || '就绪';
+    // 定时自动收信不弹提示（每分钟弹一个「取回 N 封」很吵），只在手动点的时候弹
+    if (!silent) toast(r || '收取完成');
+  } catch (e) {
+    if (sb) sb.textContent = `收取失败：${e}`;
+    if (!silent) toast(`收取失败：${e}`);
+  } finally {
+    state.syncingAll = false;
   }
-  await loadTree();
-  if (state.scope.id) await loadRows();
-  toast('全部收取完成');
+}
+
+/* 全量收取：不管「每次收取」设了多少，把服务器上本地还没有的邮件全补下来。 */
+async function syncFull() {
+  if (!state.accounts.length) return toast('还没有账号');
+  const ok = await askConfirm(
+    '会把服务器上全部历史邮件下载到本地（只拉本地还没有的那些）。第一次收几千封可能要几分钟，期间可以照常看信。现在开始吗？',
+    { title: '全量收取', ok: '开始收取', cancel: '算了' },
+  );
+  if (!ok) return;
+  const sb = $('listSub');
+  if (sb) sb.textContent = '全量收取中…（历史邮件多时会慢一些，可以继续用）';
+  try {
+    const r = await api('sync_full');
+    await loadTree();
+    if (state.scope.id) await loadRows();
+    if (sb) sb.textContent = r || '就绪';
+    toast(r || '全量收取完成');
+  } catch (e) {
+    if (sb) sb.textContent = `全量收取失败：${e}`;
+    toast(`全量收取失败：${e}`);
+  }
 }
 
 /* 菜单下拉：点菜单名弹，挪到别的菜单名上换内容，点别处收起来 */
@@ -4563,13 +5023,25 @@ function bind() {
   });
   $('btnSync')?.addEventListener('click', async () => {
     try {
-      const r = await api('sync_folder', { folderId: Number(state.scope.id) });
-      $('listSub').textContent = r ? `同步：${r}` : '';
+      // 文件夹态就同步那一个夹子；「所有邮件」这类视图态没有单夹子可收，
+      // 直接走 sync_all 把所有夹子并发收一遍（以前这里 Number('inbox_all') 会变成 null，后端直接报错）
+      const folderId = state.scope?.kind === 'folder' ? Number(state.scope.id) : 0;
+      let r;
+      $('listSub').textContent = '正在收取…';
+      if (folderId > 0) {
+        r = await api('sync_folder', { folderId });
+      } else {
+        r = await api('sync_all');
+      }
+      await loadTree();
       await loadRows();
+      // 先刷列表再写结果：loadRows 会覆盖 listSub，写早了看不到收取结果
+      $('listSub').textContent = r ? `同步：${r}` : '';
     } catch (e) {
       $('listSub').textContent = `同步失败：${e}`;
     }
   });
+  $('btnFullSync')?.addEventListener('click', () => syncFull());
   $('search')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       clearTimeout(state.searchTimer);
@@ -4731,7 +5203,7 @@ function bind() {
     const u = $('auProxyUrl').value.trim();
     const p = $('auProxyPort').value.trim();
     if (!u || !p) { $('auProxyHint').textContent = '先填地址和端口'; return; }
-    $('auProxyHint').textContent = `代理写着 ${u}，端口 ${p}；RS版走系统代理，这个值只做记录。`;
+    $('auProxyHint').textContent = `代理写着 ${u}，端口 ${p}；本版走系统代理，这个值只做记录。`;
   });
   $('auGOpen').addEventListener('click', () => api('open_url', { url: 'https://console.cloud.google.com/apis/credentials' }).catch(() => {}));
   $('auMOpen').addEventListener('click', () => api('open_url', { url: 'https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade' }).catch(() => {}));
@@ -4780,7 +5252,22 @@ function bind() {
   $('btnSettings')?.addEventListener('click', openSettings);
   $('sClose')?.addEventListener('click', closeSettings);
   $('sSave')?.addEventListener('click', saveSettings);
+  // 透明度是「边拖边看」的：拖动实时生效，松手后才写进设置
+  $('sOpacity')?.addEventListener('input', (e) => applyWinOpacity(e.target.value));
+  $('sOpacity')?.addEventListener('change', async (e) => {
+    const v = String(e.target.value || '100');
+    state.settings = { ...(state.settings ?? {}), win_opacity: v };
+    try { await api('set_settings', { values: { win_opacity: v } }); } catch (err) { toast(`透明度没存上：${err}`); }
+  });
   $('sDavTest')?.addEventListener('click', testDav);
+  // 默认邮件那行的「打开 Windows 默认应用设置」：Windows 不让程序静默改邮件默认，只能把人送过去
+  $('sWinDefault')?.addEventListener('click', async () => {
+    try {
+      await api('open_default_apps');
+    } catch (e) {
+      $('sStatus').textContent = `打不开设置页：${e}`;
+    }
+  });
   $('setDlg')?.addEventListener('click', (e) => {
     if (e.target === $('setDlg')) closeSettings();
   });
@@ -4936,14 +5423,72 @@ async function main() {
     window.__TAURI__?.event?.listen?.('km-sync-inbox', () => {
       $('btnSync')?.click();
     });
-    window.__TAURI__?.event?.listen?.('km-newmail', async () => {
+    // 设成默认邮箱客户端后，系统 / 第二个实例把 mailto: 链接递过来
+    window.__TAURI__?.event?.listen?.('km-mailto', (ev) => {
+      openMailto(String(ev.payload ?? 'mailto:')).catch(() => {});
+    });
+    // 全量收取的进度：后端每收一批（200 封）和一个文件夹推一次，写到底部状态栏
+    window.__TAURI__?.event?.listen?.('km-sync-progress', (ev) => {
+      const p = ev.payload ?? {};
+      const sb = $('listSub');
+      if (!sb) return;
+      const total = Number(p.total) || 0;
+      const done = Number(p.done) || 0;
+      const step = Math.min(total, done + (p.running ? 1 : 0));
+      sb.textContent = `全量收取 ${step}/${total}：${p.folder ?? ''}（已拉 ${p.fetched ?? 0} 封）`;
+    });
+    window.__TAURI__?.event?.listen?.('km-sync-done', async (ev) => {
+      const p = ev.payload ?? {};
+      if (!p.full) return;
       await loadTree();
       if (state.scope.id) await loadRows();
+      const sb = $('listSub');
+      if (sb) sb.textContent = `全量收取完成：拉取 ${p.fetched ?? 0} 封，新增 ${p.inserted ?? 0} 封`;
+      toast(`全量收取完成：新增 ${p.inserted ?? 0} 封`);
+    });
+    window.__TAURI__?.event?.listen?.('km-newmail', async (ev) => {
+      await loadTree();
+      if (state.scope.id) await loadRows();
+      // 载荷里带着标题和三行发件人，直接画成应用内卡片；没有载荷（旧后端）就只刷列表
+      if (ev?.payload && typeof ev.payload === 'object' && 'title' in ev.payload) {
+        showNewMail(ev.payload);
+      }
+    });
+    initMailPop();
+    // 点在桌面右下角小窗里的某封邮件 / 「去看看」：小窗那边会先把主窗口叫到前面，再发这两条
+    window.__TAURI__?.event?.listen?.('km-open-mail', async (ev) => {
+      const id = Number(ev.payload);
+      if (!Number.isFinite(id)) return;
+      try { await openMail(id); } catch { /* 这封可能已经不在了 */ }
+    });
+    window.__TAURI__?.event?.listen?.('km-open-inbox', async () => {
+      const el = document.querySelector('[data-scope="inbox_all"]');
+      if (el) el.click();
+    });
+    // 在小窗里直接把某封标了已读：这边的列表和角标跟着刷
+    window.__TAURI__?.event?.listen?.('km-mails-changed', async () => {
+      await loadTree();
+      if (state.scope.id) await loadRows();
+    });
+    // 待办到点的小窗里点「去看看待办」：切到侧栏的待办视图
+    window.__TAURI__?.event?.listen?.('km-open-todo', () => {
+      const el = document.querySelector('[data-scope="todo_all"]');
+      if (el) el.click();
+    });
+    // 托盘菜单里点了「提示音 / 勿扰模式」，把结果回一句到状态栏
+    window.__TAURI__?.event?.listen?.('km-tray-notify', (ev) => {
+      const text = String(ev.payload ?? '');
+      if (text) toast(text);
     });
   } catch { /* 没有事件系统就算了 */ }
   await loadTree();
   await loadRows();
   renderFilterChip();
+  // 启动时带了 mailto:（系统点邮件链接直接拉开本程序）：页面 ready 后补一次
+  try {
+    const pending = await api('take_pending_mailto');
+    if (pending) openMailto(String(pending)).catch(() => {});
+  } catch { /* 没有这个命令就算了 */ }
   // 设过启动锁就先挡住：解锁前列表内容也不给看
   try {
     if (await api('pin_enabled')) openLock();
@@ -5120,7 +5665,7 @@ function bindExtra2() {
   on('rDelSel', 'click', async () => {
     const r = selRule();
     if (!r) return toast('先在列表里选一条规则');
-    if (!window.confirm(`删掉规则「${r.name}」？`)) return;
+    if (!(await askConfirm(`删掉规则「${r.name}」？`))) return;
     await api('delete_rule', { id: Number(r.id) });
     state.rulesSel = null;
     await loadRules();
@@ -5245,7 +5790,7 @@ function bindExtra2() {
   on('rcClose', 'click', () => { $('recentDlg').hidden = true; });
   on('rcDone', 'click', () => { $('recentDlg').hidden = true; });
   on('rcClear', 'click', async () => {
-    if (!window.confirm('清空「最近查看」记录？邮件本身不动。')) return;
+    if (!(await askConfirm('清空「最近查看」记录？邮件本身不动。'))) return;
     const done = await api('clear_recent');
     await loadRecent();
     toast(`已清空 ${done} 条记录`);
@@ -5326,7 +5871,7 @@ async function labRename() {
 async function labDelete() {
   const label = state.labSel;
   if (!label) { $('labStatus').textContent = '先在上面选一个标签'; return; }
-  if (!window.confirm(`把所有邮件上的标签「${label}」都摘掉？`)) return;
+  if (!(await askConfirm(`把所有邮件上的标签「${label}」都摘掉？`))) return;
   try {
     const n = await api('label_delete', { name: label });
     state.labSel = '';
@@ -5374,7 +5919,7 @@ async function labAction(act, label) {  try {
       await loadRows();
       $('labStatus').textContent = `已改 ${n} 封邮件上的标签`;
     } else if (act === 'del') {
-      if (!window.confirm(`把「${label}」这个标签从所有邮件上摘掉？邮件本身不动。`)) return;
+      if (!(await askConfirm(`把「${label}」这个标签从所有邮件上摘掉？邮件本身不动。`))) return;
       const n = await api('label_delete', { name: label });
       await loadLabels();
       await loadRows();
@@ -5482,31 +6027,39 @@ function pickKey(e) {
   renderShortcuts();
 }
 
-function openAbout() {
-  $('abVer').textContent = `版本 ${String($('ver').textContent).replace(/^RS\s*/, '')}（RS版 · Tauri 2 + 纯 Rust）`;
+async function openAbout() {
+  // 版本号只认后端 app_version（来自 Cargo.toml），前端不写死：
+  // 以前这里读的是 index.html 里硬编码的 "RS 1.3.17"，程序已经是 1.3.19，
+  // 关于页却一直报 1.3.17，看着像自启跑的是旧版。
+  let v = '';
+  try { v = String((await api('app_version')) || '').trim(); } catch { v = ''; }
+  if (!v) v = String($('ver').textContent || '').replace(/^RS\s*/, '').trim();
+  $('abVer').textContent = `版本 ${v || '—'}（Tauri 2 + 纯 Rust）`;
   $('aboutDlg').hidden = false;
 }
 
 /* --------------------------------------------------------- 待办到点提醒 */
-function notifyDesktop(title, body) {
-  try {
-    invoke?.('plugin:notification|notify', { options: { title, body } });
-  } catch { /* 没装通知插件就只弹界面提示 */ }
-  toast(`${title}：${body}`);
-}
-
 async function checkDueTodos() {
   if (state.settings?.todo_remind === '0') return;
   let list = [];
   try {
     list = (await api('due_todos', { within: 60, limit: 20 })) ?? [];
   } catch { return; }
-  for (const t of list) {
-    const id = Number(t.id);
-    if (state.todoNotified.has(id)) continue;
-    state.todoNotified.add(id);
-    notifyDesktop('待办到点', (t.subject || '（无主题）').slice(0, 80));
-  }
+  const fresh = list.filter((t) => !state.todoNotified.has(Number(t.id)));
+  if (!fresh.length) return;
+  fresh.forEach((t) => state.todoNotified.add(Number(t.id)));
+  // 用程序自己的右下角小窗（跟新邮件同一套配色和按钮），不用 Windows 系统通知：
+  // 系统通知会把标题挂成宿主进程名（这台机器上显示成「Windows PowerShell」），图标样式都不归程序管
+  const items = fresh.slice(0, 3).map((t) => ({
+    id: Number(t.id),
+    who: '待办',
+    subject: (t.subject || '（无主题）').slice(0, 80),
+    code: '',
+  }));
+  try {
+    await api('toast_todo', { items });
+  } catch { /* 小窗弹不出来就只留下面这句话 */ }
+  toast(`待办到点：${fresh.length} 项`);
 }
 
 /* ------------------------------------------------------- 账户 / 文件夹管理 */
@@ -5600,7 +6153,7 @@ function openAccountMenu(ev, accId) {
         ids = rows.filter((r) => Number(r.date_ts) < cut).map((r) => Number(r.id));
       }
       if (!ids.length) return toast('没有符合条件的邮件');
-      if (!window.confirm(`确认删除 ${ids.length} 封？本地删掉，服务器上的不动。`)) return;
+      if (!(await askConfirm(`确认删除 ${ids.length} 封？本地删掉，服务器上的不动。`))) return;
       await api('delete_messages', { ids });
       await loadTree(); await loadRows();
       toast(`已删除 ${ids.length} 封`);
@@ -5608,7 +6161,7 @@ function openAccountMenu(ev, accId) {
     '-',
     ['这个邮箱的设置…', () => openAccEdit(Number(acc.id))],
     ['删除这个账户…', async () => {
-      if (!window.confirm(`删除账号「${acc.email}」？\n这个账号在本地收下来的邮件、文件夹、附件都会一起清掉，服务器上的邮件不动。`)) return;
+      if (!(await askConfirm(`删除账号「${acc.email}」？\n这个账号在本地收下来的邮件、文件夹、附件都会一起清掉，服务器上的邮件不动。`))) return;
       try {
         const n = await api('account_delete', { id: Number(acc.id) });
         state.current = null;
@@ -5700,7 +6253,7 @@ function openFolderMenu(ev, fid) {
       ids = rows.filter((r) => Number(r.date_ts) < cut).map((r) => Number(r.id));
     }
     if (!ids.length) return toast('没有符合条件的邮件');
-    if (!window.confirm(`确认删除 ${ids.length} 封？本地删掉，服务器上的不动（工具 → 把本地删除同步到服务器 才会推上去）。`)) return;
+    if (!(await askConfirm(`确认删除 ${ids.length} 封？本地删掉，服务器上的不动（工具 → 把本地删除同步到服务器 才会推上去）。`))) return;
     await api('delete_messages', { ids });
     await loadTree();
     if (state.scope.kind === 'folder' && Number(state.scope.id) === Number(fid)) await loadRows();
@@ -5714,7 +6267,7 @@ function openFolderMenu(ev, fid) {
     toast(hits ? `规则命中 ${hits} 封` : '这一批没有命中任何规则');
   };
   const del = async () => {
-    if (!window.confirm(`删除文件夹「${f.display || f.name}」？\n服务器上的这个目录和里面的邮件都会被删掉。`)) return;
+    if (!(await askConfirm(`删除文件夹「${f.display || f.name}」？\n服务器上的这个目录和里面的邮件都会被删掉。`))) return;
     try {
       const n = await api('folder_delete', { folderId: Number(fid) });
       if (state.scope.kind === 'folder' && Number(state.scope.id) === Number(fid)) { state.scope = { kind: 'view', id: 'inbox_all' }; }
@@ -5722,6 +6275,18 @@ function openFolderMenu(ev, fid) {
       await loadRows();
       toast(`文件夹已删除（本地连带 ${n} 封邮件）`);
     } catch (e) { toast(`删除失败：${e}`); }
+  };
+  const renameFolder = async () => {
+    const leaf = String(f.display || f.name).split('/').pop();
+    const nm = await ask('文件夹改个名', leaf, '服务器上的目录名一起改，子文件夹跟着走');
+    const clean = String(nm ?? '').trim();
+    if (!clean || clean === leaf) return;
+    try {
+      const shown = await api('folder_rename', { folderId: Number(fid), newName: clean });
+      await loadTree();
+      await loadRows();
+      toast(`已改名「${shown}」`);
+    } catch (e) { toast(`改名失败：${e}`); }
   };
   // 顺序照普通版文件夹右键：全标已读 → 新建/子文件夹 → 新邮件提醒 → 批量删除 → 设规则/执行规则 → 删除/隐藏
   showCtxMenu(ev, [
@@ -5737,9 +6302,100 @@ function openFolderMenu(ev, fid) {
     ['设置自动分类规则…', () => openRules()],
     ['执行自动分类规则', runRules],
     '-',
+    ...(sys ? [] : [['给这个文件夹改个名…', renameFolder]]),
     ...(sys ? [] : [['删除这个文件夹…', del, 'danger']]),
     ['只在本机隐藏（不动服务器）', () => hideFolders([Number(fid)])],
   ], f.display || f.name);
+}
+
+/* 标签行右键：改名 / 删除 / 把这个标签下的邮件移动或标已读 / 整批推到服务器 */
+function openLabelMenu(ev, name, accId) {
+  const rowsOf = async () =>
+    (await api('search', { q: `label:${name} acc:${Number(accId)}`, limit: 500 })) ?? [];
+  const markRead = async () => {
+    const rows = await rowsOf();
+    if (!rows.length) return toast('这个标签下没有邮件');
+    await api('mark_seen', { ids: rows.map((r) => Number(r.id)), seen: true });
+    await loadTree();
+    if (state.scope.kind === 'label') await loadRows();
+    toast(`已标已读 ${rows.length} 封`);
+  };
+  const moveTo = async () => {
+    const rows = await rowsOf();
+    if (!rows.length) return toast('这个标签下没有邮件');
+    const items = state.folders
+      .filter((f) => Number(f.account_id) === Number(accId))
+      .map((f) => [f.display || f.name, Number(f.id)]);
+    const fid = await pick(`把「${name}」下 ${rows.length} 封移到`, items);
+    if (!fid) return;
+    await api('move_messages', { ids: rows.map((r) => Number(r.id)), folderId: Number(fid) });
+    await loadTree();
+    await loadRows();
+    toast('已移动');
+  };
+  const renameLabel = async () => {
+    const to = await ask(`「${name}」改成什么`, name, '本地和服务器一起改');
+    const clean = String(to ?? '').trim();
+    if (!clean || clean === name) return;
+    try {
+      await api('label_rename', { from: name, to: clean });
+      if (state.scope.kind === 'label' && state.scope.id === name) state.scope = { ...state.scope, id: clean };
+      await loadTree();
+      await loadRows();
+      toast(`已改名为「${clean}」`);
+    } catch (e) { toast(`改名失败：${e}`); }
+  };
+  const dropLabel = async () => {
+    if (!(await askConfirm(`删除标签「${name}」？\n邮件本身不动，服务器上也会一起摘掉。`))) return;
+    try {
+      await api('label_delete', { name });
+      if (state.scope.kind === 'label' && state.scope.id === name) state.scope = { kind: 'view', id: 'inbox_all' };
+      await loadTree();
+      await loadRows();
+      toast('标签已删除');
+    } catch (e) { toast(`删除失败：${e}`); }
+  };
+  const pushAll = async () => {
+    try {
+      const n = await api('labels_sync', { accountId: Number(accId) });
+      toast(n ? `正在把这个邮箱 ${n} 封的标签推到服务器…` : '这个邮箱还没有标签');
+    } catch (e) { toast(`同步失败：${e}`); }
+  };
+  showCtxMenu(ev, [
+    ['只看这个标签的邮件', () => {
+      state.scope = { kind: 'label', id: name, acc: Number(accId) };
+      state.current = null;
+      renderSidebar();
+      loadRows();
+    }],
+    '-',
+    ['把这个标签的邮件全标已读', markRead],
+    ['把这个标签的邮件移动到…', moveTo],
+    '-',
+    ['标签改名…（本地+服务器）', renameLabel],
+    ['删除这个标签…（本地+服务器）', dropLabel, 'danger'],
+    '-',
+    ['把这个邮箱的标签全推到服务器', pushAll],
+  ], name);
+}
+
+/* 三级分组行（我的文件夹 / 标签）右键 */
+function openGrpMenu(ev, key) {
+  const [kind, accId] = String(key).split(':');
+  if (kind === 'mf') {
+    showCtxMenu(ev, [['新建文件夹…', () => newFolder(Number(accId))]], '我的文件夹');
+    return;
+  }
+  showCtxMenu(ev, [
+    ['新建标签…', () => (window.km?.openLabMgr ? window.km.openLabMgr() : toast('去 工具 → 标签管理 里新建'))],
+    ['把本地标签同步到服务器',
+      async () => {
+        try {
+          const n = await api('labels_sync', { accountId: Number(accId) });
+          toast(n ? `正在推 ${n} 封的标签…` : '这个邮箱还没有标签');
+        } catch (e) { toast(`同步失败：${e}`); }
+      }],
+  ], '标签');
 }
 
 /* 隐藏文件夹：只是界面不显示，写进 settings 的 hidden_folders */
@@ -6290,7 +6946,7 @@ window.km = {
   exportEml, printCurrent, openContacts, loadContacts, addContactFrom, peerMails,
   openBackup, backupNow, backupToCloud, restoreNow, saveBackupSettings, pushDeletesNow,
   openLock, submitLock, setPin, openAuthSettings, saveAuthSettings, quitApp,
-  replyMail, forwardMail, quickReply, applyAutostart,
+  replyMail, forwardMail, quickReply, applyAutostart, applyDefaultMail, openMailto,
   // 账户 / 文件夹管理
   openAccountMenu, openFolderMenu, openAccEdit, saveAccEdit, newFolder,
   restoreHiddenFolders, hiddenFolders, hideFolders,

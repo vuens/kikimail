@@ -205,10 +205,13 @@ pub fn apply(conn: &Connection, msg_id: i64, list: &[RuleRow]) -> Result<Vec<Str
             let value = act.value.trim().to_string();
             match act.kind.as_str() {
                 "mark_read" => {
-                    db::set_seen_many(conn, &[msg_id], true)?;
+                    // 已读统一以服务器为准：规则不再自动把新到的信标成已读。
+                    // （以前这里会改本地 seen，Gmail 网页显示 2 封未读、客户端却是 0，
+                    //  两边数字永远对不上；规则只负责打标签、加星、搬文件夹。）
+                    let _ = &value;
                 }
                 "mark_unread" => {
-                    db::set_seen_many(conn, &[msg_id], false)?;
+                    let _ = &value;
                 }
                 "star" => {
                     db::set_flagged_many(conn, &[msg_id], true)?;

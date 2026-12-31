@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>KikiMail 提示</title>
+<style>
+  /* 桌面右下角的新邮件提示：独立小窗口（无边框、透明底、置顶、不进任务栏）。
+     配色跟主界面同一套令牌，亮/暗跟着程序设置走。
+     带验证码的邮件直接在卡片里把码亮出来，能一键复制；每封行尾可以「标为已读」，
+     底部「稍后处理」按选的时间原样再弹一次。 */
+  :root {
+    --bg: #ffffff;
+    --border: #e2e8f2;
+    --border-strong: #cfd8e6;
+    --text: #1e2430;
+    --text-mid: #59647a;
+    --text-sub: #8a94a6;
+    --hover: #f2f6ff;
+    --accent: #2f6fed;
+    --accent-soft: #e8f0ff;
+    --danger: #d93025;
+    --font: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  }
+  body.dark {
+    --bg: #1f232c;
+    --border: #2e3542;
+    --border-strong: #3b4352;
+    --text: #e6eaf2;
+    --text-mid: #aab4c6;
+    --text-sub: #7d879a;
+    --hover: #2b313d;
+    --accent: #5b8cff;
+    --accent-soft: #26344f;
+    --danger: #ff6b60;
+  }
+  html, body { margin: 0; padding: 0; height: 100%; background: transparent; overflow: hidden; }
+  .card {
+    position: relative;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    padding: 11px 13px 9px;
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    box-shadow: 0 12px 34px rgba(0, 0, 0, .30);
+    font-family: var(--font);
+    color: var(--text);
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .head { display: flex; align-items: center; gap: 8px; }
+  /* 左上角的程序标记：跟侧栏 logo 同一套画法（透明底 + 青紫霓虹信封），不压一块深色底 */
+  .head .logo { width: 20px; height: 20px; flex: none; position: relative; }
+  .head .logo img { width: 100%; height: 100%; display: block; border-radius: 6px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .ttl { font-size: 13px; font-weight: 600; color: var(--text); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .x { border: 0; background: transparent; color: var(--text-sub); font-size: 14px; line-height: 1; cursor: pointer; padding: 2px 4px; border-radius: 6px; }
+  .x:hover { background: var(--hover); color: var(--text); }
+
+  /* 验证码条：只有抓到码才出现 */
+  .codebar { display: none; align-items: center; gap: 8px; margin-top: 8px; padding: 5px 8px; border-radius: 9px; background: var(--accent-soft); }
+  .codebar.on { display: flex; }
+  .codebar .lb { font-size: 11px; color: var(--text-mid); flex: none; }
+  .codebar .val { flex: 1; font-family: "Cascadia Mono", Consolas, monospace; font-size: 17px; font-weight: 700; letter-spacing: 2px; color: var(--text); }
+  .codebar .cp { flex: none; border: 1px solid var(--border-strong); background: var(--bg); color: var(--text-mid); font-size: 11.5px; font-family: var(--font); border-radius: 7px; padding: 3px 9px; cursor: pointer; }
+  .codebar .cp:hover { background: var(--hover); color: var(--text); }
+
+  .rows { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 3px; margin: 8px 0 6px; overflow: hidden; }
+  .row { display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--text-sub); border-radius: 6px; padding: 3px 4px; margin: 0 -4px; }
+  .row:hover { background: var(--hover); }
+  .row .who { color: var(--text); flex: none; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .subj { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  .row .subj:hover { text-decoration: underline; }
+  .row .seen { flex: none; min-width: 24px; height: 19px; border: 1px solid var(--border-strong); border-radius: 6px; background: transparent; color: var(--text-sub); font-size: 11px; line-height: 1; padding: 0 5px; cursor: pointer; opacity: .55; transition: opacity .12s, color .12s, background .12s; }
+  .row:hover .seen { opacity: 1; border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .row .seen:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .row.done .who, .row.done .subj { color: var(--text-sub); text-decoration: line-through; }
+  .row.done .seen { opacity: 1; border-color: var(--accent); color: #fff; background: var(--accent); }
+
+  .foot { display: flex; align-items: center; gap: 6px; }
+  .foot .spring { flex: 1; }
+  .readall { border: 1px solid var(--border-strong); background: var(--accent-soft); color: var(--accent); border-radius: 8px; padding: 4px 11px; font-size: 12.5px; font-family: var(--font); cursor: pointer; }
+  .readall:hover { filter: brightness(.96); }
+  .later { border: 1px solid var(--border-strong); background: transparent; color: var(--text-mid); border-radius: 8px; padding: 4px 11px; font-size: 12.5px; font-family: var(--font); cursor: pointer; }
+  .later:hover { background: var(--hover); color: var(--text); }
+  .go { border: 1px solid var(--border-strong); background: transparent; color: var(--text-mid); border-radius: 8px; padding: 4px 13px; font-size: 12.5px; font-family: var(--font); cursor: pointer; }
+  .go:hover { background: var(--hover); color: var(--text); }
+
+  /* 稍后处理的时间菜单：从底栏往上一层层弹 */
+  .sn-menu { position: absolute; right: 12px; bottom: 46px; display: none; min-width: 128px; padding: 5px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border-strong); box-shadow: 0 10px 26px rgba(0, 0, 0, .22); }
+  .sn-menu.on { display: block; }
+  .sn-menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; color: var(--text); font-family: var(--font); font-size: 12.5px; padding: 7px 9px; border-radius: 7px; cursor: pointer; }
+  .sn-menu button:hover { background: var(--hover); }
+  .sn-menu .hint { padding: 3px 9px 5px; font-size: 10.5px; color: var(--text-sub); }
+  /* 待办到点的卡片只留标题、三行和「去看看」 */
+  .card.todo .readall, .card.todo .later, .card.todo .seen { display: none; }
+</style>
+</head>
+<body>
+<div class="card" id="card">
+  <div class="head">
+    <span class="logo"><img src="data:image/png;base64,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" alt="" draggable="false"></span>
+    <span class="dot"></span>
+    <span class="ttl" id="ttl">新邮件</span>
+    <button class="x" id="x" title="收起">✕</button>
+  </div>
+  <div class="codebar" id="codebar">
+    <span class="lb">验证码</span>
+    <span class="val" id="codeVal"></span>
+    <button class="cp" id="codeCopy">复制</button>
+  </div>
+  <div class="rows" id="rows"></div>
+  <div class="foot">
+    <button class="readall" id="readAll">全部已读</button>
+    <button class="later" id="later">稍后处理 ▾</button>
+    <span class="spring"></span>
+    <button class="go" id="go">去看看</button>
+  </div>
+  <div class="sn-menu" id="snMenu">
+    <div class="hint">到点再弹一次</div>
+    <button data-min="5">5 分钟</button>
+    <button data-min="30">30 分钟</button>
+    <button data-min="60">1 小时后</button>
+    <button data-min="180">3 小时后</button>
+    <button data-min="morning">明天 9:00</button>
+  </div>
+</div>
+<script>
+  // 这个窗口不加载主界面的 app.js，只调后端几个命令
+  const call = (cmd, args) => {
+    const t = window.__TAURI__;
+    if (t?.core?.invoke) return t.core.invoke(cmd, args || {});
+    return Promise.resolve();
+  };
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  let current = null;
+
+  // 后端算好主题偏好（light / dark / system），这里落到 body class 上
+  function applyTheme(pref, variant) {
+    const dark = pref === 'dark' || (pref !== 'light' && (window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false));
+    document.body.className = dark ? 'dark' : 'light';
+    const accents = {
+      classic: ['#2f6fed', '#e8f0ff', '#5b8cff', '#26344f'],
+      violet: ['#7c5cff', '#efeaff', '#9a80ff', '#2e2749'],
+      teal: ['#0f9d8a', '#e3f7f3', '#2bc0a8', '#163a35'],
+      amber: ['#e08b1f', '#fdf1e0', '#f0a63c', '#3b2c17'],
+      rose: ['#e0447a', '#fdeaf1', '#f06a98', '#3d1d2a'],
+    };
+    const a = accents[variant] || accents.classic;
+    const root = document.body.style;
+    root.setProperty('--accent', a[dark ? 2 : 0]);
+    root.setProperty('--accent-soft', a[dark ? 3 : 1]);
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* 走下面的兜底 */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  window.kmRender = (n) => {
+    if (!n) return;
+    current = n;
+    applyTheme(n.theme || 'system', n.variant || 'classic');
+    document.getElementById('ttl').textContent = n.title || `${n.count || 0} 封新邮件`;
+    document.getElementById('snMenu').classList.remove('on');
+    const isTodo = n.kind === 'todo';
+    document.getElementById('card').classList.toggle('todo', isTodo);
+
+    const items = (n.items || []).slice(0, 3);
+    // 有验证码就亮在最上面（取第一封带码的）
+    const hit = isTodo ? null : items.find((it) => it.code);
+    const bar = document.getElementById('codebar');
+    if (hit) {
+      document.getElementById('codeVal').textContent = hit.code;
+      document.getElementById('codeCopy').textContent = '复制';
+      bar.classList.add('on');
+    } else {
+      bar.classList.remove('on');
+    }
+
+    document.getElementById('rows').innerHTML = items.map((it) => `
+      <div class="row" data-id="${Number(it.id)}">
+        <span class="who">${esc(it.who)}</span>
+        <span class="subj">${esc(it.subject)}</span>
+        <button class="seen" title="标为已读">✓</button>
+      </div>`).join('');
+    document.getElementById('go').textContent = isTodo
+      ? '去看看待办'
+      : (n.count > 3 ? `看全部 ${n.count} 封` : '去看看');
+  };
+
+  // 把一行标记成「已读」：变灰划线、对勾点亮
+  function markDone(row) {
+    row.classList.add('done');
+    const b = row.querySelector('.seen');
+    if (b) {
+      b.textContent = '✓';
+      b.title = '已读';
+    }
+  }
+
+  // 点发件人/主题：让主窗口打开这封
+  document.getElementById('rows').addEventListener('click', (e) => {
+    const row = e.target.closest('.row');
+    if (!row) return;
+    if (e.target.closest('.seen')) {
+      // 标为已读：只动这一封，行变灰带划线，主界面那边跟着刷新
+      if (row.classList.contains('done')) return;
+      markDone(row);
+      call('toast_seen', { ids: [Number(row.dataset.id)] });
+      setTimeout(() => {
+        const left = [...document.querySelectorAll('#rows .row')].filter((r) => !r.classList.contains('done'));
+        if (!left.length) call('toast_hide');
+      }, 700);
+      return;
+    }
+    call('toast_open', { id: Number(row.dataset.id) });
+  });
+
+  // 底部「全部已读」：把这三封一起标掉，然后收起小窗
+  document.getElementById('readAll').addEventListener('click', () => {
+    const rows = [...document.querySelectorAll('#rows .row')].filter((r) => !r.classList.contains('done'));
+    if (!rows.length) {
+      call('toast_hide');
+      return;
+    }
+    rows.forEach(markDone);
+    call('toast_seen', { ids: rows.map((r) => Number(r.dataset.id)) });
+    setTimeout(() => call('toast_hide'), 650);
+  });
+
+  // 复制验证码
+  document.getElementById('codeCopy').addEventListener('click', async () => {
+    const code = document.getElementById('codeVal').textContent.trim();
+    if (!code) return;
+    const ok = await copyText(code);
+    const btn = document.getElementById('codeCopy');
+    btn.textContent = ok ? '已复制' : '复制失败';
+    setTimeout(() => { btn.textContent = '复制'; }, 1600);
+  });
+
+  // 稍后处理：展开时间菜单
+  document.getElementById('later').addEventListener('click', (e) => {
+    e.stopPropagation();
+    document.getElementById('snMenu').classList.toggle('on');
+  });
+  document.addEventListener('click', () => document.getElementById('snMenu').classList.remove('on'));
+
+  document.getElementById('snMenu').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-min]');
+    if (!btn) return;
+    const raw = btn.dataset.min;
+    let minutes = 30;
+    if (raw === 'morning') {
+      // 明天上午 9 点
+      const now = new Date();
+      const t = new Date(now);
+      t.setDate(t.getDate() + 1);
+      t.setHours(9, 0, 0, 0);
+      minutes = Math.max(1, Math.round((t - now) / 60000));
+    } else {
+      minutes = Number(raw) || 30;
+    }
+    document.getElementById('snMenu').classList.remove('on');
+    call('toast_snooze', { minutes });
+  });
+
+  document.getElementById('go').addEventListener('click', () => {
+    if (current && current.kind === 'todo') call('toast_open_todo');
+    else call('toast_open', { id: null });
+  });
+  document.getElementById('x').addEventListener('click', () => call('toast_hide'));
+
+  // 窗口是提前建好藏着的，页面 ready 时可能已经存了一条提示，自己取一次
+  call('toast_note').then((s) => {
+    if (!s) return;
+    try { window.kmRender(JSON.parse(s)); } catch { /* 内容不对就不画 */ }
+  });
+</script>
+</body>
+</html>
+

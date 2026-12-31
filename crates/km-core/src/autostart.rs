@@ -5,7 +5,9 @@
 /// HKCU 下的 Run 键
 pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// 值名（跟 exe 名对上，方便用户在注册表里认出来）
-pub const VALUE_NAME: &str = "KikiMail-RS";
+pub const VALUE_NAME: &str = "KikiMail";
+/// 转正改名前的旧值名：读到就顺手清掉，免得注册表里挂着两条自启
+pub const LEGACY_VALUE_NAME: &str = "KikiMail-RS";
 
 /// 打开 / 关掉开机自启。`exe` 传当前 exe 的绝对路径。
 #[cfg(windows)]
@@ -16,6 +18,8 @@ pub fn set_enabled(on: bool, exe: &str) -> std::result::Result<(), String> {
     let key = hkcu
         .open_subkey_with_flags(RUN_KEY, KEY_SET_VALUE)
         .map_err(|e| format!("打不开 Run 键：{e}"))?;
+    // 老名字那条自启不管开还是关都先删掉：改名后它指向的还是旧 exe
+    let _ = key.delete_value(LEGACY_VALUE_NAME);
     if on {
         let cmd = format!("\"{exe}\"");
         key.set_value(VALUE_NAME, &cmd)
@@ -35,7 +39,8 @@ pub fn is_enabled() -> bool {
     use winreg::enums::HKEY_CURRENT_USER;
     let hkcu = winreg::RegKey::predef(HKEY_CURRENT_USER);
     match hkcu.open_subkey(RUN_KEY) {
-        Ok(k) => k.get_value::<String, _>(VALUE_NAME).is_ok(),
+        Ok(k) => k.get_value::<String, _>(VALUE_NAME).is_ok()
+            || k.get_value::<String, _>(LEGACY_VALUE_NAME).is_ok(),
         Err(_) => false,
     }
 }

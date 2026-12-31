@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "toast",
+  "description": "桌面右下角的新邮件小窗：只调两件事（打开某封邮件 / 收起自己），不碰系统能力",
+  "windows": ["km-toast"],
+  "permissions": [
+    "core:default"
+  ]
+}

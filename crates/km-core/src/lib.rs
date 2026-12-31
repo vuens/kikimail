@@ -24,6 +24,7 @@ pub mod eml;
 pub mod error;
 pub mod folders;
 pub mod imap;
+pub mod mailto;
 pub mod mime;
 pub mod model;
 pub mod notify;
@@ -49,17 +50,40 @@ pub use rusqlite;
 
 use std::path::PathBuf;
 
-/// 数据目录：`KIKIMAIL_RS_HOME` → `%APPDATA%\KikiMail-RS`
+/// 数据目录：`KIKIMAIL_HOME` → `%APPDATA%\KikiMail`
 ///
-/// 刻意跟 Python 版（`%LOCALAPPDATA%\KikiMail`）分开，两版并存时互不干扰。
+/// 早期 RS 版叫 `KikiMail-RS`，目录也是 `%APPDATA%\KikiMail-RS`；转正改名后统一叫
+/// `KikiMail`，第一次启动时把旧目录整个搬过来，账号 / 邮件 / 设置都不用重新配。
+/// （Python 老版用的是 `%LOCALAPPDATA%\KikiMail`，跟这里不冲突。）
 pub fn home_dir() -> PathBuf {
-    if let Ok(v) = std::env::var("KIKIMAIL_RS_HOME") {
+    if let Ok(v) = std::env::var("KIKIMAIL_HOME").or_else(|_| std::env::var("KIKIMAIL_RS_HOME")) {
         if !v.trim().is_empty() {
             return PathBuf::from(v);
         }
     }
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("KikiMail-RS")
+    let new = PathBuf::from(&base).join("KikiMail");
+    let old = PathBuf::from(&base).join("KikiMail-RS");
+    if old.is_dir() && !new.join("mail.db").exists() {
+        let _ = copy_dir(&old, &new);
+    }
+    new
+}
+
+/// 递归复制目录（已存在的同名文件不覆盖）。只用来做旧数据目录的一次性搬家。
+fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let p = e.path();
+        let t = dst.join(e.file_name());
+        if p.is_dir() {
+            copy_dir(&p, &t)?;
+        } else if !t.exists() {
+            let _ = std::fs::copy(&p, &t);
+        }
+    }
+    Ok(())
 }
 
 pub fn db_path() -> PathBuf {

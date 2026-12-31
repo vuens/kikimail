@@ -304,12 +304,11 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
 .logo {
   width: 28px; height: 28px;
   border-radius: 8px;
-  background: var(--accent);
-  color: #fff;
-  font-weight: 700;
-  display: grid;
-  place-items: center;
+  background: transparent;
+  display: block;
+  flex: none;
 }
+.logo img { width: 100%; height: 100%; display: block; border-radius: 8px; }
 
 .brandtext { display: flex; align-items: center; height: 28px; line-height: 1; }
 .brandtext b { font-size: 15px; }
@@ -340,27 +339,53 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 10px;
+  /* 右端留出 22px 给行尾那个小三角（它绝对定位、不占布局），
+     这样每一行的未读胶囊都贴同一条右边线，不会因为有没有箭头而一高一低 */
+  padding: 9px 22px 9px 10px;
   border-radius: 8px;
   color: var(--text-mid);
   text-align: left;
   width: 100%;
+  position: relative;
 }
 /* 树顶那两行（常用收件箱 / 所有邮箱）：名字占满中间，右端放未读数和展开箭头 */
 .qrow .qlabel { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qrow .treecaret { flex: none; color: var(--text-sub); font-size: 11px; width: 12px; text-align: center; }
-.qrow .caret { color: var(--text-sub); margin-right: 2px; }
+/* 行尾箭头绝对定位，不参与 flex 布局：位置固定，右侧胶囊的右边缘就统一了 */
+.qrow .caret { position: absolute; right: 10px; top: 50%; margin: -4px 0 0 0; color: var(--text-sub); }
+.qrow .caret.open { margin-top: -5px; }
 /* 「所有邮箱」展开后的二级视图行：比分组标题再往里缩一格 */
 .qrow.qsub { padding-left: 30px; font-weight: 500; }
 .qrow.qsub.on { font-weight: 600; }
 /* 二级视图行尾的展开箭头：点了把各邮箱的细分铺出来（普通版那条三角） */
-.qrow.qsub .caret { flex: none; margin: 0 0 0 2px; }
+.qrow.qsub .caret { margin: -4px 0 0 0; }
+.qrow.qsub .caret.open { margin-top: -5px; }
 /* 三级：某个视图下「各邮箱各几封」。再往里缩一格，字号小一号，颜色浅一档 */
 .qrow.qacc { padding-left: 44px; font-size: 12px; color: var(--text-sub); }
 .qrow.qacc.on { color: var(--text); font-weight: 600; background: var(--sel, var(--hover)); }
 .qrow.qacc .qdot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
 .qrow.qacc em { font-style: normal; color: var(--text-sub); font-size: 11px; }
 .qrow:hover { background: var(--hover); color: var(--text); }
+/* 未读数字统一红圈：常用收件箱、所有未读、各邮箱未读、文件夹行未读全都同一颗胶囊
+   （红底白字、17px 高），侧栏里不再出现「淡蓝小字」和「红胶囊」两种未读写法 */
+.qrow em.unreadbadge,
+.folder .n.unreadbadge {
+  margin-left: auto;
+  flex: none;
+  min-width: 17px;
+  height: 17px;
+  box-sizing: border-box;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: #e5484d;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
 /* 快捷视图前面的线条图标（内联 SVG，跟着文字颜色走） */
 .qrow .qico { flex: none; width: 15px; height: 15px; display: inline-flex; color: var(--text-sub); }
 .qrow .qico svg { width: 15px; height: 15px; }
@@ -445,6 +470,23 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
 .acc .mail { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .acc .caret { color: var(--text-sub); }
 .acc .n { flex: none; font-size: 11px; font-weight: 600; color: var(--accent); }
+/* 账号行右端的未读角标：红底白字小胶囊，未读为 0 时不渲染，
+   和文件夹行那个淡蓝数字区分开，一眼能看出哪个邮箱有未读 */
+.acc .accbadge {
+  flex: none;
+  min-width: 17px;
+  height: 17px;
+  box-sizing: border-box;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: #e5484d;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
 /* 普通版那个 ⋯ 是一直露着的，不用悬停才出现 */
 .acc .accmore { flex: none; color: var(--text-sub); padding: 0 2px; border-radius: 4px; }
 .acc .accmore:hover { color: var(--text); background: var(--border); }
@@ -628,12 +670,16 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
 .lines { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 
 .l1, .l2 { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.l1 .from { font-weight: 600; flex: none; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 已读的发件人走常规字重（跟普通版一致），未读才 700——不然 600 和 700 差太小，
+   深色底上几乎看不出来，用户根本分不清哪封没读 */
+.l1 .from { font-weight: 400; flex: none; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .l1 .subj { color: var(--text-mid); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .l2 .snip { color: var(--text-sub); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .l2 .acct, .l2 .date { color: var(--text-sub); font-size: 11px; flex: none; }
 .l1 .date { color: var(--text-sub); font-size: 11px; flex: none; margin-left: 6px; }
 .l1 .tag { color: var(--accent); font-size: 11.5px; flex: none; }
+/* 已标星标的：日期前面的红心 */
+.l1 .flagheart { color: var(--danger); font-size: 18px; line-height: 1; flex: none; margin-left: 2px; }
 
 /* 聚合组的「篇数」：灰底、放在日期左边，别用蓝色——那颜色容易被当成未读数 */
 .badge {
@@ -663,8 +709,11 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
 }
 .clip { color: var(--text-sub); font-size: 11px; }
 
+/* 未读 / 已读在中栏一眼分开：未读整条用粗体（发件人和主题都 700），
+   已读是正文字重 + 弱化颜色，滚列表时不用逐个去看日期 */
 .row.unread .from, .row.unread .subj, .row.unread .snip { color: var(--text); }
-.row.unread .from { font-weight: 700; }
+.row.unread .from, .row.unread .subj { font-weight: 700; }
+.row.unread .date { color: var(--accent); }
 
 .empty { color: var(--text-sub); padding: 24px; text-align: center; }
 
@@ -699,6 +748,9 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
 }
 .actions button.ico.tiny { font-size: 10px; font-weight: 600; letter-spacing: .2px; }
 .actions button.ico.on { color: var(--accent); background: var(--accent-soft, rgba(88,128,255,.16)); }
+/* 星标那颗心：标上的红，没标的是空心灰（不跟着强调色走）；比其他图标大 1.5 倍 */
+.actions button.ico.heart { font-size: 22px; line-height: 1; }
+.actions button.ico.heart.on { color: var(--danger); }
 
 .rule { border: 0; border-top: 1px solid var(--border); margin: 8px 0 0; }
 
@@ -1048,8 +1100,71 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
 .codepop .cfoot2 { display: flex; gap: 8px; margin-top: 10px; }
 .codepop .cfoot2 button { flex: 1; border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 0; }
 
-/* 链接检测结果：一条横向小标签，颜色区分轻重 */
-.linkbar { flex-wrap: wrap; }
+/* 确认框：替代 window.confirm 的原生灰框，半透明遮罩 + 跟主题一致的卡片 */
+.askmask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, .35);
+}
+.askbox {
+  width: 420px;
+  max-width: calc(100vw - 60px);
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, .35);
+  padding: 16px 18px 14px;
+}
+.askbox .ahead { display: flex; align-items: center; gap: 9px; font-size: 14px; }
+.askbox .ahead b { color: var(--text); font-weight: 600; }
+.askbox .aicon {
+  width: 22px; height: 22px; border-radius: 50%; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  font: 700 13px/1 var(--font);
+  color: #fff; background: var(--danger, #d64545);
+}
+.askbox .abody { margin: 10px 0 14px; font-size: 13px; line-height: 1.7; color: var(--text-sub); white-space: pre-wrap; }
+.askbox .afoot { display: flex; justify-content: flex-end; gap: 8px; }
+.askbox .afoot button { min-width: 78px; }
+
+/* 新邮件卡片：跟验证码气泡同一个位置、同一套配色，只是宽一点、能列三行发件人 */
+.mailpop {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  width: 340px;
+  z-index: 41;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .28);
+  padding: 11px 14px 10px;
+}
+/* 验证码卡片弹出来时，新邮件卡片往上让一格，两张不叠在一起 */
+.mailpop.above { bottom: 178px; }
+.mailpop .mtitle { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-mid); }
+.mailpop .mtitle b { color: var(--text); font-weight: 600; }
+.mailpop .mdot {
+  width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft, rgba(88, 128, 255, .18));
+}
+.mailpop .mrows { margin: 8px 0 2px; display: flex; flex-direction: column; gap: 5px; }
+.mailpop .mrow {
+  display: flex; gap: 8px; align-items: baseline;
+  font-size: 12.5px; color: var(--text-sub);
+  cursor: pointer; border-radius: 6px; padding: 2px 4px; margin: 0 -4px;
+}
+.mailpop .mrow:hover { background: var(--hover, rgba(127, 127, 127, .12)); }
+.mailpop .mrow .who { color: var(--text); flex: none; max-width: 108px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mailpop .mrow .subj { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mailpop .mfoot { display: flex; justify-content: flex-end; margin-top: 6px; }
+.mailpop .mfoot button { border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px 14px; font-size: 12.5px; }
+
+/* 链接检测结果：一条横向小标签，颜色区分轻重 */.linkbar { flex-wrap: wrap; }
 .linkbar .lnk {
   padding: 2px 9px;
   border-radius: 999px;
@@ -1159,22 +1274,7 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
 .acc.dropbefore { box-shadow: inset 0 2px 0 var(--accent); }
 .acc.dropafter { box-shadow: inset 0 -2px 0 var(--accent); }
 
-/* 侧栏 Logo 上的 RS 角标：和 exe/托盘图标一个意思，一眼看出这是 RS版 */
-.logo { position: relative; }
-.logo i {
-  position: absolute;
-  right: -5px;
-  bottom: -4px;
-  padding: 1px 3px;
-  border-radius: 4px;
-  background: #121a2a;
-  color: #fff;
-  font-style: normal;
-  font-size: 8px;
-  font-weight: 700;
-  line-height: 1.1;
-  letter-spacing: .2px;
-}
+
 
 /* ------------------------------------------------------- 窗口外壳 + 顶部条 */
 /* 无系统标题栏：整个窗口就是一个大圆角卡片，圆角由这里画（窗口本身透明） */
@@ -1329,14 +1429,13 @@ body { background: transparent; }
 
 /* ===== 普通版风格对话框：图标标题栏 + 标签/控件两列 + 底部按钮 ===== */
 .dlgico {
-  display: grid;
-  place-items: center;
+  display: block;
   width: 22px;
   height: 22px;
-  border-radius: 6px;
-  background: var(--accent);
-  color: #fff;
-  font-size: 12px;
+  border-radius: 0;
+  background: transparent url("data:image/png;base64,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") center/contain no-repeat;
+  color: transparent;
+  font-size: 0;
   flex: none;
 }
 .grow { flex: 1 1 auto; }
@@ -1715,10 +1814,16 @@ body { background: transparent; }
   line-height: 1.45;
   word-break: break-all;
 }
+/* 「我的文件夹 / 标签」空组时那一行灰字提示（跟普通版的空组提示对齐） */
+.foldhint-t {
+  flex: 1; font-size: 12px; line-height: 20px;
+  color: var(--text-sub);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .folderrow .fcaret {
   width: 14px; flex: 0 0 14px;
-  font-size: 9px; text-align: center;
-  color: var(--text-sub); cursor: pointer; user-select: none;
+  font-size: 11px; text-align: center;
+  color: var(--text-mid); cursor: pointer; user-select: none;
 }
 .folderrow .fcaret.blank { cursor: default; }
 /* 注意：占位三角不能叫 .ghost —— 那个类在对话框里是「灰底小按钮」，
@@ -1733,6 +1838,18 @@ body { background: transparent; }
 }
 .folderrow .folder:hover { background: var(--hover); }
 .folderrow .folder.on { background: var(--sel, rgba(88,128,255,.16)); }
+/* 行首图标（收件箱 / 草稿箱 / 已发送…）：跟文字同色的细线小图标，别抢名字 */
+.folderrow .fico {
+  width: 16px; flex: 0 0 16px; height: 16px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--text-sub);
+}
+.folderrow .fico svg { width: 15px; height: 15px; display: block; }
+.folderrow .folder.on .fico { color: var(--accent); }
+/* 「我的文件夹」「标签」两个分组行：字重不加粗，颜色跟普通版一致（用正文色，
+   别调淡——两版侧栏摆一起看才不会是两种深浅） */
+.folderrow.grprow .grpbtn { color: var(--text); font-weight: 400; }
+.folderrow .folder.lbtag { color: var(--text-sub); }
 
 /* 写邮件：普通版是「发件人 | 收件人」「抄送 | 主题」两行两列 */
 .crow2 { display: grid; grid-template-columns: minmax(0, 0.56fr) minmax(0, 1fr); gap: 10px 14px; padding: 2px 14px 0; }
@@ -1743,13 +1860,18 @@ body { background: transparent; }
 #compose .signtools .ghost.wide { flex: 1 1 auto !important; margin-left: 6px; text-align: center; min-width: 0; }
 
 /* 快捷键与搜索语法 / 关于：按普通版 QDialog 的形态 */
-.cwin.scwin { width: min(620px, calc(100vw - 40px)); height: min(680px, calc(100vh - 30px)); }
-.schint { color: var(--text-mid); font-size: 13px; padding: 10px 2px 6px; }
+/* 快捷键改成两列排，窗口高度按内容走，12 条一屏放得下就不用滚动条 */
+.cwin.scwin { width: min(900px, calc(100vw - 40px)); height: auto; max-height: calc(100vh - 30px); }
+.scwin .setbody { max-height: calc(100vh - 120px); overflow: auto; }
+.schint { color: var(--text-mid); font-size: 13px; padding: 8px 2px 5px; }
 .sctable { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .scthead { display: grid; grid-template-columns: 200px minmax(0, 1fr); background: var(--panel-alt); }
-.scthead > span { padding: 8px 12px; font-size: 12.5px; color: var(--text-mid); font-weight: 600; }
+.scthead > span { padding: 7px 12px; font-size: 12.5px; color: var(--text-mid); font-weight: 600; }
 .sctable .scrow { display: grid; grid-template-columns: 200px minmax(0, 1fr); border-top: 1px solid var(--border); }
-.sctable .scrow > * { padding: 7px 12px; font-size: 13px; }
+.sctable .scrow > * { padding: 5px 12px; font-size: 13px; }
+#scKeyList { display: grid; grid-template-columns: 1fr 1fr; column-gap: 14px; }
+#scKeyList .scrow { grid-template-columns: 110px minmax(0, 1fr); }
+#scKeys .scthead { display: none; }
 .sctable .scrow code { color: var(--text); font-family: inherit; }
 .scact { color: var(--text-mid); }
 .scell { color: var(--text); border-radius: 5px; cursor: text; }

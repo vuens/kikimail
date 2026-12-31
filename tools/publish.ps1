@@ -1,9 +1,9 @@
-# KikiMail-RS 发布脚本：提版 → 编译 → 打包 → 双推 → 打 tag → 建 Release
+# KikiMail 发布脚本：提版 → 编译 → 打包 → 双推 → 打 tag → 建 Release
 #
 # 用法（在仓库根目录执行）：
 #   pwsh tools\publish.ps1 -Version 1.0.1 -Message "1.0.1: 修 xxx"
 # 可选：
-#   -SkipBuild      复用已有的 target\release\kikimail-rs.exe
+#   -SkipBuild      复用已有的 target\release\KikiMail.exe
 #   -SkipRelease    只推代码和 tag，不建 Release
 #   -DryRun         只打印将要做的事，不改文件不推送
 #
@@ -23,13 +23,13 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
 
-$ghRepo = 'vuens/kikimail-rs'
-$gtRepo = 'vuens/kikimail-rs'
+$ghRepo = 'vuens/kikimail'
+$gtRepo = 'vuens/kikimail'
 $tag = "v$Version"
-$exe = Join-Path $root 'target\release\kikimail-rs.exe'
-$packDir = Join-Path $root "dist\KikiMail-RS-$Version-win64"
-$zipVer = Join-Path $root "dist\KikiMail-RS-$Version-win64.zip"
-$zipLatest = Join-Path $root 'dist\KikiMail-RS-win64.zip'
+$exe = Join-Path $root 'target\release\KikiMail.exe'
+$packDir = Join-Path $root "dist\KikiMail-$Version-win64"
+$zipVer = Join-Path $root "dist\KikiMail-$Version-win64.zip"
+$zipLatest = Join-Path $root 'dist\KikiMail-win64.zip'
 
 function Say($m) { Write-Host "== $m" }
 
@@ -52,7 +52,7 @@ if (-not $DryRun) {
 # 2. 编译（exe 被占用会失败，先停掉正在跑的实例）
 if (-not $SkipBuild) {
     Say '编译 release'
-    Get-Process kikimail-rs -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process KikiMail -ErrorAction SilentlyContinue | Stop-Process -Force
     if ($DryRun) { Write-Host '  (dry-run) cargo build --release -p kikimail-rs' }
     else {
         cargo build --release -p kikimail-rs
@@ -66,11 +66,11 @@ Say '打包'
 if (-not $DryRun) {
     Remove-Item -LiteralPath $packDir -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path $packDir | Out-Null
-    Copy-Item -LiteralPath $exe -Destination (Join-Path $packDir 'KikiMail-RS.exe')
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $packDir 'KikiMail.exe')
     $readme = @"
 KikiMail 奇奇邮 · RS版 $Version
 
-双击 KikiMail-RS.exe 直接运行，无需安装（Win10/11 自带 WebView2）。
+双击 KikiMail.exe 直接运行，无需安装（Win10/11 自带 WebView2）。
 
 第一次用
   点左下角「+ 账户」添加邮箱：
@@ -81,7 +81,7 @@ KikiMail 奇奇邮 · RS版 $Version
   IMAP / SMTP 服务器留空会自动按域名推断。
 
 数据在哪
-  %APPDATA%\KikiMail-RS\ 下（想换位置：设环境变量 KIKIMAIL_RS_HOME）。
+  %APPDATA%\KikiMail\ 下（想换位置：设环境变量 KIKIMAIL_HOME）。
   同机可以和别的邮箱客户端并存，互不影响。
 
 快捷键（设置 → 快捷键 里每条都能改，两列一屏、不用滚动）
@@ -128,7 +128,7 @@ else {
 # 5. 建 Release（两端各含带版本号的正身 + 不带版本号的 latest 副本）
 if (-not $SkipRelease -and -not $DryRun) {
     Say "建 Release $tag"
-    $notes = "$Message`n`n包内含 KikiMail-RS.exe（双击即用，Win10/11 自带 WebView2）与 说明.txt。数据在 %APPDATA%\KikiMail-RS\。"
+    $notes = "$Message`n`n包内含 KikiMail.exe（双击即用，Win10/11 自带 WebView2）与 说明.txt。数据在 %APPDATA%\KikiMail\。"
     $ghHeaders = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; 'User-Agent' = 'vuens'; Accept = 'application/vnd.github+json' }
     $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$ghRepo/releases" -Headers $ghHeaders `
         -Body (@{ tag_name = $tag; name = $tag; body = $notes; target_commitish = 'main' } | ConvertTo-Json) -ContentType 'application/json'

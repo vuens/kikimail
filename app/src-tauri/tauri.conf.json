@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "KikiMail-RS",
-  "version": "1.3.17",
-  "identifier": "com.vuens.kikimail.rs",
+  "productName": "KikiMail",
+  "version": "1.4.0",
+  "identifier": "com.vuens.kikimail",
   "build": {
     "frontendDist": "../"
   },
@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "奇奇邮 KikiMail · RS版",
+        "title": "奇奇邮 KikiMail",
         "width": 1600,
         "height": 1000,
         "minWidth": 940,
