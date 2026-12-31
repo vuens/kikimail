@@ -2,7 +2,7 @@
 
 Rust + Tauri 2 写的 Windows 邮件客户端：多账户聚合收件箱、本地过滤规则、聚合二级列表、稍后处理与待办、正文翻译与朗读、云附件（WebDAV）与自动备份。
 
-> **版本说明（2026-12-31）**：仓库根目录这版（Rust + Tauri 2）就是**正式版**，原来名字里的「RS」标记已经全部去掉——程序名、窗口标题、托盘提示、图标都只叫 KikiMail。
+> **版本说明（2026-12-31）**：仓库根目录这版（Rust + Tauri 2）就是**正式版**，程序名、窗口标题、托盘提示、图标统一只叫 KikiMail。
 > 早期的 Python / PyQt6 版源码归档在 [`kikimail-py/`](kikimail-py/)，只作参考、**不再更新**；它的完整提交历史保留在分支 `archive-py` 上。
 
 - **后端全是 Rust**：账号、SQLite、MIME、IMAP、SMTP、WebDAV、OAuth、翻译、规则引擎都在一个可单独测试的 crate（`km-core`）里
@@ -10,7 +10,7 @@ Rust + Tauri 2 写的 Windows 邮件客户端：多账户聚合收件箱、本�
 - **成品单 exe 约 18 MB**：不捆 Node、不捆 Chromium，复用系统 WebView2（Win10/11 自带）
 - **数据只在你自己手里**：库和附件都在本机，没有后端服务；账号密码用 Windows DPAPI 加密落库
 
-![主界面（明亮）](docs/screenshots/rs-main.png)
+![主界面（明亮）](docs/screenshots/main.png)
 
 ## 下载与安装
 
@@ -27,17 +27,17 @@ Rust + Tauri 2 写的 Windows 邮件客户端：多账户聚合收件箱、本�
 
 | 主界面（暗黑） | 聚合二级列表 |
 | --- | --- |
-| ![暗黑主界面](docs/screenshots/rs-main-dark.png) | ![聚合二级列表](docs/screenshots/rs-group.png) |
+| ![暗黑主界面](docs/screenshots/main-dark.png) | ![聚合二级列表](docs/screenshots/group.png) |
 
 读信页标题下面第一行是常用动作（回复、转发、标为已读、稍后处理、待办、备注…、其他），后面跟一排图标钮；「其他 ▾」里是不常用的那些：
 
-![其他菜单](docs/screenshots/rs-other.png)
+![其他菜单](docs/screenshots/other.png)
 
 | 系统设置 | 快捷键（两列，一屏不用滚动） |
 | --- | --- |
-| ![系统设置](docs/screenshots/rs-settings.png) | ![快捷键](docs/screenshots/rs-shortcuts.png) |
+| ![系统设置](docs/screenshots/settings.png) | ![快捷键](docs/screenshots/shortcuts.png) |
 
-![写邮件](docs/screenshots/rs-compose.png)
+![写邮件](docs/screenshots/compose.png)
 
 ## 功能
 
@@ -134,8 +134,8 @@ cargo test -p km-core
 `tools\publish.ps1` 一条命令跑完：提版本号（`Cargo.toml` / `tauri.conf.json` / 界面那行小字）→ 编译 → 打包（exe + 说明）→ 推 GitHub 与 Gitee 同一 commit → 打 tag → 两端建 Release（带版本号的正身 + 不带版本号的 latest 副本）。
 
 ```powershell
-pwsh tools\publish.ps1 -Version 1.3.17 -Message "1.3.17: 读信页动作条重排 + 快捷键两列" 
-pwsh tools\publish.ps1 -Version 1.3.17 -Message "..." -DryRun     # 只演练
+pwsh tools\publish.ps1 -Version 1.4.0 -Message "1.4.0: 正式版转正" 
+pwsh tools\publish.ps1 -Version 1.4.1 -Message "..." -DryRun     # 只演练
 ```
 
 凭据只读用户级环境变量 `GITHUB_TOKEN` / `GITEE_USER` / `GITEE_TOKEN`，令牌不会出现在命令行、remote URL 或仓库文件里。发布完按惯例清理老 Release（GitHub 留 6 个、Gitee 留 4 个，latest 副本只挂最新那版）。
