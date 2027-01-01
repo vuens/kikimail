@@ -1132,6 +1132,18 @@ async fn translate_mail(app: tauri::AppHandle, id: i64, lang: Option<String>) ->
 /// 同一封邮件会同时出现在多个视图里，按视图收会互相搬走。
 #[tauri::command]
 async fn sync_all(app: tauri::AppHandle) -> Result<String, String> {
+    sync_impl(app, false).await
+}
+
+/// 只收「★ 设为常用」那几个账户的收件箱：给「常用收件箱」单独设的短间隔用。
+#[tauri::command]
+async fn sync_quick(app: tauri::AppHandle) -> Result<String, String> {
+    sync_impl(app, true).await
+}
+
+/// 定时收信的公共实现。`pinned_inbox_only` 为 true 时只收常用账户的 inbox，
+/// 为 false 时收全部账户的六类角色文件夹（原来 sync_all 的行为）。
+async fn sync_impl(app: tauri::AppHandle, pinned_inbox_only: bool) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         const ROLES: [&str; 6] = ["inbox", "sent", "drafts", "junk", "trash", "archive"];
         // 上一轮还没收完（大邮箱一次要一分多钟）：这一轮直接跳过，别叠并发连接
@@ -1141,15 +1153,25 @@ async fn sync_all(app: tauri::AppHandle) -> Result<String, String> {
         };
         let conn = km_core::open_db().map_err(|e| e.to_string())?;
         let folders = db::folders_all(&conn).map_err(|e| e.to_string())?;
+        // 常用收件箱模式：先取 ★ 设为常用的账户 id
+        let pinned = if pinned_inbox_only {
+            db::pinned_accounts(&conn).map_err(|e| e.to_string())?
+        } else {
+            Vec::new()
+        };
         drop(conn);
 
         let jobs: Vec<(i64, i64, String)> = folders
             .into_iter()
             .filter(|f| ROLES.contains(&f.role.as_str()))
             .filter(|f| !f.name.starts_with("[Gmail]") && !f.name.starts_with("[Google Mail]"))
+            .filter(|f| !pinned_inbox_only || (pinned.contains(&f.account_id) && f.role == "inbox"))
             .map(|f| (f.account_id, f.id, f.name))
             .collect();
         if jobs.is_empty() {
+            if pinned_inbox_only {
+                return Ok("常用收件箱没有要收的：先把邮箱 ★ 设为常用，或本机还没开始收信".to_string());
+            }
             return Ok("没有可收取的文件夹".to_string());
         }
         let total_folders = jobs.len();
@@ -1222,7 +1244,10 @@ async fn sync_all(app: tauri::AppHandle) -> Result<String, String> {
                 let mut items: Vec<NoteItem> = latest.iter().take(3).map(note_item).collect();
                 attach_codes(&mut items, &hits);
                 let mut note = NewMailNote {
-                    title: format!("全部邮箱 · {inserted} 封新邮件"),
+                    title: format!(
+                        "{} · {inserted} 封新邮件",
+                        if pinned_inbox_only { "常用收件箱" } else { "全部邮箱" }
+                    ),
                     count: inserted,
                     show: false,
                     sound: show && get("notify_sound").as_deref() != Some("0"),
@@ -3407,6 +3432,7 @@ fn main() {
             mail,
             sync_folder,
             sync_all,
+            sync_quick,
             sync_full,
             toast_open,
             toast_hide,
@@ -3547,3 +3573,5 @@ fn main() {
 // build-touch 20261231p
 
 // build-touch 20261231q
+
+// build-touch 20270101a

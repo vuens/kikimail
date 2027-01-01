@@ -2105,6 +2105,7 @@ async function openSettings() {
   $('sNewFull').checked = s.new_account_full_sync !== '0';
   $('sSyncStart').checked = s.sync_on_start === '1';
   $('sSyncEvery').value = s.sync_every ?? '0';
+  $('sQuickSyncEvery').value = s.quick_sync_every ?? '0';
   $('sSyncPause').checked = s.sync_paused === '1';
   $('sCloseTray').checked = s.close_to_tray === '1';
   $('sRememberWin').checked = s.remember_win !== '0';
@@ -2168,6 +2169,7 @@ async function saveSettings() {
     new_account_full_sync: $('sNewFull').checked ? '1' : '0',
     sync_on_start: $('sSyncStart').checked ? '1' : '0',
     sync_every: ($('sSyncEvery').value.trim() || '0').replace(/[^\d]/g, '') || '0',
+    quick_sync_every: ($('sQuickSyncEvery').value.trim() || '0'),
     sync_paused: $('sSyncPause').checked ? '1' : '0',
     close_to_tray: $('sCloseTray').checked ? '1' : '0',
     remember_win: $('sRememberWin').checked ? '1' : '0',
@@ -2280,15 +2282,53 @@ async function openMailto(uri) {
   openCompose({ to: d.to || '', cc: d.cc || '', subject: d.subject || '', body: d.body || '', ...(cur ? { accountId: cur } : {}) });
 }
 
-/* 自动收信节拍器：间隔改成 0 或勾了「暂停」就不再自己收 */
+/* 自动收信节拍器：两条各自独立的节奏，用一个 15 秒的 tick 比时间戳
+   - 「自动收信间隔」sync_every：全部邮箱（六类角色文件夹）的节奏
+   - 「常用收件箱间隔」quick_sync_every：只收 ★ 设为常用的账户的收件箱，通常设得更短
+   哪一条设成 0 就表示这一条不自动收；勾了「暂停」则两条都停 */
 function scheduleAutoSync() {
   clearInterval(state.syncTimer);
   state.syncTimer = null;
   const s = state.settings ?? {};
   if (s.sync_paused === '1') return;
-  const mins = Number(s.sync_every ?? 0);
-  if (!mins || mins < 1) return;
-  state.syncTimer = setInterval(() => { syncAllFolders(true).catch(() => {}); }, Math.min(mins, 240) * 60000);
+  const globalMins = Number(s.sync_every ?? 0);
+  const quickMins = Number(s.quick_sync_every ?? 0);
+  if (!(globalMins > 0) && !(quickMins > 0)) return;
+  // 首次排程时把基准时间放在「现在」，免得一进程序就立刻收一轮
+  if (!state.lastAutoSync) state.lastAutoSync = Date.now();
+  if (!state.lastQuickSync) state.lastQuickSync = Date.now();
+  state.syncTimer = setInterval(() => {
+    const now = Date.now();
+    if (state.syncingAll) return;      // 上一轮还没回来，这一拍先跳过
+    if (quickMins > 0 && now - (state.lastQuickSync || 0) >= quickMins * 60000) {
+      state.lastQuickSync = now;
+      syncQuickFolders(true).catch(() => {});
+      return;
+    }
+    if (globalMins > 0 && now - (state.lastAutoSync || 0) >= Math.min(globalMins, 240) * 60000) {
+      state.lastAutoSync = now;
+      syncAllFolders(true).catch(() => {});
+    }
+  }, 15000);
+}
+
+/* 只收常用账户的收件箱（「常用收件箱间隔」那条节拍走这里） */
+async function syncQuickFolders(silent = true) {
+  if (!state.accounts?.length) return;
+  if (!state.accounts.some((a) => Number(a.pinned))) return;
+  if (state.syncingAll) return;
+  state.syncingAll = true;
+  try {
+    const r = await api('sync_quick');
+    await loadTree();
+    if (state.scope.id) await loadRows();
+    const sb = $('listSub');
+    if (sb && r) sb.textContent = r;
+  } catch (e) {
+    if (!silent) toast(`常用收件箱收取失败：${e}`);
+  } finally {
+    state.syncingAll = false;
+  }
 }
 
 /* 窗口大小/位置：记住就存进设置，下次启动按这个开 */
