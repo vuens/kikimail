@@ -178,7 +178,6 @@ body.reader-off .reader { border-left: 0; flex-basis: 0px; flex-grow: 0; opacity
 body.reader-off .listcol { flex-grow: 1; }
 body.reader-off #vsB { display: none; }
 body.reader-off #vsA { left: var(--sw, 262px); }
-body.reader-off .rhead { padding-right: 172px; }
 /* 收起右侧栏后列表列吃满右边，顶栏得给窗控 + 开合按钮腾出位置，
    否则「聚合：按发件人」会被最小化/关闭那三个按钮压住（用户指出的） */
 body.reader-off .topbar { padding-right: 156px; }
@@ -735,10 +734,10 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
 
 /* ---------------------------------------------------------------- 读信页 */
 /* 右侧留出窗控的位置：最小化/最大化/关闭现在浮在阅读区右上角 */
+/* 窗控只压在最上面那两行（标题、发件人），所以让位只给 h1/.meta；
+   .actions 在它们下面，不吃这块宽度——否则右侧明明空着一大片，长图/PDF 还会被挤到第二行 */
 .rhead { padding: 14px 18px 10px; }
-@media (min-width: 900px) {
-  .rhead { padding-right: 118px; }
-}
+.rhead > h1, .rhead > .meta { padding-right: 110px; }
 .rhead h1 {
   font-size: 16px;
   word-break: break-word;
