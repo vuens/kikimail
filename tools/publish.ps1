@@ -130,21 +130,25 @@ if ($hasApk -and -not $DryRun) { $assets += @($apkVer, $apkLatest) }
 Say '提交并推送两端'
 if ($DryRun) { Write-Host "  (dry-run) git commit -m `"$Message`" && push origin/gitee main + tag $tag" }
 else {
+    # 推送走带令牌的临时 URL：不写进 remote 配置，也不留在仓库里
+    $ghUrl = if ($env:GITHUB_TOKEN) { "https://x-access-token:$($env:GITHUB_TOKEN)@github.com/$ghRepo.git" } else { "https://github.com/$ghRepo.git" }
+    $gtUrl = if ($env:GITEE_TOKEN) { "https://$($env:GITEE_USER):$($env:GITEE_TOKEN)@gitee.com/$gtRepo.git" } else { "https://gitee.com/$gtRepo.git" }
+
     git add -A
-    git -c user.name=vuens -c user.email=user.b@example.com commit -q -m $Message
-    git push origin main
+    git -c user.name=vuens -c user.email=vuens@users.noreply.github.com commit -q -m $Message
+    git push $ghUrl main
     if ($LASTEXITCODE -ne 0) { throw 'GitHub 推送失败' }
-    git push gitee main
+    git push $gtUrl main
     if ($LASTEXITCODE -ne 0) { throw 'Gitee 推送失败' }
 
     git tag -f -a $tag -m "$Version" 2>$null
     if ($LASTEXITCODE -ne 0) { git tag -f $tag }
-    git push -f origin $tag
-    git push -f gitee $tag
+    git push -f $ghUrl $tag
+    git push -f $gtUrl $tag
 
-    $local = git rev-parse HEAD
-    $gh = (git ls-remote "https://vuens@github.com/$ghRepo.git" main) -split "`t" | Select-Object -First 1
-    $gt = (git ls-remote "https://gitee.com/$gtRepo.git" main) -split "`t" | Select-Object -First 1
+    $local = (git rev-parse HEAD).Trim()
+    $gh = (git ls-remote $ghUrl main) -split "`t" | Select-Object -First 1
+    $gt = (git ls-remote $gtUrl main) -split "`t" | Select-Object -First 1
     Say "sha local=$($local.Substring(0,7)) github=$($gh.Substring(0,7)) gitee=$($gt.Substring(0,7))"
     if ($local -ne $gh -or $local -ne $gt) { throw '两端 sha 对不上，排查后再重跑' }
 }
