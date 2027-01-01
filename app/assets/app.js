@@ -2377,12 +2377,16 @@ async function restoreWindowState() {
   try {
     const win = window.__TAURI__?.window?.getCurrentWindow?.();
     if (!win) return;
-    const { LogicalSize, LogicalPosition } = window.__TAURI__.window;
-    if (Number(w) > 600 && Number(h) > 400) {
-      await win.setSize?.(new LogicalSize(Number(w), Number(h)));
-    }
-    if (s.win_x !== undefined && s.win_y !== undefined) {
-      await win.setPosition?.(new LogicalPosition(Number(s.win_x), Number(s.win_y)));
+    // outerSize() 给的是物理像素，必须用 PhysicalSize 设回去 ——
+    // 以前当 LogicalSize/LogicalPosition 用，150% 缩放下会被放大 1.5 倍，窗口越开越大、越开越偏。
+    // 位置一律不恢复（窗口统一由 layout_panes 居中，恢复旧坐标会把它拖到屏幕外）；
+    // 宽度也不恢复（宽度由三栏宽度算出来），只沿用记忆里的高度，免得启动时窗口横向闪一下。
+    const { PhysicalSize } = window.__TAURI__.window;
+    const hh = Number(h);
+    if (hh > 600) {
+      const cur = await win.outerSize?.();
+      const cw = Number(cur?.width) > 400 ? Number(cur.width) : Number(w);
+      await win.setSize?.(new PhysicalSize(cw, hh));
     }
   } catch { /* 窗口 API 不可用就算了 */ }
 }
