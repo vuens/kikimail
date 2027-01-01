@@ -2704,6 +2704,33 @@ fn layout_panes(
             height.max(1.0) as u32,
         ))
         .map_err(|e| e.to_string())?;
+    // 光改尺寸不动位置，窗口要是本来靠屏幕右边/下边，右边就会长到屏幕外：
+    // 实测窗口在 x=1215 还往右长到 2520，右边界 3735 远超 2560 屏宽，大半看不见也点不到。
+    // 所以摆完尺寸把窗口整体收回到工作区内（左上角不动，越界就左移/上移）。
+    if let Ok(pos) = window.outer_position() {
+        let (px, py) = (pos.x as f64, pos.y as f64);
+        let scr_w = if scr_w > 0.0 { scr_w } else { target + 40.0 };
+        let scr_h = if scr_h > 0.0 { scr_h } else { height + 80.0 };
+        let mut nx = px;
+        let mut ny = py;
+        if nx + target > scr_w {
+            nx = (scr_w - target).max(0.0);
+        }
+        if ny + height > scr_h {
+            ny = (scr_h - height).max(0.0);
+        }
+        if nx < 0.0 {
+            nx = 0.0;
+        }
+        if ny < 0.0 {
+            ny = 0.0;
+        }
+        if (nx - px).abs() > 0.5 || (ny - py).abs() > 0.5 {
+            window
+                .set_position(tauri::PhysicalPosition::new(nx.round() as i32, ny.round() as i32))
+                .map_err(|e| e.to_string())?;
+        }
+    }
     Ok(want_rw)
 }
 
