@@ -4694,6 +4694,8 @@ function menuDefs() {
         sub('配色方案', VARIANTS.map(([v, label]) => [
           `${(state.settings?.theme_variant ?? 'classic') === v ? '✓ ' : ''}${label}`, () => setVariant(v),
         ])),
+        '-',
+        ['恢复默认窗口布局', () => resetWindowLayout()],
       ]),
       '-',
       ['刷新列表', async () => { await loadTree(); await loadRows(); toast('已刷新'); }, 'F9'],
@@ -5313,6 +5315,8 @@ function bind() {
     try { await api('set_settings', { values: { win_opacity: v } }); } catch (err) { toast(`透明度没存上：${err}`); }
   });
   $('sDavTest')?.addEventListener('click', testDav);
+  // 「恢复默认窗口布局」：拖乱了栏宽/窗口大小，一键回出厂
+  $('sResetLayout')?.addEventListener('click', () => { resetWindowLayout(); });
   // 默认邮件那行的「打开 Windows 默认应用设置」：Windows 不让程序静默改邮件默认，只能把人送过去
   $('sWinDefault')?.addEventListener('click', async () => {
     try {
@@ -5403,6 +5407,41 @@ async function setPaneOpen(open, force = false) {
       appEl.style.setProperty('--rw', `${Math.round(Math.max(0, rw))}px`);
     }
   } catch { /* 浏览器预览里没这个命令，忽略 */ }
+}
+
+/* 一键把窗口布局恢复默认：侧栏 262 + 中栏 1000（物理），右栏收起，窗口退回默认尺寸/位置。
+   设置里「窗口与外观 → 窗口布局」和菜单「外观风格 → 恢复默认窗口布局」都走这里。 */
+async function resetWindowLayout() {
+  try {
+    localStorage.removeItem('kmrs.cols2');
+    localStorage.removeItem('kmrs.cols');
+    localStorage.removeItem('kmrs.readerOff');
+    localStorage.removeItem('kmrs.sideOff');
+  } catch {}
+  // 左栏拉回来（品牌、侧栏底栏搬回原位只有 initSideCollapse 会做）
+  try { window.__kmSideOff?.(false); } catch {}
+  // 最大化 / 全屏状态下 set_size 不生效，先退回来
+  try {
+    const w = window.__TAURI__?.window?.getCurrentWindow?.();
+    if (w) {
+      if (await w.isMaximized?.()) await w.unmaximize?.();
+      if (await w.isFullscreen?.()) await w.setFullscreen?.(false);
+    }
+  } catch {}
+  setColWidths(COL_DEF);
+  document.body.classList.remove('reader-off');
+  await setPaneOpen(false, true);
+  // 顺手清掉「记住的窗口大小/位置」，不然下次启动又回到拖乱的那一份
+  try {
+    await api('set_settings', { values: { win_w: '', win_h: '', win_x: '', win_y: '' } });
+    if (state.settings) {
+      state.settings.win_w = '';
+      state.settings.win_h = '';
+      state.settings.win_x = '';
+      state.settings.win_y = '';
+    }
+  } catch { /* 存不上也不影响这次复位 */ }
+  toast(`窗口布局已恢复默认：侧栏 ${COL_DEF.sw} · 中栏 1000 · 右栏收起`);
 }
 
 function colWidths() {
@@ -6799,6 +6838,13 @@ function bindExtra() {
     try { window.dispatchEvent(new Event('resize')); } catch {}
   };
   syncSideTitle();
+  // 对外留个口子：「恢复默认窗口布局」要把左栏强行拉回来（品牌/底栏的搬移只有这里懂）
+  window.__kmSideOff = (off) => {
+    applySideOff(off);
+    try { localStorage.setItem('kmrs.sideOff', off ? '1' : '0'); } catch {}
+    syncSideTitle();
+    try { window.dispatchEvent(new Event('resize')); } catch {}
+  };
   document.querySelectorAll('.sidefoot .mico-side').forEach((el) => {
     el.addEventListener('click', (e) => { e.stopPropagation(); toggleSide(); });
   });
@@ -7024,6 +7070,7 @@ window.km = {
   stripRemoteImages,
   refreshStatus,
   state, api, showCode, openMail, selectRow, loadTree, loadRows, openSettings, scanLinks,
+  resetWindowLayout,
   openContextMenu, hideCtxMenu,
   // 这一批新加的：菜单、工具面板、多选
   menuDefs, showMenu, hideMenu, toast, curIds, renderList,
