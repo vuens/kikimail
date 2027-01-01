@@ -5,6 +5,7 @@
 > - GitHub [v1.4.87](https://github.com/vuens/kikimail/releases/tag/v1.4.87)：`KikiMail-1.4.87-win64.zip`（Windows 目录版，解开双击 `KikiMail.exe` 即用）、`KikiMail-1.4.79.apk`（安卓端最后一次构建）
 > - Gitee [v1.4.87](https://gitee.com/vuens/kikimail/releases/tag/v1.4.87)：`KikiMail-1.4.87-win64.zip.001` + `.002` 两个分卷，合并后解压
 > 完整提交历史保留在上游仓库的 `archive-py` 分支上。
+> 说明：本目录原先的界面截图已从仓库移除 —— 旧截图里带真实账户地址与邮件内容，属于隐私，不再保留；下面只留功能文字说明。
 
 把 Gmail、Outlook / Live、QQ、163、126、iCloud 等常见邮箱收进一个窗口：多账户聚合收件箱、本地过滤规则、稍后处理与待办、正文翻译，Windows 桌面版和安卓版都能用。
 
@@ -12,7 +13,7 @@
 - **安卓端**：纯 Java + 自绘 UI + SQLite，表结构与 Windows 端一致
 - **数据只在你自己手里**：邮件、账号、规则都存本机，没有后端、不经任何第三方服务器同步
 
-![Windows 主界面](docs/screenshots/windows-main.png)
+Windows 主界面
 
 > 现在的主力版本是同一个仓库根目录的 **Rust + Tauri 2 版**（正式版），代码与下载见仓库根目录与它的 Releases。
 
@@ -32,43 +33,43 @@
 
 | 读信页「其他 ▾」 | 聚合二级列表 |
 | --- | --- |
-| ![其他菜单](docs/screenshots/windows-other.png) | ![聚合二级列表](docs/screenshots/windows-group-list.png) |
+| 其他菜单 | 聚合二级列表 |
 
 | 深色主题 | 正文翻译（译文盖在原文位置上） |
 | --- | --- |
-| ![深色主题](docs/screenshots/windows-main-dark.png) | ![正文翻译](docs/screenshots/windows-translate.png) |
+| 深色主题 | 正文翻译 |
 
 | 写邮件 | 偏好设置 |
 | --- | --- |
-| ![写信](docs/screenshots/windows-compose.png) | ![偏好设置](docs/screenshots/windows-preferences.png) |
+| 写信 | 偏好设置 |
 
 | 邮箱设置（一个窗口管全部账户） | 深色版邮箱设置 |
 | --- | --- |
-| ![邮箱设置](docs/screenshots/windows-settings.png) | ![邮箱设置深色](docs/screenshots/windows-settings-dark.png) |
+| 邮箱设置 | 邮箱设置深色 |
 
 | 快捷键与搜索语法（两列） | 附件中心 |
 | --- | --- |
-| ![快捷键](docs/screenshots/windows-shortcuts.png) | ![附件中心](docs/screenshots/windows-attachments.png) |
+| 快捷键 | 附件中心 |
 
 | 过滤规则 | 规则包 |
 | --- | --- |
-| ![规则](docs/screenshots/windows-rules.png) | ![规则包](docs/screenshots/windows-rulepacks.png) |
+| 规则 | 规则包 |
 
 | 添加账户 | 授权应用设置 |
 | --- | --- |
-| ![账户](docs/screenshots/windows-account.png) | ![授权应用](docs/screenshots/windows-oauth-clients.png) |
+| 账户 | 授权应用 |
 
 | WebDAV 备份 | 外观风格 |
 | --- | --- |
-| ![WebDAV](docs/screenshots/windows-webdav.png) | ![外观风格](docs/screenshots/windows-theme.png) |
+| WebDAV | 外观风格 |
 
 | 托盘徽标 | 应用内提示（明亮 / 暗黑各一张） |
 | --- | --- |
-| ![托盘徽标](docs/screenshots/windows-tray-badge.png) | ![应用内提示](docs/screenshots/windows-toast.png) |
+| 托盘徽标 | 应用内提示 |
 
 验证码邮件会换成带复制按钮的卡片：
 
-![验证码提示](docs/screenshots/windows-toast-code.png)
+验证码提示
 
 ## 功能
 
@@ -94,7 +95,7 @@
 
 | 正文排版（明亮） | 正文排版（暗黑） |
 | --- | --- |
-| ![正文明亮](docs/screenshots/windows-body.png) | ![正文暗黑](docs/screenshots/windows-body-dark.png) |
+| 正文明亮 | 正文暗黑 |
 
 - **验证码一键复制**：收到验证码邮件时右下角卡片直接把码抠出来当标题（如「验证码 482913」），右边「复制 482913」按钮；卡片停留 15 秒。验证码只在内存里过一下，不落库、不上传。
 - **稍后处理 / 待办 / 备注**：一键推到 1 小时后、3 小时后、明天 9:00、下周一 9:00，期间只出现在侧栏「稍后处理」里，到点自动回收件箱并提示；待办可设时间并置顶；备注只在本机、侧栏单独一栏。
