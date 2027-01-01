@@ -1,13 +1,5 @@
 # 语言统计：仓库主体是 Rust + Tauri 2，只让 Rust 出现在 GitHub 的语言栏里。
-# linguist-vendored 等于告诉 GitHub「这些不是本项目自己写的主体代码」，不参与统计。
+# gitattributes 不支持 "dir/**" 这种 .gitignore 风格，所以用「默认全部排除 + 单独放行 Rust」两行搞定。
 
-# 归档的 Python / PyQt6 版（含安卓 Java、Qt 前端资源、native C 扩展）
-kikimail-py/** linguist-vendored
-
-# 界面层：HTML / CSS / JS 属于前端资源，跟着系统 WebView2 跑
-app/index.html linguist-vendored
-app/toast.html linguist-vendored
-app/assets/** linguist-vendored
-
-# 构建与发布脚本
-tools/** linguist-vendored
+* linguist-vendored
+*.rs -linguist-vendored
