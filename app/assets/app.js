@@ -1158,12 +1158,20 @@ async function loadTree() {
     });
     state.accLabels = map;
   } catch { state.accLabels = state.accLabels ?? {}; }
+  // 开局落在哪个视图：默认「常用收件箱」（跨账号，只算 ★ 设为常用的账户）。
+  // 一个常用账户都没设时它必然是空的，那就退回第一个账户的收件箱。
+  // 注意得在 renderSidebar 之前定下来，不然侧栏高亮和列表对不上。
+  const inbox = state.folders.find((f) => f.role === 'inbox') ?? state.folders[0];
+  if (!state.scope.id) {
+    const hasPinned = state.accounts.some((a) => Number(a.pinned));
+    state.scope = (hasPinned || !inbox)
+      ? { kind: 'view', id: 'inbox_all' }
+      : { kind: 'folder', id: Number(inbox.id) };
+  }
   renderSidebar();
   renderLabelBar().catch(() => {});
   refreshCats().catch(() => {});
   refreshStatus().catch(() => {});
-  const inbox = state.folders.find((f) => f.role === 'inbox') ?? state.folders[0];
-  if (inbox && !state.scope.id) state.scope = { kind: 'folder', id: Number(inbox.id) };
 }
 
 async function loadRows() {
