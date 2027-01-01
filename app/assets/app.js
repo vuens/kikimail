@@ -1201,13 +1201,18 @@ async function loadRows() {
   refreshStatus().catch(() => {});
   renderFilterChip();
   renderList();
-  // 注意别用 selectRow：聚合模式下它会顺手打开二级列表，
-  // 搜索/切文件夹时用户要的是「先看到列表」，不是被推进去。
   const first = currentRows()[0];
-  if (first && !state.current) {
-    state.current = first;
+  if (state.current && state.current.id && !currentRows().some((r) => Number(r.id) === Number(state.current.id))) {
+    // 换了文件夹 / 搜索后，原来选中的那封已经不在列表里了
+    state.current = null;
+  }
+  if (!state.current) {
+    // 不再自动选中第一封：一进收件箱就自动打开读信、顺手标已读，用户很反感。
+    // 没有选中项时右栏也收起来，默认只留「侧栏 + 中栏」两栏。
     renderList();
-    await openMail(first.id);
+    setPaneOpen(false);
+  } else {
+    renderList();
   }
 }
 
@@ -1455,6 +1460,7 @@ async function selectRow(row) {
   }
   state.current = row;
   renderList();
+  setPaneOpen(true);          // 点开一封才把右栏拉出来（窗口往右长，不挤中栏）
   await openMail(row.id);
 }
 
@@ -1475,8 +1481,7 @@ function openGroup(row) {
   state.group = { ids: row.ids.slice(), title: groupTitle(row), oldFirst: false, rowId: row.id };
   renderList();
   animList(1);
-  const first = currentRows()[0];
-  if (first) selectRow(first);
+  // 聚合展开只是进二级列表，不自动打开第一封（会顺带标已读），等用户自己点
 }
 
 function closeGroup(silent = false) {
@@ -1499,6 +1504,9 @@ function closeGroup(silent = false) {
 const LANGS = [['zh-CN', '中文'], ['en', '英文'], ['ja', '日文'], ['ko', '韩文'], ['ru', '俄文']];
 
 async function openMail(id) {
+  // 打开某封就一定把右侧栏亮出来（默认两栏，点开才展开）
+  if (document.body.classList.contains('reader-off')) setPaneOpen(true);
+
   // dark 交给后端：暗色主题下先把邮件自带的浅色底去掉，不然白底白字看不清。
   // state.readerDark 是读信区单独的手动开关（正文上方的「亮色阅读 / 暗色阅读」），
   // 不影响侧栏和列表的主题。
@@ -5127,16 +5135,12 @@ function bind() {
     });
   });
 
-  /* 阅读区右上角：展开 / 关闭右侧栏。收起后只剩侧栏 + 列表两栏，状态记在本地 */
-  const applyReaderOff = (off) => document.body.classList.toggle('reader-off', !!off);
-  applyReaderOff(localStorage.getItem('kmrs.readerOff') === '1');
+  /* 阅读区右上角那颗按钮：手动收起 / 展开右侧栏。
+     平时默认两栏（侧栏 + 中栏），点开某封才自动把右栏拉出来 */
   $('btnPanel')?.addEventListener('click', () => {
-    const off = !document.body.classList.contains('reader-off');
-    applyReaderOff(off);
-    localStorage.setItem('kmrs.readerOff', off ? '1' : '0');
-    const b = $('btnPanel');
-    if (b) b.title = off ? '展开右侧栏' : '关闭右侧栏';
+    setPaneOpen(document.body.classList.contains('reader-off'));
   });
+  if ($('btnPanel')) $('btnPanel').title = '展开右侧栏';
 
   /* 列表操作条上的「＋ 新建分类」「⚙ 设置自动分类规则」（跟普通版同一排的两个小按钮） */
   $('btnCatAdd')?.addEventListener('click', () => { newLabelForPicked(); });
@@ -5365,14 +5369,49 @@ function bind() {
 
 /* ------------------------------------------------------- 三栏分界线拖动
    普通版三栏是 QSplitter，线能拖；这边用两条绝对定位的把手改 CSS 变量，
-   宽度记在 localStorage，双击把手恢复默认。 */
-const COL_DEF = { sw: 262, lw: 520 };
+   宽度记在 localStorage，双击把手恢复默认。
+   中栏 / 右栏是「窗口跟着走」：右栏开合时窗口宽度由后端调（见 setPaneOpen）。
+   注意单位：用户按屏幕上的实际像素说的「中栏 1000、右栏 1280」，
+   这台机器 150% 缩放下 1 CSS 像素 = 1.5 物理像素，所以要换算成 CSS 值再用。 */
+const DPR = window.devicePixelRatio || 1;
+/* 中栏 1000、右栏 1280 都按物理像素算，换算成 CSS 像素 */
+const COL_DEF = { sw: 262, lw: 1000 / DPR, rw: 1280 / DPR };
+
+/* 右侧栏开合：展开＝窗口往右长（中栏宽度不动），收起＝窗口缩回去。
+   READER_W 是右栏默认宽度（物理像素），屏幕装不下时后端会返回一个更小的实际值。 */
+const READER_W = 1280 / DPR;
+let paneOpen = false;
+/* 用户定过的栏宽（拖过分界线才会存），没存过就用默认值 */
+function savedCols() {
+  try { return JSON.parse(localStorage.getItem('kmrs.cols2') || 'null') || {}; } catch { return {}; }
+}
+async function setPaneOpen(open, force = false) {
+  const want = !!open;
+  document.body.classList.toggle('reader-off', !want);
+  const b = $('btnPanel');
+  if (b) b.title = want ? '关闭右侧栏' : '展开右侧栏';
+  if (paneOpen === want && !force) return;
+  paneOpen = want;
+  try {
+    const s = savedCols();
+    const sw = Number(s.sw) > 0 ? Number(s.sw) : COL_DEF.sw;
+    const lw = Number(s.lw) > 0 ? Number(s.lw) : COL_DEF.lw;
+    // Tauri 2 命令参数默认按 camelCase 反序列化，scr_w/scr_h 必须写成 scrW/scrH
+    const rw = await api('layout_panes', { open: want, sw, lw, rw: READER_W, dpr: DPR, ch: window.innerHeight, scrW: screen.availWidth, scrH: screen.availHeight });
+    const appEl = document.querySelector('.app');
+    if (appEl && typeof rw === 'number') {
+      appEl.style.setProperty('--rw', `${Math.round(Math.max(0, rw))}px`);
+    }
+  } catch { /* 浏览器预览里没这个命令，忽略 */ }
+}
+
 function colWidths() {
   const app = document.querySelector('.app');
   const cs = getComputedStyle(app);
   return {
     sw: parseFloat(cs.getPropertyValue('--sw')) || COL_DEF.sw,
     lw: parseFloat(cs.getPropertyValue('--lw')) || COL_DEF.lw,
+    rw: parseFloat(cs.getPropertyValue('--rw')) || COL_DEF.rw,
   };
 }
 function setColWidths(w) {
@@ -5380,30 +5419,21 @@ function setColWidths(w) {
   if (!app) return;
   app.style.setProperty('--sw', `${Math.round(w.sw)}px`);
   app.style.setProperty('--lw', `${Math.round(w.lw)}px`);
+  if (w.rw != null) app.style.setProperty('--rw', `${Math.round(w.rw)}px`);
 }
 
 function initColSplits() {
   const app = document.querySelector('.app');
   if (!app) return;
-  // 上次拖出来的宽度：别每开一次都回到默认
+  // 上次拖出来的宽度：别每开一次都回到默认。
+  // 键名换成 kmrs.cols2：老版本存的 lw 是按旧布局算出来的（会被窗口挤小），别沿用它
   try {
-    const saved = JSON.parse(localStorage.getItem('kmrs.cols') || 'null');
+    const saved = JSON.parse(localStorage.getItem('kmrs.cols2') || 'null');
     if (saved && saved.sw && saved.lw) setColWidths(saved);
-  } catch {}
+    else setColWidths(COL_DEF);
+  } catch { setColWidths(COL_DEF); }
   const grips = [...document.querySelectorAll('.vsplit')];
   let drag = null;
-  // 窗口变窄时把超出的栏宽夹回来，别让阅读区被挤成一条缝
-  const clamp = () => {
-    const w = colWidths();
-    const total = app.clientWidth;
-    // 侧栏收起时它的宽度不参与夹取，剩下的宽度按 lw 分
-    const sideOff = document.body.classList.contains('side-off');
-    const sw = sideOff ? w.sw : Math.max(180, Math.min(Math.min(460, total - 640), w.sw));
-    const lw = Math.max(300, Math.min(Math.max(340, total - (sideOff ? 0 : sw) - 320), w.lw));
-    if (Math.abs(sw - w.sw) > 0.5 || Math.abs(lw - w.lw) > 0.5) setColWidths({ sw, lw });
-  };
-  clamp();
-  window.addEventListener('resize', clamp);
   grips.forEach((g) => {
     g.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
@@ -5416,7 +5446,7 @@ function initColSplits() {
     });
     g.addEventListener('dblclick', () => {
       setColWidths(COL_DEF);
-      try { localStorage.removeItem('kmrs.cols'); } catch {}
+      try { localStorage.removeItem('kmrs.cols2'); } catch {}
     });
   });
   window.addEventListener('mousemove', (e) => {
@@ -5425,20 +5455,27 @@ function initColSplits() {
     const dx = e.clientX - drag.startX;
     const total = app.clientWidth;
     if (drag.key === 'sw') {
-      // 侧栏 180~460，且要给列表和阅读区留下至少 640
+      // 侧栏 180~460，且要给列表留出至少 640
       w.sw = Math.max(180, Math.min(Math.min(460, total - 640), drag.start + dx));
     } else {
-      w.lw = Math.max(300, Math.min(Math.max(340, total - w.sw - 320), drag.start + dx));
+      // 中栏：至少 340，右边（右栏）至少留 320
+      const readerOpen = !document.body.classList.contains('reader-off');
+      w.lw = Math.max(340, Math.min(Math.max(340, total - w.sw - (readerOpen ? 320 : 0)), drag.start + dx));
     }
     setColWidths(w);
   });
   window.addEventListener('mouseup', () => {
     if (!drag) return;
+    const key = drag.key;
     drag.g.classList.remove('drag');
     drag = null;
     document.body.style.cursor = '';
     document.body.style.userSelect = '';
-    try { localStorage.setItem('kmrs.cols', JSON.stringify(colWidths())); } catch {}
+    const w = colWidths();
+    try { localStorage.setItem('kmrs.cols2', JSON.stringify({ sw: w.sw, lw: w.lw })); } catch {}
+    // 右栏开着的时候动了分界线：按新的中栏宽度重新定窗口宽度，别让右栏被挤变形
+    if (key === 'lw' && !document.body.classList.contains('reader-off')) setPaneOpen(true, true);
+    if (key === 'sw' && !document.body.classList.contains('reader-off')) setPaneOpen(true, true);
   });
 }
 
@@ -5446,6 +5483,9 @@ async function main() {
   applyTheme();
   initQuickIcons();
   initColSplits();
+  // 启动默认「两栏」：侧栏 + 中栏（中栏 1000），右栏收着；点开某封才把它拉出来
+  document.body.classList.add('reader-off');
+  setPaneOpen(false, true);
   bind();
   // 右键菜单：点别处、滚轮、切窗口、按 Esc 都收起来，别糊在界面上
   document.addEventListener('click', (e) => {

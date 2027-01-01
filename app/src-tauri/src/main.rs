@@ -2640,6 +2640,73 @@ fn app_exit(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+/// 右侧阅读栏开合时把窗口宽度一起调：
+/// 展开＝窗口往右长（中栏宽度不动），收起＝缩回去；
+/// 屏幕装不下就把右栏压到放得下为止，最大化时窗口已经是满屏，右栏只能吃剩下的地方。
+/// 前端传的是 CSS 像素，`dpr` 是页面上的 devicePixelRatio —— 这台机器的窗口
+/// 实际是按物理像素摆的（150% 缩放时 CSS 826 = 物理 1239），所以这里按物理像素算。
+/// 返回「实际给了右栏多少 CSS 宽」，前端拿它设 --rw。
+#[tauri::command]
+fn layout_panes(
+    window: tauri::WebviewWindow,
+    open: bool,
+    sw: f64,
+    lw: f64,
+    rw: f64,
+    dpr: f64,
+    ch: f64,
+    scr_w: f64,
+    scr_h: f64,
+) -> Result<f64, String> {
+    let dpr = if dpr > 0.5 && dpr < 4.0 { dpr } else { 1.0 };
+    let cur = window.inner_size().map_err(|e| e.to_string())?;
+    let cur_w = cur.width as f64;
+    let _ = cur.height;
+    // 最大化/全屏时没有「往右长」的余地，右栏就吃窗口里剩下的宽度
+    if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
+        return Ok(if open { (cur_w / dpr - sw - lw).max(0.0) } else { 0.0 });
+    }
+    let mut want_rw = if open { rw.max(200.0) } else { 0.0 };
+    let mut target = ((sw + lw + want_rw) * dpr).round();
+    // 高度：沿用页面当前的 CSS 高（用户自己拉过就保持），换算成物理值。
+    // 不换算就会被 150% 缩放放大 1.5 倍长到屏幕外（实测 1360 逻辑摆成 2040 物理）
+    let mut height = if ch >= 400.0 && ch <= 2400.0 {
+        (ch * dpr).round()
+    } else {
+        (900.0 * dpr).round()
+    };
+    // 屏幕边界用页面报的 screen.avail*（物理像素）；current_monitor 在这台机器上
+    // 拿不到（返回 None），单靠它撑不住，所以两个来源取「能用的那个」
+    let mut max_w = if scr_w > 0.0 { scr_w - 40.0 } else { 0.0 };
+    let mut max_h = if scr_h > 0.0 { scr_h - 80.0 } else { 0.0 };
+    if let Some(mon) = window.current_monitor().unwrap_or(None) {
+        if max_w <= 0.0 {
+            max_w = mon.size().width as f64 - 40.0;
+        }
+        if max_h <= 0.0 {
+            max_h = mon.size().height as f64 - 80.0;
+        }
+    }
+    if max_w > 400.0 && target > max_w {
+        target = max_w;
+        want_rw = (target / dpr - sw - lw).max(0.0);
+    }
+    if max_h > 400.0 && height > max_h {
+        height = max_h;
+    }
+    if target < 400.0 {
+        target = 400.0;
+    }
+    // 直接摆到目标尺寸（左上角不动＝往右长）；同尺寸重复设置是无害的
+    window
+        .set_size(tauri::PhysicalSize::new(
+            target.max(1.0) as u32,
+            height.max(1.0) as u32,
+        ))
+        .map_err(|e| e.to_string())?;
+    Ok(want_rw)
+}
+
 /// 用资源管理器/默认关联程序打开一个已存在的文件
 fn open_with_default(path: &std::path::Path) -> Result<(), String> {
     if !path.exists() {
@@ -3721,7 +3788,8 @@ fn main() {
             oauth_poll,
             oauth_client_get,
             oauth_client_set,
-            open_url
+            open_url,
+            layout_panes
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 启动失败");
@@ -3767,3 +3835,11 @@ fn main() {
 // build-touch 20270101f
 
 // build-touch 20270101g
+
+// build-touch 20270101h
+
+// build-touch 20270101i
+
+// build-touch 20270101j
+
+// build-touch 20270101k

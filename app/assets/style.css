@@ -36,6 +36,11 @@ body.dark[data-variant="rose"] { --accent: #f06a98; --accent-dark: #f78fb2; --ac
 
   --row-h: 74px;
   --avatar: 34px;
+  /* 三栏默认宽度：侧栏 262、中栏（邮件列表）1000、右栏（阅读）1280。
+     中/右栏是「窗口跟着栏宽走」：开右栏时窗口往右长，不挤中栏。 */
+  --sw: 262px;
+  --lw: 1000px;
+  --rw: 1280px;
   --sep: 7px;            /* 分隔行：1px 线 + 上下各 3px */
   --radius: 10px;
   --font: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
@@ -168,7 +173,8 @@ input::placeholder { color: var(--text-sub); }
 .wpanel:hover { background: var(--hover); color: var(--text); }
 .wpanel svg { width: 15px; height: 15px; }
 /* 左右两栏开合走「宽度滑到 0」的过渡，不再整块 display:none —— 这样才有动画 */
-body.reader-off .reader { border-left: 0; flex-grow: 0; opacity: 0; }
+/* 收起右栏：只剩侧栏 + 中栏，中栏吃掉多出来的宽度（窗口本身也会跟着缩回去） */
+body.reader-off .reader { border-left: 0; flex-basis: 0px; flex-grow: 0; opacity: 0; }
 body.reader-off .listcol { flex-grow: 1; }
 body.reader-off #vsB { display: none; }
 body.reader-off #vsA { left: var(--sw, 262px); }
@@ -185,7 +191,7 @@ body.side-off .side {
   padding-right: 0;
 }
 body.side-off #vsA { display: none; }
-body.side-off #vsB { left: var(--lw, 520px); }
+body.side-off #vsB { left: var(--lw, 1000px); }
 body.side-off .listcol { border-left: 0; }
 body.side-off.reader-off .listcol { flex-grow: 1; }
 
@@ -238,7 +244,7 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
   cursor: col-resize;
 }
 .vsplit#vsA { left: var(--sw, 262px); }
-.vsplit#vsB { left: calc(var(--sw, 262px) + var(--lw, 520px)); }
+.vsplit#vsB { left: calc(var(--sw, 262px) + var(--lw, 1000px)); }
 .vsplit::after {
   content: '';
   position: absolute;
@@ -267,14 +273,19 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
   transition: flex-basis .22s ease, opacity .18s ease,
               padding-left .22s ease, padding-right .22s ease;
 }
+/* 中栏固定 --lw（默认 1000）、右栏固定 --rw（默认 1280）：
+   窗口宽度由后端跟着栏宽调，所以这里平时不用让位；
+   只有屏幕装不下（窗口被夹窄）时才按权重收缩：中栏先缩，右栏后缩。 */
 .listcol {
-  flex: 0 0 var(--lw, 520px);
+  flex: 0 2 var(--lw, 1000px);
+  min-width: 340px;
   transition: flex-grow .22s ease;
 }
 .reader {
-  flex: 1 1 0;
+  flex: 0 1 var(--rw, 1280px);
+  min-width: 320px;
   overflow: hidden;
-  transition: flex-grow .22s ease, opacity .16s ease;
+  transition: flex-basis .22s ease, flex-grow .22s ease, opacity .16s ease;
 }
 
 .side {
@@ -646,7 +657,7 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
 .row {
   display: flex;
   gap: 10px;
-  height: var(--row-h);
+  min-height: var(--row-h);
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   cursor: default;
@@ -654,6 +665,11 @@ body.side-off.reader-off .listcol { flex-grow: 1; }
 }
 .row:hover { background: var(--hover); }
 .row.on { background: var(--accent-soft); }
+/* 中栏宽度是固定值，平时标题只能省略号截断；鼠标落到某一行上就把整条标题铺开看全，
+   行高跟着长一点，离开就收回去 */
+.row:hover { height: auto; }
+.row:hover .l1 { align-items: flex-start; }
+.row:hover .l1 .subj { white-space: normal; overflow: visible; text-overflow: clip; word-break: break-word; }
 
 .avatar {
   width: var(--avatar); height: var(--avatar);
