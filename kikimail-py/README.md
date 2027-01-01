@@ -1,4 +1,10 @@
-# KikiMail 奇奇邮
+# KikiMail 奇奇邮（Python / PyQt6 版）
+
+> **本目录是 Python / PyQt6 版的最终源码：1.4.87（构建 20261231i），已归档、不再更新。**
+> 成品下载：
+> - GitHub [v1.4.87](https://github.com/vuens/kikimail/releases/tag/v1.4.87)：`KikiMail-1.4.87-win64.zip`（Windows 目录版，解开双击 `KikiMail.exe` 即用）、`KikiMail-1.4.79.apk`（安卓端最后一次构建）
+> - Gitee [v1.4.87](https://gitee.com/vuens/kikimail/releases/tag/v1.4.87)：`KikiMail-1.4.87-win64.zip.001` + `.002` 两个分卷，合并后解压
+> 完整提交历史保留在上游仓库的 `archive-py` 分支上。
 
 把 Gmail、Outlook / Live、QQ、163、126、iCloud 等常见邮箱收进一个窗口：多账户聚合收件箱、本地过滤规则、稍后处理与待办、正文翻译，Windows 桌面版和安卓版都能用。
 
@@ -8,7 +14,7 @@
 
 ![Windows 主界面](docs/screenshots/windows-main.png)
 
-> 另有一套 **RS 版**：同一个作者用 Rust + Tauri 重写的 Windows 客户端，正在逐项对齐功能，代码与下载见 [vuens/kikimail-rs](https://github.com/vuens/kikimail-rs/releases)。
+> 现在的主力版本是同一个仓库根目录的 **Rust + Tauri 2 版**（正式版），代码与下载见仓库根目录与它的 Releases。
 
 ## 下载与安装
 

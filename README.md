@@ -4,9 +4,7 @@ Rust + Tauri 2 写的 Windows 邮件客户端：多账户聚合收件箱、本�
 
 > **版本说明（2026-12-31）**：仓库根目录这版（Rust + Tauri 2）就是**正式版**，程序名、窗口标题、托盘提示、图标统一只叫 KikiMail。
 > 早期的 Python / PyQt6 版源码归档在 [`kikimail-py/`](kikimail-py/)，只作参考、**不再更新**；它的完整提交历史保留在分支 `archive-py` 上。
-> Python 版**最终版 1.4.87（构建 20261231i）**的成品在这里下载：
-> - GitHub：[v1.4.87](https://github.com/vuens/kikimail/releases/tag/v1.4.87) —— `KikiMail-1.4.87-win64.zip`（Windows 目录版，解开双击 `KikiMail.exe`）、`KikiMail-1.4.79.apk`（安卓端最后一次构建）
-> - Gitee：[v1.4.87](https://gitee.com/vuens/kikimail/releases/tag/v1.4.87) —— `KikiMail-1.4.87-win64.zip.001` + `.002` 两个分卷，下载后合并再解压
+> Python 版**最终版 1.4.87**（构建 20261231i）的成品下载、合并分卷等说明见 [`kikimail-py/README.md`](kikimail-py/README.md)。
 
 - **后端全是 Rust**：账号、SQLite、MIME、IMAP、SMTP、WebDAV、OAuth、翻译、规则引擎都在一个可单独测试的 crate（`km-core`）里
 - **界面是 HTML/CSS/JS**：正文交给系统自带的 WebView2（Chromium 内核）渲染，邮件原版式进来、原版式出来
