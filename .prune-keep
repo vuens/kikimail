@@ -1,0 +1,5 @@
+# 清理老 Release 时永远不要删的版本（一行一个 tag，# 是注释）
+# 由 github-publish/scripts/prune-releases.ps1 读取；钉住的版本不计入「保留最近 N 个」的名额。
+
+# Python / PyQt6 版的最终版本（1.4.87，构建 20261231i）：旧实现已冻结，这份永久留作存档
+v1.4.87
