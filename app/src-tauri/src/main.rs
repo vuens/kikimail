@@ -497,8 +497,10 @@ async fn sync_folder(app: tauri::AppHandle, folder_id: i64) -> Result<String, St
             .map_err(|e| e.to_string())?;
 
         // 有新邮件就顺带看看里面有没有验证码，抓到就写进小窗那几行里（小窗没弹出来时才单独弹卡片）
+        // 垃圾邮件 / 已删除夹里新收的信只落库：不算「新邮件」，不弹小窗、不响铃、不推验证码卡片
+        let junkish = folder.role == "junk" || folder.role == "trash";
         let mut codes_note = String::new();
-        if report.inserted > 0 {
+        if report.inserted > 0 && !junkish {
             let hits = km_core::codes::recent(&conn, 1800, 5);
             if !hits.is_empty() {
                 codes_note = format!("，{} 封带验证码", hits.len());
@@ -1161,12 +1163,13 @@ async fn sync_impl(app: tauri::AppHandle, pinned_inbox_only: bool) -> Result<Str
         };
         drop(conn);
 
-        let jobs: Vec<(i64, i64, String)> = folders
+        // 第四个元素是 role：垃圾邮件 / 已删除夹里新收的信只落库、不弹「新邮件」提示
+        let jobs: Vec<(i64, i64, String, String)> = folders
             .into_iter()
             .filter(|f| ROLES.contains(&f.role.as_str()))
             .filter(|f| !f.name.starts_with("[Gmail]") && !f.name.starts_with("[Google Mail]"))
             .filter(|f| !pinned_inbox_only || (pinned.contains(&f.account_id) && f.role == "inbox"))
-            .map(|f| (f.account_id, f.id, f.name))
+            .map(|f| (f.account_id, f.id, f.name, f.role))
             .collect();
         if jobs.is_empty() {
             if pinned_inbox_only {
@@ -1176,7 +1179,8 @@ async fn sync_impl(app: tauri::AppHandle, pinned_inbox_only: bool) -> Result<Str
         }
         let total_folders = jobs.len();
         let queue = std::sync::Arc::new(std::sync::Mutex::new(jobs));
-        let stats = std::sync::Arc::new(std::sync::Mutex::new((0usize, 0usize, Vec::<String>::new())));
+        // (拉取数, 正常夹新增数, 垃圾/已删除夹新增数, 错误)
+        let stats = std::sync::Arc::new(std::sync::Mutex::new((0usize, 0usize, 0usize, Vec::<String>::new())));
         let threads = std::cmp::min(4, total_folders);
 
         let mut handles = Vec::new();
@@ -1198,22 +1202,27 @@ async fn sync_impl(app: tauri::AppHandle, pinned_inbox_only: bool) -> Result<Str
                         let mut q = queue.lock().unwrap();
                         q.pop()
                     };
-                    let Some((account_id, _folder_id, folder_name)) = job else { break };
+                    let Some((account_id, _folder_id, folder_name, role)) = job else { break };
                     let account = db::accounts(&conn)
                         .ok()
                         .and_then(|list| list.into_iter().find(|a| a.id == account_id));
                     let Some(account) = account else {
-                        stats.lock().unwrap().2.push(format!("账号 {account_id} 不见了"));
+                        stats.lock().unwrap().3.push(format!("账号 {account_id} 不见了"));
                         continue;
                     };
                     match rt.block_on(sync::sync_folder(&conn, &account, &folder_name, limit)) {
                         Ok(rep) => {
+                            let junkish = role == "junk" || role == "trash";
                             let mut s = stats.lock().unwrap();
                             s.0 += rep.fetched;
-                            s.1 += rep.inserted;
+                            if junkish {
+                                s.2 += rep.inserted;
+                            } else {
+                                s.1 += rep.inserted;
+                            }
                         }
                         Err(e) => {
-                            stats.lock().unwrap().2.push(format!("{folder_name}：{e}"));
+                            stats.lock().unwrap().3.push(format!("{folder_name}：{e}"));
                         }
                     }
                 }
@@ -1223,9 +1232,9 @@ async fn sync_impl(app: tauri::AppHandle, pinned_inbox_only: bool) -> Result<Str
             let _ = h.join();
         }
 
-        let (fetched, inserted, errors) = {
+        let (fetched, inserted, noise, errors) = {
             let s = stats.lock().unwrap();
-            (s.0, s.1, s.2.clone())
+            (s.0, s.1, s.2, s.3.clone())
         };
         // 收完了给一次托盘/角标刷新；有验证码就一并推给前端弹窗
         show_unread(&app);
@@ -1271,6 +1280,9 @@ async fn sync_impl(app: tauri::AppHandle, pinned_inbox_only: bool) -> Result<Str
             }
         }
         let mut msg = format!("{total_folders} 个文件夹并发收取：拉取 {fetched} 封，新增 {inserted} 封");
+        if noise > 0 {
+            msg.push_str(&format!("；垃圾/已删除另有 {noise} 封，不提醒"));
+        }
         if !errors.is_empty() {
             msg.push_str(&format!("；{} 个夹子失败（{}）", errors.len(), errors.join("；")));
         }
