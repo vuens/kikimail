@@ -31,3 +31,7 @@ demo/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# 同一工作目录切分支时残留的构建产物
+target/
+kikimail-py/native/kiframe/target/
