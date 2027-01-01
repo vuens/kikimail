@@ -690,6 +690,10 @@
           </select></div>
           <div class="sub">只收侧栏 ★「设为常用」的那几个邮箱的收件箱，比上面短就会更快看到新信；其它文件夹还按上面的间隔。</div>
         </div></div>
+        <div class="prow"><span class="plabel">即时收取</span><div class="pctl">
+          <label class="chk"><input type="checkbox" id="sIdlePush" checked> 常用收件箱挂 IMAP IDLE 长连接（新信几十秒内到）</label>
+          <div class="sub">服务器一有新信就推过来，不用等轮询（Gmail 实测 20~50 秒，比按间隔轮询快得多）；常用收件箱仍会每 5 分钟兜底收一次，断线会自动重连并把漏的信补收。服务器不支持 IDLE 的会自动退回轮询。</div>
+        </div></div>
         <div class="prow"><span class="plabel">撤销发送窗口</span><div class="pctl">
           <select id="sUndo">
             <option value="0">点了就发</option>

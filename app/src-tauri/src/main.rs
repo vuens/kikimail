@@ -470,8 +470,15 @@ fn sync_limit(conn: &Connection) -> u32 {
 /// MutexGuard 带进异步执行器。
 #[tauri::command]
 async fn sync_folder(app: tauri::AppHandle, folder_id: i64) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<App>();
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || sync_folder_blocking(&handle, folder_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// 收一个文件夹 + 处理「新邮件」提示的同步实现；手动收信、定时同步、IDLE 秒级推送都走这里。
+fn sync_folder_blocking(app: &tauri::AppHandle, folder_id: i64) -> Result<String, String> {
+    {
         // 收信是几十秒到几分钟的网络活儿，用自己的一条库连接（WAL 下两条连接可以并存），
         // 不占界面那把全局锁——否则收信期间点设置页任何按钮都要排队等它，看着就是卡死。
         let conn = km_core::open_db().map_err(|e| e.to_string())?;
@@ -561,9 +568,169 @@ async fn sync_folder(app: tauri::AppHandle, folder_id: i64) -> Result<String, St
                 format!("，规则命中 {} 条", report.rules_hit.len())
             }
         ))
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    }
+}
+
+/* ------------------------------------------------------ 即时收取（IMAP IDLE） */
+
+/// IDLE 线程发现某个收件箱有新信，就把 folder_id 丢进来，交给收信线程去收（同一个夹只排一次）
+static IDLE_PENDING: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+/// 总控只启动一次
+static IDLE_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn idle_push_on() -> bool {
+    km_core::open_db()
+        .ok()
+        .and_then(|c| db::get_setting(&c, "idle_push").ok().flatten())
+        .map(|v| v != "0")
+        .unwrap_or(true)
+}
+
+fn idle_mark(folder_id: i64) {
+    if let Ok(mut q) = IDLE_PENDING.lock() {
+        if !q.contains(&folder_id) {
+            q.push(folder_id);
+        }
+    }
+}
+
+fn idle_take() -> Option<i64> {
+    let mut q = IDLE_PENDING.lock().ok()?;
+    if q.is_empty() {
+        None
+    } else {
+        Some(q.remove(0))
+    }
+}
+
+/// 一条 IDLE 长连接盯住某个收件箱。断了就退避重连；服务器明说不支持 IDLE 就直接收工。
+fn spawn_idle_watch(account: Account, folder_id: i64, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    std::thread::spawn(move || {
+        use std::sync::atomic::Ordering;
+        let mut delay = 5u64;
+        log_push_seen(&format!("即时收取：开始盯 {} 的收件箱（folder {}）", account.email, folder_id));
+        while !stop.load(Ordering::SeqCst) {
+            if !idle_push_on() {
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                continue;
+            }
+            let cfg = km_core::imap::ImapConfig::from_account(&account);
+            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(rt) => rt,
+                Err(_) => return,
+            };
+            // 挂上之前先要一次同步：断线那段时间到的信，服务器重连后只会告诉我们「现在一共几封」，
+            // 不会再补一个「新信」事件，靠这一手把漏的补回来（已有邮件 inserted=0，不会重复弹）。
+            idle_mark(folder_id);
+            let r = rt.block_on(km_core::idle::watch(&cfg, "INBOX", || idle_mark(folder_id)));
+            match r {
+                Ok(()) => {
+                    delay = 5;
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    if msg.contains("不支持 IDLE") {
+                        log_push_seen(&format!("{} 的收件箱不支持 IDLE，继续用轮询：{msg}", account.email));
+                        return;
+                    }
+                    log_push_seen(&format!("{} 的即时收取断线，{delay}s 后重连：{msg}", account.email));
+                    // 退避别睡死，设置里关掉时能及时收手
+                    for _ in 0..delay {
+                        if stop.load(Ordering::SeqCst) || !idle_push_on() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                    delay = (delay * 2).min(300);
+                }
+            }
+        }
+    });
+}
+
+/// 即时收取总控：
+/// 1) 管理线程每 30 秒对一次「★ 常用账户的收件箱」，缺谁补谁、账号删了就把连接收掉；
+/// 2) 收信线程从队列里取 folder_id 去收，跟定时同步共用闸门，撞车就把事件放回去等两秒。
+fn start_idle_push(app: tauri::AppHandle) {
+    if IDLE_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    log_push_seen("即时收取：总控已启动");
+    {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let mut watched: std::collections::HashMap<i64, (std::sync::Arc<AtomicBool>, i64)> =
+                std::collections::HashMap::new();
+            loop {
+                let conn = km_core::open_db();
+                let (pinned, accounts, folders) = match &conn {
+                    Ok(c) => (
+                        db::pinned_accounts(c).unwrap_or_default(),
+                        db::accounts(c).unwrap_or_default(),
+                        db::folders_all(c).unwrap_or_default(),
+                    ),
+                    Err(_) => (Vec::new(), Vec::new(), Vec::new()),
+                };
+                drop(conn);
+                // 关掉开关：把所有连接收掉（线程自己会因为 stop 立刻退出）
+                if !idle_push_on() {
+                    for (_, (stop, _)) in watched.iter() {
+                        stop.store(true, Ordering::SeqCst);
+                    }
+                    watched.clear();
+                    std::thread::sleep(std::time::Duration::from_secs(20));
+                    continue;
+                }
+                // 账号取消常用 / 被删掉：收掉它的连接
+                let alive: Vec<i64> = accounts.iter().map(|a| a.id).collect();
+                let drop_ids: Vec<i64> = watched
+                    .keys()
+                    .copied()
+                    .filter(|id| !pinned.contains(id) || !alive.contains(id))
+                    .collect();
+                for id in drop_ids {
+                    if let Some((stop, _)) = watched.remove(&id) {
+                        stop.store(true, Ordering::SeqCst);
+                    }
+                }
+                for a in accounts.into_iter().filter(|a| pinned.contains(&a.id)) {
+                    if watched.contains_key(&a.id) {
+                        continue;
+                    }
+                    if let Some(f) = folders.iter().find(|f| f.account_id == a.id && f.role == "inbox") {
+                        let stop = std::sync::Arc::new(AtomicBool::new(false));
+                        watched.insert(a.id, (stop.clone(), f.id));
+                        spawn_idle_watch(a, f.id, stop);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            }
+        });
+    }
+    {
+        let app = app.clone();
+        std::thread::spawn(move || loop {
+            let Some(folder_id) = idle_take() else {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                continue;
+            };
+            if !idle_push_on() {
+                continue;
+            }
+            match SyncGuard::try_enter() {
+                Some(_busy) => {
+                    // 收信会弹「N 封新邮件」，跟手动/定时收信完全同一条路
+                    let _ = sync_folder_blocking(&app, folder_id);
+                }
+                None => {
+                    idle_mark(folder_id);
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+            }
+        });
+    }
 }
 
 /// 侧栏视图（未读/红旗/草稿/收件箱全部/已发送/已删除）：跨账号查询
@@ -3413,6 +3580,8 @@ fn main() {
             });
             // 桌面提示小窗先建好、藏着：第一封新邮件来时直接往里渲染，省得临时建窗口慢一拍
             let _ = toast_window(app.handle());
+            // 即时收取（IMAP IDLE）：常用账户的收件箱挂长连接，服务器有新信就立刻收，不用等下一轮轮询
+            start_idle_push(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -3587,3 +3756,14 @@ fn main() {
 // build-touch 20261231q
 
 // build-touch 20270101a
+// build-touch 20270101b
+
+// build-touch 20270101c
+
+// build-touch 20270101d
+
+// build-touch 20270101e
+
+// build-touch 20270101f
+
+// build-touch 20270101g

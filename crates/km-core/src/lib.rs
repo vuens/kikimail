@@ -23,6 +23,7 @@ pub mod db;
 pub mod eml;
 pub mod error;
 pub mod folders;
+pub mod idle;
 pub mod imap;
 pub mod mailto;
 pub mod mime;
@@ -94,3 +95,5 @@ pub fn db_path() -> PathBuf {
 pub fn open_db() -> Result<rusqlite::Connection> {
     db::open(&db_path())
 }
+
+

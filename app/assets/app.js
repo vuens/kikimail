@@ -2106,6 +2106,7 @@ async function openSettings() {
   $('sSyncStart').checked = s.sync_on_start === '1';
   $('sSyncEvery').value = s.sync_every ?? '0';
   $('sQuickSyncEvery').value = s.quick_sync_every ?? '0';
+  $('sIdlePush').checked = (s.idle_push ?? '1') !== '0';
   $('sSyncPause').checked = s.sync_paused === '1';
   $('sCloseTray').checked = s.close_to_tray === '1';
   $('sRememberWin').checked = s.remember_win !== '0';
@@ -2170,6 +2171,7 @@ async function saveSettings() {
     sync_on_start: $('sSyncStart').checked ? '1' : '0',
     sync_every: ($('sSyncEvery').value.trim() || '0').replace(/[^\d]/g, '') || '0',
     quick_sync_every: ($('sQuickSyncEvery').value.trim() || '0'),
+    idle_push: $('sIdlePush').checked ? '1' : '0',
     sync_paused: $('sSyncPause').checked ? '1' : '0',
     close_to_tray: $('sCloseTray').checked ? '1' : '0',
     remember_win: $('sRememberWin').checked ? '1' : '0',
@@ -2293,19 +2295,26 @@ function scheduleAutoSync() {
   if (s.sync_paused === '1') return;
   const globalMins = Number(s.sync_every ?? 0);
   const quickMins = Number(s.quick_sync_every ?? 0);
-  if (!(globalMins > 0) && !(quickMins > 0)) return;
+  // 开了「即时收取」（IMAP IDLE）时常用收件箱已有秒级推送，轮询退成 5 分钟一次的兜底，
+  // 免得同一批信被 IDLE 和 30 秒轮询重复收；用户显式设 0（跟随上面/不自动收）时保持原样
+  const idleOn = (s.idle_push ?? '1') !== '0';
+  const quickEff = quickMins > 0 && idleOn ? Math.max(quickMins, 5) : quickMins;
+  // 全量那条也一样：IDLE 已经盯着常用收件箱了，再来一分钟一轮的全量收信只会跟它抢闸门，
+  // 把「几十秒就到」拖成几十秒 + 排队，所以开着 IDLE 时全量至少 5 分钟一次（其余文件夹靠它兜底）
+  const globalEff = globalMins > 0 && idleOn ? Math.max(globalMins, 5) : globalMins;
+  if (!(globalEff > 0) && !(quickEff > 0)) return;
   // 首次排程时把基准时间放在「现在」，免得一进程序就立刻收一轮
   if (!state.lastAutoSync) state.lastAutoSync = Date.now();
   if (!state.lastQuickSync) state.lastQuickSync = Date.now();
   state.syncTimer = setInterval(() => {
     const now = Date.now();
     if (state.syncingAll) return;      // 上一轮还没回来，这一拍先跳过
-    if (quickMins > 0 && now - (state.lastQuickSync || 0) >= quickMins * 60000) {
+    if (quickEff > 0 && now - (state.lastQuickSync || 0) >= quickEff * 60000) {
       state.lastQuickSync = now;
       syncQuickFolders(true).catch(() => {});
       return;
     }
-    if (globalMins > 0 && now - (state.lastAutoSync || 0) >= Math.min(globalMins, 240) * 60000) {
+    if (globalEff > 0 && now - (state.lastAutoSync || 0) >= Math.min(globalEff, 240) * 60000) {
       state.lastAutoSync = now;
       syncAllFolders(true).catch(() => {});
     }

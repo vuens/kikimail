@@ -14,7 +14,7 @@ use crate::error::{Error, Result};
 use crate::folders;
 use crate::model::{Account, RemoteFolder, RemoteMail};
 
-type TlsStream = tokio_rustls::client::TlsStream<TcpStream>;
+pub(crate) type TlsStream = tokio_rustls::client::TlsStream<TcpStream>;
 
 /// 连服务器需要的最小信息（从账号表来）
 #[derive(Debug, Clone)]
@@ -70,7 +70,7 @@ impl async_imap::Authenticator for Xoauth2 {
 }
 
 /// 连上并登录；OAuth 账号走 XOAUTH2，其余走普通的 LOGIN
-async fn login(cfg: &ImapConfig, stream: TlsStream) -> Result<async_imap::Session<TlsStream>> {
+pub(crate) async fn login(cfg: &ImapConfig, stream: TlsStream) -> Result<async_imap::Session<TlsStream>> {
     let client = Client::new(stream);
     if let Some(refresh) = &cfg.refresh {
         let token = crate::oauth::token_from_refresh(refresh).map_err(Error::Config)?;
@@ -92,7 +92,7 @@ async fn login(cfg: &ImapConfig, stream: TlsStream) -> Result<async_imap::Sessio
         .map_err(|(e, _)| Error::Imap(format!("登录失败：{e}")))
 }
 
-async fn connect(cfg: &ImapConfig) -> Result<TlsStream> {
+pub(crate) async fn connect(cfg: &ImapConfig) -> Result<TlsStream> {
     if cfg.host.trim().is_empty() {
         return Err(Error::Config("没有填 IMAP 服务器地址".into()));
     }
@@ -821,3 +821,4 @@ pub async fn fetch_newest(cfg: &ImapConfig, mailbox: &str, count: u32) -> Result
     out.sort_by(|a, b| b.uid.cmp(&a.uid));
     Ok(out)
 }
+
