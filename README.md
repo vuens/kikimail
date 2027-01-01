@@ -2,7 +2,7 @@
 
 把 Gmail、Outlook / Live、QQ、163、126、iCloud 等常见邮箱收进一个窗口：多账户聚合收件箱、常用账户快收（IMAP IDLE 即时收信）、本地过滤规则、稍后处理与待办、正文翻译与朗读。Windows 桌面版是 Rust + Tauri 2，安卓版是纯 Java，两个端都用 SQLite，表结构一致。
 
-`版本 1.5.0` · `Windows 10/11` · `Android 8.0+` · `Tauri 2 + 纯 Rust` · `本地优先，无后端`
+`版本 1.5.1` · `Windows 10/11` · `Android 8.0+` · `Tauri 2 + 纯 Rust` · `本地优先，无后端`
 
 ![主界面](docs/screenshots/main.png)
 
