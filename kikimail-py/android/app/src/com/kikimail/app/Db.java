@@ -318,6 +318,15 @@ public class Db extends SQLiteOpenHelper {
     }
 
     public List<Mail> query(String view, Long accountId, String search, int limit) {
+        return query(view, accountId, null, search, limit);
+    }
+
+    /**
+     * 列表查询。{@code onlyAccounts} 非空时只在这些账户里查（「常用收件箱」用它只算 ★ 设为常用的账户）；
+     * 传 null 表示不限账户。
+     */
+    public List<Mail> query(String view, Long accountId, java.util.Collection<Long> onlyAccounts,
+                            String search, int limit) {
         StringBuilder sql = new StringBuilder(
                 "SELECT m.*, a.email AS account_email, a.color AS account_color FROM messages m "
                         + "JOIN folders f ON m.folder_id=f.id JOIN accounts a ON m.account_id=a.id WHERE ");
@@ -340,6 +349,17 @@ public class Db extends SQLiteOpenHelper {
         if (accountId != null) {
             sql.append(" AND m.account_id=?");
             args.add(String.valueOf(accountId));
+        }
+        if (onlyAccounts != null) {
+            if (onlyAccounts.isEmpty()) return new ArrayList<>();
+            sql.append(" AND m.account_id IN (");
+            int i = 0;
+            for (Long id : onlyAccounts) {
+                if (i++ > 0) sql.append(',');
+                sql.append('?');
+                args.add(String.valueOf(id));
+            }
+            sql.append(')');
         }
         if (search != null && !search.trim().isEmpty()) {
             Query.Parsed parsed = Query.parse(search);
@@ -485,12 +505,64 @@ public class Db extends SQLiteOpenHelper {
     }
 
     public int unreadTotal() {
-        Cursor c = getReadableDatabase().rawQuery(
+        return unreadTotal(null);
+    }
+
+    /** 未读数；{@code onlyAccounts} 非空时只算这些账户（「常用收件箱」的角标）。 */
+    public int unreadTotal(java.util.Collection<Long> onlyAccounts) {
+        StringBuilder sql = new StringBuilder(
                 "SELECT COUNT(*) FROM messages m JOIN folders f ON m.folder_id=f.id "
-                        + "WHERE f.role='inbox' AND m.seen=0", null);
+                        + "WHERE f.role='inbox' AND m.seen=0");
+        List<String> args = new ArrayList<>();
+        if (onlyAccounts != null) {
+            if (onlyAccounts.isEmpty()) return 0;
+            sql.append(" AND m.account_id IN (");
+            int i = 0;
+            for (Long id : onlyAccounts) {
+                if (i++ > 0) sql.append(',');
+                sql.append('?');
+                args.add(String.valueOf(id));
+            }
+            sql.append(')');
+        }
+        Cursor c = getReadableDatabase().rawQuery(sql.toString(), args.toArray(new String[0]));
         int n = c.moveToFirst() ? c.getInt(0) : 0;
         c.close();
         return n;
+    }
+
+    // ------------------------------------------------------------ 常用账户（★）
+    /** 存成 settings 里的「pinned=1,3」，不动表结构，老库不用迁移。 */
+    public List<Long> pinnedAccountIds() {
+        List<Long> out = new ArrayList<>();
+        String raw = setting("pinned", "");
+        if (raw == null || raw.trim().isEmpty()) return out;
+        for (String s : raw.split(",")) {
+            try {
+                if (!s.trim().isEmpty()) out.add(Long.parseLong(s.trim()));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return out;
+    }
+
+    public boolean isPinned(long accountId) {
+        return pinnedAccountIds().contains(accountId);
+    }
+
+    /** 设为 / 取消常用；账户被删掉后，下一次写回时顺手把已不存在的 id 清理掉。 */
+    public void setPinned(long accountId, boolean on) {
+        List<Long> ids = pinnedAccountIds();
+        ids.remove(accountId);
+        if (on) ids.add(accountId);
+        List<Long> alive = new ArrayList<>();
+        for (Account a : accounts()) if (ids.contains(a.id)) alive.add(a.id);
+        StringBuilder sb = new StringBuilder();
+        for (Long id : alive) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(id);
+        }
+        setSetting("pinned", sb.toString());
     }
 
     public int totalCount() {

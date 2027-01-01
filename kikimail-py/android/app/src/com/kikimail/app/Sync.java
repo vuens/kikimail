@@ -18,6 +18,8 @@ public class Sync {
 
     public static class Result {
         public int newCount;
+        /** 其中「收件箱」里的新增数：只有这个数才该弹新邮件提醒，垃圾邮件/已删除夹进来的不算。 */
+        public int inboxNew;
         /** 这次新到的收件箱邮件里最新那封的发件人与主题（给通知正文用）。 */
         public String latestFrom = "";
         public String latestSubject = "";
@@ -50,6 +52,16 @@ public class Sync {
     }
 
     public static Result syncAccount(Db db, Db.Account acc, int days, Progress cb) {
+        return syncAccount(db, acc, days, false, cb);
+    }
+
+    /**
+     * 同步一个账户。
+     *
+     * @param inboxOnly true 时只收「收件箱」一个夹、也不推本地删除 —— 常用账户的快速轮询走这条，
+     *                  连上就收、收完就断，比整轮 sync 快一个数量级。
+     */
+    public static Result syncAccount(Db db, Db.Account acc, int days, boolean inboxOnly, Progress cb) {
         Result result = new Result();
         Imap imap = new Imap();
         try {
@@ -80,6 +92,7 @@ public class Sync {
 
             for (Db.Folder folder : folders.values()) {
                 if (!contains(SYNC_ROLES, folder.role)) continue;
+                if (inboxOnly && !"inbox".equals(folder.role)) continue;
                 if (cb != null) cb.onProgress("收取「" + folder.display + "」…");
                 if (!imap.select(folder.name)) continue;
                 List<Integer> uids = imap.uidSearch("(SINCE " + since + ")");
@@ -100,6 +113,7 @@ public class Sync {
                         boolean isNew = db.upsertMessage(mail);
                         if (isNew) result.newCount++;
                         if (isNew && "inbox".equals(folder.role)) {
+                            result.inboxNew++;
                             String who = mail.fromName == null || mail.fromName.trim().isEmpty()
                                     ? mail.fromAddr : mail.fromName;
                             result.latestFrom = who == null ? "" : who;
@@ -111,10 +125,12 @@ public class Sync {
                     }
                 }
             }
-            // 本地删除也推到服务器：服务器收件箱不能一直比本地多一大截
-            try {
-                result.pushed = pushDeletes(db, acc, imap, db.folderByRole(acc.id, "trash"), cb);
-            } catch (Exception ignored) {
+            // 本地删除也推到服务器：服务器收件箱不能一直比本地多一大截（快速轮询不干这个活）
+            if (!inboxOnly) {
+                try {
+                    result.pushed = pushDeletes(db, acc, imap, db.folderByRole(acc.id, "trash"), cb);
+                } catch (Exception ignored) {
+                }
             }
             if (cb != null) {
                 cb.onProgress("完成，新增 " + result.newCount + " 封"

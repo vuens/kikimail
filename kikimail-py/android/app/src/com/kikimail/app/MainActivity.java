@@ -40,10 +40,12 @@ public class MainActivity extends Activity {
     private LinearLayout chipRow;
     private final List<Db.Mail> rows = new ArrayList<>();
     private MailAdapter adapter;
-    private String view = "inbox";
+    private String view = "pinned";
     private Long accountFilter = null;
     private boolean syncing = false;
 
+    /** 跨账户的「常用收件箱」：只聚合 ★ 设为常用的账户的收件箱；没有常用账户时退回全部。 */
+    private static final String VIEW_PINNED = "pinned";
     private static final String[] VIEW_KEYS = {"inbox", "unread", "flagged", "attach", "junk", "trash"};
     private static final String[] VIEW_LABELS = {"收件箱", "未读", "星标", "附件", "垃圾邮件", "已删除"};
     private static final String PREFS_UI = "kikimail_ui";
@@ -191,6 +193,16 @@ public class MainActivity extends Activity {
 
     private void refreshChips() {
         chipRow.removeAllViews();
+        // 第一个 chip 就是「常用收件箱」：跨账户只聚合 ★ 账户，打开 App 默认停在这里
+        List<Long> pins = db.pinnedAccountIds();
+        int pinUnread = db.unreadTotal(pins);
+        chipRow.addView(chip(pins.isEmpty() ? "常用收件箱（未设 ★）"
+                        : "常用收件箱" + (pinUnread > 0 ? " " + pinUnread : ""),
+                VIEW_PINNED.equals(view), v -> {
+                    view = VIEW_PINNED;
+                    refreshChips();
+                    reload();
+                }));
         chipRow.addView(chip("全部", view == null, v -> {
             view = null;
             refreshChips();
@@ -277,20 +289,32 @@ public class MainActivity extends Activity {
 
     private void reload() {
         rows.clear();
-        List<Db.Mail> raw = db.query(view == null ? "all" : view, accountFilter,
-                search == null ? "" : search.getText().toString(), 300);
+        String q = search == null ? "" : search.getText().toString();
+        List<Long> pins = db.pinnedAccountIds();
+        List<Db.Mail> raw;
+        if (VIEW_PINNED.equals(view)) {
+            // 「常用收件箱」＝ 收件箱视图 + 只算 ★ 账户；一个常用都没设时它必然是空的
+            raw = pins.isEmpty() ? new ArrayList<>()
+                    : db.query("inbox", accountFilter, pins, q, 300);
+        } else {
+            raw = db.query(view == null ? "all" : view, accountFilter, q, 300);
+        }
         rows.addAll(group(raw));
         adapter.notifyDataSetChanged();
         if (status != null) {
-            status.setText(rows.size() + " 封邮件 · 未读 " + db.unreadTotal()
-                    + " · 共 " + db.totalCount() + " 封");
+            if (VIEW_PINNED.equals(view) && pins.isEmpty()) {
+                status.setText("还没有常用账户：点下面「账户」，在账户行尾点 ☆ 设为常用");
+            } else {
+                status.setText(rows.size() + " 封邮件 · 未读 " + db.unreadTotal()
+                        + " · 共 " + db.totalCount() + " 封");
+            }
         }
         if (chipRow != null) refreshChipsIfAccountsChanged();
     }
 
     private void refreshChipsIfAccountsChanged() {
         int chips = chipRow.getChildCount();
-        int expected = 1 + VIEW_KEYS.length + 2 + db.accounts().size();
+        int expected = 2 + VIEW_KEYS.length + 2 + db.accounts().size();
         if (chips != expected) refreshChips();
     }
 
@@ -308,21 +332,25 @@ public class MainActivity extends Activity {
         status.setText("正在连接邮件服务器…");
         App.io(() -> {
             int total = 0;
+            int inboxTotal = 0;
             StringBuilder errors = new StringBuilder();
             for (Db.Account a : accounts) {
                 Sync.Result r = Sync.syncAccount(db, a, a.syncDays <= 0 ? 30 : a.syncDays, null);
                 total += r.newCount;
+                inboxTotal += r.inboxNew;
                 if (!r.ok()) {
                     errors.append(a.email).append("：").append(r.error).append("\n");
                 }
             }
             final int newCount = total;
+            final int inboxNew = inboxTotal;
             final String error = errors.toString().trim();
             App.ui(() -> {
                 syncing = false;
                 reload();
-                // 有新邮件就提醒一声：前台只响，后台由定时任务弹通知
-                if (newCount > 0) Notifier.chime(MainActivity.this);
+                // 有新邮件就提醒一声：前台只响，后台由定时任务弹通知。
+                // 只看收件箱新增 —— 垃圾邮件/已删除夹里进来的不该把人吵醒
+                if (inboxNew > 0) Notifier.chime(MainActivity.this);
                 if (!error.isEmpty()) {
                     status.setText("部分账户收取失败");
                     Ui.toast(MainActivity.this, error);
@@ -386,7 +414,35 @@ public class MainActivity extends Activity {
         });
         box.addView(auto);
 
-        TextView tip = Ui.text(this, "关掉「新邮件提示音」后通知照弹但不出声；勿扰模式则两者都停。", 11, Ui.TEXT_SUB, false);
+        // 常用收件箱单独间隔：只摸 ★ 账户的收件箱，比整轮 sync 轻，想快就设 15 分钟
+        TextView quickTitle = Ui.text(this, "常用收件箱收取间隔（只收 ★ 常用账户的收件箱）",
+                12, Ui.TEXT_SUB, true);
+        quickTitle.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 2));
+        box.addView(quickTitle);
+        LinearLayout quickRow = Ui.row(this);
+        final String[] quickOpts = {"15", "30", "60"};
+        String curQuick = db.setting("quick_sync_min", "15");
+        for (int i = 0; i < quickOpts.length; i++) {
+            final String opt = quickOpts[i];
+            Button b = Ui.button(this, opt + " 分钟", opt.equals(curQuick), v -> {
+                db.setSetting("quick_sync_min", opt);
+                // 立刻按新间隔重排一次，并清掉上次快收的时间戳，避免还要等满一轮
+                db.setSetting("quick_last_ts", "0");
+                MailJobService.reschedule(this);
+                Ui.toast(this, "常用收件箱每 " + opt + " 分钟收一次");
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            if (i > 0) lp.leftMargin = Ui.dp(this, 6);
+            quickRow.addView(b, lp);
+        }
+        LinearLayout.LayoutParams quickLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        quickLp.bottomMargin = Ui.dp(this, 6);
+        box.addView(quickRow, quickLp);
+
+        TextView tip = Ui.text(this, "关掉「新邮件提示音」后通知照弹但不出声；勿扰模式则两者都停。"
+                + "安卓后台最小周期是 15 分钟，所以「常用收件箱」再快也不会比这更短。", 11, Ui.TEXT_SUB, false);
         tip.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 2));
         box.addView(tip);
 
@@ -457,19 +513,39 @@ public class MainActivity extends Activity {
             box.addView(Ui.text(this, "还没有账户，点下面按钮添加。", 13, Ui.TEXT_SUB, false));
         }
         for (Db.Account a : accounts) {
-            LinearLayout item = Ui.column(this);
+            final boolean[] pinned = {db.isPinned(a.id)};
+            LinearLayout item = Ui.row(this);
             item.setBackground(Ui.bordered(Ui.CARD, 8, Ui.BORDER, this));
-            item.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
-            item.addView(Ui.text(this, a.email, 14, Ui.TEXT, true));
-            item.addView(Ui.text(this, "IMAP " + a.imapHost + " · SMTP " + a.smtpHost + " · 最近 "
+            item.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8));
+            LinearLayout col = Ui.column(this);
+            col.addView(Ui.text(this, a.email, 14, Ui.TEXT, true));
+            col.addView(Ui.text(this, "IMAP " + a.imapHost + " · SMTP " + a.smtpHost + " · 最近 "
                     + a.syncDays + " 天" + (a.oauth == null || a.oauth.isEmpty()
-                    ? "" : " · 已授权 " + OAuth.labelOf(a.oauth)), 11, Ui.TEXT_SUB, false));
+                    ? "" : " · 已授权 " + OAuth.labelOf(a.oauth))
+                    + (pinned[0] ? " · ★ 常用" : ""), 11, Ui.TEXT_SUB, false));
+            item.addView(col, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            // 行尾 ★：点一下＝设为/取消常用，常用账户的收件箱会进「常用收件箱」
+            TextView star = Ui.text(this, pinned[0] ? "★" : "☆", 20,
+                    pinned[0] ? Ui.ACCENT : Ui.TEXT_SUB, true);
+            star.setPadding(Ui.dp(this, 10), Ui.dp(this, 2), Ui.dp(this, 10), Ui.dp(this, 2));
+            star.setOnClickListener(v -> {
+                pinned[0] = !db.isPinned(a.id);
+                db.setPinned(a.id, pinned[0]);
+                star.setText(pinned[0] ? "★" : "☆");
+                star.setTextColor(pinned[0] ? Ui.ACCENT : Ui.TEXT_SUB);
+                Ui.toast(this, pinned[0] ? "已设为常用，收件箱进「常用收件箱」" : "已取消常用");
+                refreshChips();
+                reload();
+            });
+            item.addView(star);
             item.setOnClickListener(v -> showAccountDialog(a));
             item.setOnLongClickListener(v -> {
                 new AlertDialog.Builder(this).setTitle("删除账户")
                         .setMessage("确定删除 " + a.email + " 及其本地邮件？")
                         .setPositiveButton("删除", (d, w) -> {
                             db.deleteAccount(a.id);
+                            db.setPinned(a.id, false);
                             refreshChips();
                             reload();
                         })

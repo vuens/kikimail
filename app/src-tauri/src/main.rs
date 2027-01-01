@@ -26,7 +26,7 @@ struct App {
 /// 托盘用透明底的霓虹信封：任务栏是深色时不会出现一块黑色底板
 const TRAY_BASE: &[u8] = include_bytes!("../icons/tray.png");
 
-/// 窗口图标（任务栏、Alt-Tab 用它）：带深色圆角底 + RS 角标的那张
+/// 窗口图标（任务栏、Alt-Tab 用它）：深色圆角底 + 信封符号那张
 const WIN_ICON: &[u8] = include_bytes!("../icons/128x128.png");
 
 #[derive(Serialize)]
@@ -3867,68 +3867,68 @@ fn main() {
 
 
 
-// build-touch 20261231b
+// build-touch 20270101x
 
-// build-touch 20261231c
+// build-touch 20270101x
 
-// build-touch 20261231d
+// build-touch 20270101x
 
-// build-touch 20261231e
+// build-touch 20270101x
 
-// build-touch 20261231f
-// build-touch 20261231g
-// build-touch 20261231h
-// build-touch 20261231i
-// build-touch 20261231j
-// build-touch 20261231j
+// build-touch 20270101x
+// build-touch 20270101x
+// build-touch 20270101x
+// build-touch 20270101x
+// build-touch 20270101x
+// build-touch 20270101x
 
-// build-touch 20261231k
+// build-touch 20270101x
 
-// build-touch 20261231m
+// build-touch 20270101x
 
-// build-touch 20261231n
+// build-touch 20270101x
 
-// build-touch 20261231p
+// build-touch 20270101x
 
-// build-touch 20261231q
+// build-touch 20270101x
 
-// build-touch 20270101a
-// build-touch 20270101b
+// build-touch 20270101x
+// build-touch 20270101x
 
-// build-touch 20270101c
+// build-touch 20270101x
 
-// build-touch 20270101d
+// build-touch 20270101x
 
-// build-touch 20270101e
+// build-touch 20270101x
 
-// build-touch 20270101f
+// build-touch 20270101x
 
-// build-touch 20270101g
+// build-touch 20270101x
 
-// build-touch 20270101h
+// build-touch 20270101x
 
-// build-touch 20270101i
+// build-touch 20270101x
 
-// build-touch 20270101j
+// build-touch 20270101x
 
-// build-touch 20270101k
+// build-touch 20270101x
 
-// build-touch 20270101m
+// build-touch 20270101x
 
-// build-touch 20270101n
+// build-touch 20270101x
 
-// build-touch 20270101p
+// build-touch 20270101x
 
-// build-touch 20270101q
+// build-touch 20270101x
 
-// build-touch 20270101r
+// build-touch 20270101x
 
-// build-touch 20270101s
+// build-touch 20270101x
 
-// build-touch 20270101t
+// build-touch 20270101x
 
-// build-touch 20270101u
+// build-touch 20270101x
 
-// build-touch 20270101v
+// build-touch 20270101x
 
-// build-touch 20270101w
+// build-touch 20270101x

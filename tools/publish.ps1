@@ -44,9 +44,7 @@ if (-not $DryRun) {
     (Get-Content -LiteralPath $conf -Raw) -replace '("version":\s*")[^"]+(")', "`${1}$Version`${2}" |
         Set-Content -LiteralPath $conf -NoNewline -Encoding utf8
 
-    $idx = Join-Path $root 'app\index.html'
-    (Get-Content -LiteralPath $idx -Raw) -replace '(id="ver"[^>]*>RS )[0-9][^<]*(<)', "`${1}$Version`${2}" |
-        Set-Content -LiteralPath $idx -NoNewline -Encoding utf8
+    # 界面上那行版本号由后端 app_version 写进 #abVer（关于窗口），index.html 里不再有硬编码文本
 }
 
 # 2. 编译（exe 被占用会失败，先停掉正在跑的实例）
@@ -68,7 +66,7 @@ if (-not $DryRun) {
     New-Item -ItemType Directory -Force -Path $packDir | Out-Null
     Copy-Item -LiteralPath $exe -Destination (Join-Path $packDir 'KikiMail.exe')
     $readme = @"
-KikiMail 奇奇邮 · RS版 $Version
+KikiMail 奇奇邮 $Version
 
 双击 KikiMail.exe 直接运行，无需安装（Win10/11 自带 WebView2）。
 
@@ -80,20 +78,30 @@ KikiMail 奇奇邮 · RS版 $Version
     · Gmail：填邮箱 + 应用专用密码。
   IMAP / SMTP 服务器留空会自动按域名推断。
 
+打开就在「常用收件箱」
+  侧栏账户行尾点 ★，标成常用；打开软件默认停在常用收件箱，那里只聚合 ★ 账户。
+  设置 → 常规：「常用收件箱间隔」默认 30 秒（比整轮快），勾上「挂 IMAP IDLE 长连接」
+  新信几十秒内就推过来（Gmail 实测 20~50 秒），平时每 5 分钟兜底收一次。
+
+窗口
+  默认屏幕居中、两栏；点开邮件才向右展开阅读栏（列表不被压缩，整体仍然居中）。
+  栏宽拖乱了：设置 → 窗口与外观 → 恢复默认窗口布局。
+
 数据在哪
   %APPDATA%\KikiMail\ 下（想换位置：设环境变量 KIKIMAIL_HOME）。
   同机可以和别的邮箱客户端并存，互不影响。
 
 快捷键（设置 → 快捷键 里每条都能改，两列一屏、不用滚动）
-  Ctrl+N 写信   Ctrl+R 收信   Ctrl+Shift+R 全部收   Ctrl+Enter 快速回复
-  Ctrl+F 搜索   Ctrl+, 设置   Ctrl+L 锁定   Ctrl+Q 退出   F1 快捷键表
-  F5 收取   j / k 上下走一封   Ctrl+Shift+D 切亮 / 暗
+  Ctrl+N 写信   Ctrl+R 回复   Ctrl+Shift+R 回复全部   Ctrl+Shift+F 转发
+  Ctrl+Enter 快速回复发送   F5 收取   Ctrl+F 搜索   Ctrl+, 设置
+  Ctrl+L 锁定   Ctrl+Q 退出   F1 快捷键表   j / k 上下走一封
+  Ctrl+Shift+D 切亮 / 暗
 
 能干什么
   · 列表里任意一行点右键：已读、星标、移动到…、归档、删除（删整组也行）、
     翻译、朗读、长截图、导出 PDF、复制主题
   · 侧栏账号名可以拖着换顺序，松手就记住
-  · 收信有新邮件时弹 Windows 通知（设置里能关）
+  · 只有收件箱里的新邮件才弹 Windows 通知（垃圾、已删除不提醒，设置里能关）
 "@
     Set-Content -LiteralPath (Join-Path $packDir '说明.txt') -Value $readme -Encoding utf8
     Remove-Item -LiteralPath $zipVer, $zipLatest -Force -ErrorAction SilentlyContinue
@@ -101,6 +109,22 @@ KikiMail 奇奇邮 · RS版 $Version
     Copy-Item -LiteralPath $zipVer -Destination $zipLatest
     Say ("zip " + [math]::Round((Get-Item -LiteralPath $zipVer).Length / 1MB, 2) + ' MB')
 }
+
+# 3b. 安卓包：有就跟着一起发（apk 由 kikimail-py\android\build.ps1 产出）
+$apkSrc = Join-Path $root "kikimail-py\android\dist\KikiMail-$Version.apk"
+$apkVer = Join-Path $root "dist\KikiMail-$Version.apk"
+$apkLatest = Join-Path $root 'dist\KikiMail.apk'
+$hasApk = Test-Path -LiteralPath $apkSrc
+if ($hasApk -and -not $DryRun) {
+    Remove-Item -LiteralPath $apkVer, $apkLatest -Force -ErrorAction SilentlyContinue
+    Copy-Item -LiteralPath $apkSrc -Destination $apkVer
+    Copy-Item -LiteralPath $apkSrc -Destination $apkLatest
+    Say ("apk " + [math]::Round((Get-Item -LiteralPath $apkVer).Length / 1KB, 1) + ' KB')
+}
+elseif (-not $hasApk) { Say '没有这一版的 apk，只发 Windows 包' }
+
+$assets = @($zipVer, $zipLatest)
+if ($hasApk -and -not $DryRun) { $assets += @($apkVer, $apkLatest) }
 
 # 4. 提交 + 双推
 Say '提交并推送两端'
@@ -128,21 +152,22 @@ else {
 # 5. 建 Release（两端各含带版本号的正身 + 不带版本号的 latest 副本）
 if (-not $SkipRelease -and -not $DryRun) {
     Say "建 Release $tag"
-    $notes = "$Message`n`n包内含 KikiMail.exe（双击即用，Win10/11 自带 WebView2）与 说明.txt。数据在 %APPDATA%\KikiMail\。"
+    $notes = "$Message`n`n包内含 KikiMail.exe（双击即用，Win10/11 自带 WebView2）与 说明.txt；安卓版见 KikiMail-$Version.apk（Android 8.0+）。数据在 %APPDATA%\KikiMail\。"
     $ghHeaders = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; 'User-Agent' = 'vuens'; Accept = 'application/vnd.github+json' }
     $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$ghRepo/releases" -Headers $ghHeaders `
         -Body (@{ tag_name = $tag; name = $tag; body = $notes; target_commitish = 'main' } | ConvertTo-Json) -ContentType 'application/json'
-    foreach ($f in @($zipVer, $zipLatest)) {
+    foreach ($f in $assets) {
         $n = Split-Path -Leaf $f
+        $ctype = if ($n -like '*.apk') { 'application/vnd.android.package-archive' } else { 'application/zip' }
         Invoke-RestMethod -Method Post -Uri "https://uploads.github.com/repos/$ghRepo/releases/$($rel.id)/assets?name=$n" `
-            -Headers @{ Authorization = "Bearer $env:GITHUB_TOKEN"; 'User-Agent' = 'vuens'; 'Content-Type' = 'application/zip' } -InFile $f | Out-Null
+            -Headers @{ Authorization = "Bearer $env:GITHUB_TOKEN"; 'User-Agent' = 'vuens'; 'Content-Type' = $ctype } -InFile $f | Out-Null
     }
     Say 'GitHub Release 完成'
 
     $gtHeaders = @{ Authorization = "token $env:GITEE_TOKEN"; 'Content-Type' = 'application/json' }
     $rel2 = Invoke-RestMethod -Method Post -Uri "https://gitee.com/api/v5/repos/$gtRepo/releases" -Headers $gtHeaders `
         -Body (@{ tag_name = $tag; name = $tag; body = $notes; target_commitish = 'main'; prerelease = $false } | ConvertTo-Json)
-    foreach ($f in @($zipVer, $zipLatest)) {
+    foreach ($f in $assets) {
         Invoke-RestMethod -Method Post -Uri "https://gitee.com/api/v5/repos/$gtRepo/releases/$($rel2.id)/attach_files" `
             -Headers @{ Authorization = "token $env:GITEE_TOKEN" } -Form @{ file = (Get-Item -LiteralPath $f) } | Out-Null
     }

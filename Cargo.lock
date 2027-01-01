@@ -2115,7 +2115,7 @@ dependencies = [
 
 [[package]]
 name = "kikimail-rs"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "chrono",
  "km-core",
@@ -2131,7 +2131,7 @@ dependencies = [
 
 [[package]]
 name = "km-cli"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2141,7 +2141,7 @@ dependencies = [
 
 [[package]]
 name = "km-core"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "async-imap",

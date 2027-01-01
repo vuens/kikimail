@@ -56,6 +56,10 @@ try {
 
     $javac = Join-Path $java "bin\javac.exe"
     $keytool = Join-Path $java "bin\keytool.exe"
+    # d8.bat / apksigner.bat 自己会找 JAVA_HOME 或 PATH 里的 java；脚本已经摸到 JDK 了，
+    # 直接把这两个指过去，省得用户还得先手设环境变量（否则 d8 一步会报“JAVA_HOME is not set”）
+    $env:JAVA_HOME = $java
+    $env:PATH = (Join-Path $java "bin") + ";" + $env:PATH
 
     # 版本号默认取 AndroidManifest.xml，避免包名和清单对不上
     $manifest = Join-Path $here "AndroidManifest.xml"
