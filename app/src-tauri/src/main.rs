@@ -2645,6 +2645,62 @@ fn app_exit(app: tauri::AppHandle) {
 /// 屏幕装不下就把右栏压到放得下为止，最大化时窗口已经是满屏，右栏只能吃剩下的地方。
 /// 前端传的是 CSS 像素，`dpr` 是页面上的 devicePixelRatio —— 这台机器的窗口
 /// 实际是按物理像素摆的（150% 缩放时 CSS 826 = 物理 1239），所以这里按物理像素算。
+/// 窗口所在显示器的工作区，物理像素：(x, y, 宽, 高)。
+/// 不能拿页面报的 screen.avail* 当物理值用：WebView2 报的是 CSS 逻辑像素，
+/// 这台机器 150% 缩放下报 2560×1392，真实物理是 3840×2088 —— 用它居中，
+/// 窗口会明显偏到左上（左边 584、右边 1863），用户看着就是「不是屏幕中央」。
+/// 顺便按窗口「所在那块屏」算，多屏时也不会把窗口居中到主屏去。
+#[cfg(windows)]
+fn monitor_work_area(win: &tauri::WebviewWindow) -> Option<(f64, f64, f64, f64)> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+        fn GetMonitorInfoW(mon: isize, mi: *mut MONITORINFO) -> i32;
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct RECT {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct MONITORINFO {
+        cb_size: u32,
+        rc_monitor: RECT,
+        rc_work: RECT,
+        dw_flags: u32,
+    }
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    let h = win.hwnd().ok()?;
+    unsafe {
+        let mon = MonitorFromWindow(h.0 as isize, MONITOR_DEFAULTTONEAREST);
+        if mon == 0 {
+            return None;
+        }
+        let mut mi = MONITORINFO {
+            cb_size: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut mi) == 0 {
+            return None;
+        }
+        Some((
+            mi.rc_work.left as f64,
+            mi.rc_work.top as f64,
+            (mi.rc_work.right - mi.rc_work.left) as f64,
+            (mi.rc_work.bottom - mi.rc_work.top) as f64,
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+fn monitor_work_area(_win: &tauri::WebviewWindow) -> Option<(f64, f64, f64, f64)> {
+    None
+}
+
 /// 返回「实际给了右栏多少 CSS 宽」，前端拿它设 --rw。
 #[tauri::command]
 fn layout_panes(
@@ -2675,18 +2731,19 @@ fn layout_panes(
     } else {
         (900.0 * dpr).round()
     };
-    // 屏幕边界用页面报的 screen.avail*（物理像素）；current_monitor 在这台机器上
-    // 拿不到（返回 None），单靠它撑不住，所以两个来源取「能用的那个」
-    let mut max_w = if scr_w > 0.0 { scr_w - 40.0 } else { 0.0 };
-    let mut max_h = if scr_h > 0.0 { scr_h - 80.0 } else { 0.0 };
-    if let Some(mon) = window.current_monitor().unwrap_or(None) {
-        if max_w <= 0.0 {
-            max_w = mon.size().width as f64 - 40.0;
+    // 屏幕边界：优先用窗口所在显示器的工作区（Win32 拿的物理像素，最准）；
+    // 拿不到才退回页面报的 screen.avail*（逻辑像素，只当兜底）
+    let area = monitor_work_area(&window);
+    let (area_x, area_y, area_w, area_h) = match area {
+        Some((x, y, w, h)) if w > 200.0 && h > 200.0 => (x, y, w, h),
+        _ => {
+            let w = if scr_w > 0.0 { scr_w } else { target + 40.0 };
+            let h = if scr_h > 0.0 { scr_h } else { height + 80.0 };
+            (0.0, 0.0, w, h)
         }
-        if max_h <= 0.0 {
-            max_h = mon.size().height as f64 - 80.0;
-        }
-    }
+    };
+    let mut max_w = area_w - 40.0;
+    let mut max_h = area_h - 80.0;
     if max_w > 400.0 && target > max_w {
         target = max_w;
         want_rw = (target / dpr - sw - lw).max(0.0);
@@ -2705,13 +2762,10 @@ fn layout_panes(
         ))
         .map_err(|e| e.to_string())?;
     // 摆完尺寸后把整个窗口重新居中：不再用「左上角不动、往右长」的做法 ——
-    // 那样展开右栏时窗口一路向右长，屏幕上看就像整块飘走，靠右边还会长出屏幕
-    // （实测加宽后 rect 到 3735 > 屏宽 2560，右边一大块看不见也点不到）。
-    // 屏幕宽高用页面报的 screen.avail*（这台机器是物理像素），拿不到就按目标尺寸兜底。
-    let scr_w = if scr_w > 0.0 { scr_w } else { target + 40.0 };
-    let scr_h = if scr_h > 0.0 { scr_h } else { height + 80.0 };
-    let nx = ((scr_w - target) / 2.0).max(0.0);
-    let ny = ((scr_h - height) / 2.0).max(0.0);
+    // 那样展开右栏时窗口一路向右长，屏幕上看就像整块飘走，靠右边还会长出屏幕。
+    // 居中基准用上面拿到的「窗口所在显示器工作区」（物理像素），不是页面逻辑像素。
+    let nx = area_x + ((area_w - target) / 2.0).max(0.0);
+    let ny = area_y + ((area_h - height) / 2.0).max(0.0);
     if let Ok(pos) = window.outer_position() {
         if (nx - pos.x as f64).abs() > 0.5 || (ny - pos.y as f64).abs() > 0.5 {
             window
@@ -3872,3 +3926,7 @@ fn main() {
 // build-touch 20270101s
 
 // build-touch 20270101t
+
+// build-touch 20270101u
+
+// build-touch 20270101v
