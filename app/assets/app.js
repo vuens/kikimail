@@ -5388,12 +5388,16 @@ const COL_DEF = { sw: 262, lw: 1000 / DPR, rw: 1280 / DPR };
 /* 右侧栏开合：展开＝窗口往右长（中栏宽度不动），收起＝窗口缩回去。
    READER_W 是右栏默认宽度（物理像素），屏幕装不下时后端会返回一个更小的实际值。 */
 const READER_W = 1280 / DPR;
+/* 默认窗高（CSS 逻辑像素）：实测这台机器（DPR 1.5）开出来是 1312 物理 = 875 CSS。
+   「恢复默认窗口布局」要把高度也归到这一档，不然用户拖高过的窗口只是换个位置居中，
+   看着就像"窗口又跳走了"。 */
+const WIN_H_DEF = 875;
 let paneOpen = false;
 /* 用户定过的栏宽（拖过分界线才会存），没存过就用默认值 */
 function savedCols() {
   try { return JSON.parse(localStorage.getItem('kmrs.cols2') || 'null') || {}; } catch { return {}; }
 }
-async function setPaneOpen(open, force = false) {
+async function setPaneOpen(open, force = false, chOverride = null) {
   const want = !!open;
   document.body.classList.toggle('reader-off', !want);
   const b = $('btnPanel');
@@ -5404,8 +5408,10 @@ async function setPaneOpen(open, force = false) {
     const s = savedCols();
     const sw = Number(s.sw) > 0 ? Number(s.sw) : COL_DEF.sw;
     const lw = Number(s.lw) > 0 ? Number(s.lw) : COL_DEF.lw;
+    // 高度默认沿用页面当前高（用户自己拉过就保持）；复位时传 chOverride 强制回默认档
+    const ch = chOverride != null ? chOverride : window.innerHeight;
     // Tauri 2 命令参数默认按 camelCase 反序列化，scr_w/scr_h 必须写成 scrW/scrH
-    const rw = await api('layout_panes', { open: want, sw, lw, rw: READER_W, dpr: DPR, ch: window.innerHeight, scrW: screen.availWidth, scrH: screen.availHeight });
+    const rw = await api('layout_panes', { open: want, sw, lw, rw: READER_W, dpr: DPR, ch, scrW: screen.availWidth, scrH: screen.availHeight });
     const appEl = document.querySelector('.app');
     if (appEl && typeof rw === 'number') {
       appEl.style.setProperty('--rw', `${Math.round(Math.max(0, rw))}px`);
@@ -5434,7 +5440,8 @@ async function resetWindowLayout() {
   } catch {}
   setColWidths(COL_DEF);
   document.body.classList.remove('reader-off');
-  await setPaneOpen(false, true);
+  // 高度也一起归到默认档：只复位栏宽、高度留着用户拖出来的值，窗口会"换个位置居中"，看着像又跳走了
+  await setPaneOpen(false, true, WIN_H_DEF);
   // 顺手清掉「记住的窗口大小/位置」，不然下次启动又回到拖乱的那一份
   try {
     await api('set_settings', { values: { win_w: '', win_h: '', win_x: '', win_y: '' } });
