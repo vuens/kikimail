@@ -2076,11 +2076,11 @@ mod tests {
     #[test]
     fn 账号能存能读_显示名称默认等于邮箱() {
         let conn = mem();
-        let na = NewAccount::with_defaults("demo@example.com", "x");
+        let na = NewAccount::with_defaults("demo.account@gmail.com", "x");
         let id = upsert_account(&conn, &na).unwrap();
         assert!(id > 0);
-        let a = account_by_email(&conn, "demo@example.com").unwrap().unwrap();
-        assert_eq!(a.display_name, "demo@example.com");
+        let a = account_by_email(&conn, "demo.account@gmail.com").unwrap().unwrap();
+        assert_eq!(a.display_name, "demo.account@gmail.com");
         assert_eq!(a.imap_host, "imap.gmail.com");
     }
 
