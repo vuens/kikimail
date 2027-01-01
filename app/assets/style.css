@@ -1939,3 +1939,14 @@ body { background: transparent; }
 .addrow { display: flex; }
 .inlinerow { display: flex; align-items: center; gap: 8px; }
 .inlinerow > select, .inlinerow > input { flex: 1 1 auto; }
+
+/* ---------------------------------------------------------------- 可拖动区光标 */
+/* 无边框窗口：带 data-tauri-drag-region 的地方就是能拖着窗口走的区域。
+   空白处显示「可抓」手形，按住拖动时变成捏住的手；里面的按钮/输入框/可选文字
+   保持各自的光标，别被手形盖掉（cursor 是继承属性，不排除就会一路传下去）。 */
+[data-tauri-drag-region] { cursor: grab; }
+[data-tauri-drag-region]:active { cursor: grabbing; }
+[data-tauri-drag-region] :is(button, a, .mico, .iconbtn, .chk, .tag, .pill, .row, .qrow) { cursor: pointer; }
+[data-tauri-drag-region] :is(input, textarea, select, h1, .meta, .sub, .subj) { cursor: auto; }
+[data-tauri-drag-region] :is(input:not([type="checkbox"]):not([type="radio"]), textarea) { cursor: text; }
+[data-tauri-drag-region] :is(input[type="checkbox"], input[type="radio"]) { cursor: default; }
