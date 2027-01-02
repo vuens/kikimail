@@ -116,7 +116,12 @@ pub fn send(account: &Account, mail: &OutgoingMail) -> Result<bool> {
     // 网络不通时默认会挂好几分钟，界面会一直卡在「正在发送」，这里压到 25 秒
     let timeout = std::time::Duration::from_secs(25);
     let implicit = account.smtp_port == 465 || account.smtp_ssl;
-    let proxy = crate::proxyconn::active_proxy();
+    // 这个账户自己填了代理就用自己的，没填才跟系统代理
+    let proxy = if account.proxy.trim().is_empty() {
+        crate::proxyconn::active_proxy()
+    } else {
+        Some(account.proxy.trim().to_string())
+    };
 
     // 调用点在 spawn_blocking 线程里（见 app/src-tauri/src/main.rs），
     // 所以这里自带一个单线程 runtime 跑完就丢。
@@ -163,6 +168,7 @@ mod tests {
             color: "#123456".into(),
             signature: String::new(),
             sync_days: 30,
+            proxy: String::new(),
         }
     }
 

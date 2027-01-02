@@ -28,6 +28,7 @@ winreg.workspace = true
 base64.workspace = true
 zip.workspace = true
 sha2.workspace = true
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 
 # 账户密码走 DPAPI（跟普通版 secret.py 同一个格式，能互相读）
 [target.'cfg(windows)'.dependencies]

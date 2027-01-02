@@ -24,6 +24,9 @@ pub struct SyncReport {
     pub rules_hit: Vec<String>,
     /// 服务器上已经没有了、本地被清掉的封数（别的客户端删了/移走的）
     pub purged: usize,
+    /// 这一轮真正新入库的邮件 id（按入库顺序）：右下角「N 封新邮件」的卡片就按它列，
+    /// 否则标题写着 1 封、列表里却是这个文件夹最近的 3 封老信
+    pub new_ids: Vec<i64>,
 }
 
 /// 只同步文件夹列表（设置页里「刷新文件夹」用）
@@ -117,6 +120,7 @@ fn store_one(
             db::replace_attachments(conn, mid, &[])?;
             if !existed {
                 report.inserted += 1;
+                report.new_ids.push(mid);
             }
             return Ok(());
         }
@@ -160,6 +164,7 @@ fn store_one(
     }
     if !existed {
         report.inserted += 1;
+        report.new_ids.push(mid);
     }
     Ok(())
 }

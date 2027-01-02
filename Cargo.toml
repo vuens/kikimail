@@ -23,7 +23,7 @@ webpki-roots = "0.26"
 futures = "0.3"
 regex = "1"
 # 翻译 / WebDAV / 链接安全检测这些外网请求走 reqwest（rustls，跟收信同一条链）
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json", "charset"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json", "charset", "gzip", "brotli", "deflate"] }
 percent-encoding = "2"
 # 系统代理：本机常挂 Clash，环境变量往往是空的、注册表里才有
 winreg = "0.55"

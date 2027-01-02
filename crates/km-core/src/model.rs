@@ -35,6 +35,8 @@ pub struct Account {
     pub color: String,
     pub signature: String,
     pub sync_days: i32,
+    /// 这个账户单独走的 HTTP 代理（`http://127.0.0.1:7890`）；空＝跟系统代理
+    pub proxy: String,
 }
 
 /// 新建账号时给的资料（还没落库，所以没有 id）
@@ -49,21 +51,26 @@ pub struct NewAccount {
     pub smtp_port: u16,
     pub username: String,
     pub secret: String,
+    /// 这个账户单独走的 HTTP 代理；空＝跟系统代理
+    pub proxy: String,
 }
 
 impl NewAccount {
     /// 只填邮箱和密码，剩下的按常见邮箱服务商的公开参数补默认值。
     pub fn with_defaults(email: &str, secret: &str) -> Self {
         let domain = email.rsplit('@').next().unwrap_or("").to_ascii_lowercase();
-        let (provider, imap_host, smtp_host) = match domain.as_str() {
-            "gmail.com" | "googlemail.com" => ("gmail", "imap.gmail.com", "smtp.gmail.com"),
-            "qq.com" | "foxmail.com" => ("qq", "imap.qq.com", "smtp.qq.com"),
-            "163.com" | "126.com" | "yeah.net" => ("netease", "imap.163.com", "smtp.163.com"),
-            "live.com" | "hotmail.com" | "outlook.com" => {
-                ("microsoft", "outlook.office365.com", "smtp.office365.com")
+        let (provider, imap_host, smtp_host, smtp_port) = match domain.as_str() {
+            "gmail.com" | "googlemail.com" => ("gmail", "imap.gmail.com", "smtp.gmail.com", 465),
+            "qq.com" | "foxmail.com" => ("qq", "imap.qq.com", "smtp.qq.com", 465),
+            "163.com" => ("netease", "imap.163.com", "smtp.163.com", 465),
+            "126.com" => ("netease", "imap.126.com", "smtp.126.com", 465),
+            "yeah.net" => ("netease", "imap.yeah.net", "smtp.yeah.net", 465),
+            "live.com" | "hotmail.com" | "outlook.com" | "msn.com" | "outlook.cn" => {
+                ("microsoft", "outlook.office365.com", "smtp.office365.com", 587)
             }
-            "yahoo.com" => ("yahoo", "imap.mail.yahoo.com", "smtp.mail.yahoo.com"),
-            _ => ("custom", "", ""),
+            "yahoo.com" => ("yahoo", "imap.mail.yahoo.com", "smtp.mail.yahoo.com", 465),
+            "icloud.com" | "me.com" => ("icloud", "imap.mail.me.com", "smtp.mail.me.com", 587),
+            _ => ("custom", "", "", 465),
         };
         Self {
             email: email.to_string(),
@@ -72,9 +79,10 @@ impl NewAccount {
             imap_host: imap_host.to_string(),
             imap_port: 993,
             smtp_host: smtp_host.to_string(),
-            smtp_port: 465,
+            smtp_port,
             username: email.to_string(),
             secret: secret.to_string(),
+            proxy: String::new(),
         }
     }
 }

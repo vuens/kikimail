@@ -225,7 +225,9 @@ pub fn apply(conn: &Connection, msg_id: i64, list: &[RuleRow]) -> Result<Vec<Str
                     db::move_messages(conn, &[msg_id], fid)?;
                 }
                 "junk" => {
-                    let fid = db::ensure_folder(conn, f.account_id, "Junk", "垃圾邮件", "junk")?;
+                    // 先认这个账号已有的垃圾邮件夹（服务器上可能叫「垃圾邮件」也可能叫 Junk），
+                    // 认不到才建 Junk：以前一律按名字建，163 账号就多出一个同名垃圾箱。
+                    let fid = db::ensure_role_folder(conn, f.account_id, "junk", "Junk", "垃圾邮件")?;
                     db::move_messages(conn, &[msg_id], fid)?;
                 }
                 "delete" => {

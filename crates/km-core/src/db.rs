@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     sync_days INTEGER DEFAULT 30,
     -- 1 = 设为常用：收件箱进侧栏「常用收件箱」
     pinned INTEGER DEFAULT 0,
+    -- 这个账户单独走的 HTTP 代理；空字符串＝跟系统代理
+    proxy TEXT DEFAULT '',
     created_at TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS folders (
@@ -174,6 +176,8 @@ pub fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
     // 老库升级：CREATE TABLE IF NOT EXISTS 不会补列，这里按需 ALTER
     ensure_column(conn, "accounts", "pinned", "INTEGER DEFAULT 0")?;
+    // 每个账户自己的代理（以前只有全局一个「网络代理」，境外邮箱常常需要单独走）
+    ensure_column(conn, "accounts", "proxy", "TEXT DEFAULT ''")?;
     // 「这一封是本机主动标的已读，还没确认推上服务器」——同步时别再拿服务器的
     // 未读把它盖回去（推成功就清掉，之后重新跟随服务器）
     ensure_column(conn, "messages", "seen_local", "INTEGER NOT NULL DEFAULT 0")?;
@@ -181,6 +185,13 @@ pub fn init(conn: &Connection) -> Result<()> {
     if v < SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
+    // 已经入库的"未来邮件"：伪造发票/推广邮件把 Date 写成几百年后（用户遇到一封 2229 年的），
+    // 列表里永远顶在最前。解析那边已经挡了，这里把老数据也拉回现在这一次就好。
+    conn.execute(
+        "UPDATE messages SET date_ts = CAST(strftime('%s','now') AS INTEGER)
+          WHERE date_ts > CAST(strftime('%s','now') AS INTEGER) + 86400",
+        [],
+    )?;
     Ok(())
 }
 
@@ -217,15 +228,28 @@ pub fn set_account_pinned(conn: &Connection, id: i64, pinned: bool) -> Result<()
     Ok(())
 }
 
+/// 只改这个账户自己的代理（空字符串＝跟着系统代理走）
+pub fn set_account_proxy(conn: &Connection, id: i64, proxy: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE accounts SET proxy = ?2 WHERE id = ?1",
+        params![id, proxy.trim()],
+    )?;
+    Ok(())
+}
+
 pub fn upsert_account(conn: &Connection, a: &NewAccount) -> Result<i64> {
     if a.email.trim().is_empty() {
         return Err(Error::Config("邮箱地址不能为空".into()));
     }
     let now = chrono::Utc::now().to_rfc3339();
+    // 发信加密方式跟着端口走：465 是隐式 TLS，587 / 25 先明文再 STARTTLS。
+    // 以前这里写死 smtp_ssl=1，填了 587（Outlook 只剩这条可用）也按隐式 TLS 连，发信必失败。
+    let starttls = matches!(a.smtp_port, 587 | 25);
+    let smtp_ssl = !starttls;
     conn.execute(
         "INSERT INTO accounts(email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port,
-                             smtp_ssl, starttls, username, secret, created_at)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 0, ?8, ?9, ?10)
+                             smtp_ssl, starttls, username, secret, created_at, proxy)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(email) DO UPDATE SET
              display_name=excluded.display_name,
              provider=excluded.provider,
@@ -233,8 +257,11 @@ pub fn upsert_account(conn: &Connection, a: &NewAccount) -> Result<i64> {
              imap_port=excluded.imap_port,
              smtp_host=excluded.smtp_host,
              smtp_port=excluded.smtp_port,
+             smtp_ssl=excluded.smtp_ssl,
+             starttls=excluded.starttls,
              username=excluded.username,
-             secret=excluded.secret",
+             secret=excluded.secret,
+             proxy=excluded.proxy",
         params![
             a.email,
             if a.display_name.is_empty() { a.email.clone() } else { a.display_name.clone() },
@@ -243,9 +270,12 @@ pub fn upsert_account(conn: &Connection, a: &NewAccount) -> Result<i64> {
             a.imap_port,
             a.smtp_host,
             a.smtp_port,
+            i32::from(smtp_ssl),
+            i32::from(starttls),
             if a.username.is_empty() { a.email.clone() } else { a.username.clone() },
             crate::secret::protect(&a.secret),
-            now
+            now,
+            a.proxy
         ],
     )?;
     let id: i64 = conn.query_row(
@@ -259,7 +289,8 @@ pub fn upsert_account(conn: &Connection, a: &NewAccount) -> Result<i64> {
 pub fn accounts(conn: &Connection) -> Result<Vec<Account>> {
     let mut stmt = conn.prepare(
         "SELECT id, email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port,
-                smtp_ssl, starttls, username, secret, oauth, color, signature, sync_days, oauth_secret
+                smtp_ssl, starttls, username, secret, oauth, color, signature, sync_days, oauth_secret,
+                COALESCE(proxy,'')
          FROM accounts ORDER BY id",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -281,6 +312,7 @@ pub fn accounts(conn: &Connection) -> Result<Vec<Account>> {
             signature: r.get(14)?,
             sync_days: r.get::<_, i64>(15)? as i32,
             oauth_secret: r.get(16)?,
+            proxy: r.get(17)?,
         })
     })?;
     let mut out = Vec::new();
@@ -514,13 +546,162 @@ pub fn refresh_counts(conn: &Connection, folder_id: i64) -> Result<()> {
     Ok(())
 }
 
-pub fn recent_messages(conn: &Connection, folder_id: i64, limit: i64) -> Result<Vec<MessageRow>> {
+pub fn recent_messages(conn: &Connection, folder_id: i64, limit: i64, offset: i64) -> Result<Vec<MessageRow>> {
     let mut stmt = conn.prepare(
         "SELECT id, account_id, folder_id, uid, subject, from_name, from_addr, date_ts,
                 seen, flagged, has_attachment, snippet, labels
-         FROM messages WHERE folder_id=?1 ORDER BY date_ts DESC, id DESC LIMIT ?2",
+         FROM messages WHERE folder_id=?1 ORDER BY date_ts DESC, id DESC LIMIT ?2 OFFSET ?3",
     )?;
-    let rows = stmt.query_map(params![folder_id, limit], |r| {
+    let rows = stmt.query_map(params![folder_id, limit, offset.max(0)], |r| {
+        Ok(MessageRow {
+            id: r.get(0)?,
+            account_id: r.get(1)?,
+            folder_id: r.get(2)?,
+            uid: r.get::<_, i64>(3)? as u32,
+            subject: r.get(4)?,
+            from_name: r.get(5)?,
+            from_addr: r.get(6)?,
+            date_ts: r.get(7)?,
+            seen: r.get::<_, i64>(8)? != 0,
+            flagged: r.get::<_, i64>(9)? != 0,
+            has_attachment: r.get::<_, i64>(10)? != 0,
+            snippet: r.get(11)?,
+            labels: r.get(12)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+/// 一条规则对应的 WHERE 片段（发件人 / 主题 / 两者之一），参数按出现顺序绑定。
+/// agg_messages / agg_ids 共用同一套口径，别各拼各的。
+fn agg_where(kind: &str, kw: &str) -> (String, Vec<rusqlite::types::Value>) {
+    let like = format!("%{}%", kw.to_lowercase());
+    match kind {
+        "subject" => (
+            " AND lower(subject) LIKE ?".to_string(),
+            vec![rusqlite::types::Value::Text(like)],
+        ),
+        "any" => (
+            " AND (lower(subject) LIKE ? OR lower(from_addr || ' ' || from_name) LIKE ?)".to_string(),
+            vec![
+                rusqlite::types::Value::Text(like.clone()),
+                rusqlite::types::Value::Text(like),
+            ],
+        ),
+        _ => (
+            " AND lower(from_addr || ' ' || from_name) LIKE ?".to_string(),
+            vec![rusqlite::types::Value::Text(like)],
+        ),
+    }
+}
+
+/// 一条规则命中的邮件 id（只取 id，专门给「这一组多少封」这种统计用，省内存）
+pub fn agg_ids(
+    conn: &Connection,
+    account_id: Option<i64>,
+    folder_id: Option<i64>,
+    kind: &str,
+    kw: &str,
+) -> Result<Vec<i64>> {
+    let mut sql = String::from("SELECT id FROM messages WHERE 1=1");
+    let mut args: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(a) = account_id {
+        sql.push_str(" AND account_id = ?");
+        args.push(rusqlite::types::Value::Integer(a));
+    }
+    if let Some(f) = folder_id {
+        sql.push_str(" AND folder_id = ?");
+        args.push(rusqlite::types::Value::Integer(f));
+    }
+    let (w, mut wa) = agg_where(kind, kw);
+    sql.push_str(&w);
+    args.append(&mut wa);
+    sql.push_str(" LIMIT 500000");
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| r.get::<_, i64>(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+/// 一次算好多组的封数：`groups[i]` 是第 i 组的关键词列表（kind, kw），
+/// 组内多条关键词按邮件 id 去重，不会把同一封算两遍。
+/// 设置页几十上百条规则也只走一次 IPC，不用一组一次来回。
+pub fn agg_group_counts(
+    conn: &Connection,
+    account_id: Option<i64>,
+    folder_id: Option<i64>,
+    groups: &[(Vec<(String, String)>)],
+) -> Result<Vec<i64>> {
+    let mut out = Vec::with_capacity(groups.len());
+    for g in groups {
+        let mut ids = std::collections::HashSet::new();
+        for (kind, kw) in g {
+            for id in agg_ids(conn, account_id, folder_id, kind, kw)? {
+                ids.insert(id);
+            }
+        }
+        out.push(ids.len() as i64);
+    }
+    Ok(out)
+}
+
+/// 一条聚合规则命中的**全部**邮件。
+///
+/// 主列表一次只加载一页（默认 500 封），老邮件根本不在内存里；如果只数已经加载的
+/// 那些行，一个「中国石化」的组会显示 32 封，而库里其实有 137 封。所以组的角标和
+/// 点开后的二级列表都以这里为准。
+/// `kind`：from＝发件人（显示名或地址）含、subject＝主题含、any＝两者之一含。
+pub fn agg_messages(
+    conn: &Connection,
+    account_id: Option<i64>,
+    folder_id: Option<i64>,
+    kind: &str,
+    kw: &str,
+    limit: i64,
+) -> Result<Vec<MessageRow>> {
+    let like = format!("%{}%", kw.to_lowercase());
+    let mut sql = String::from(
+        "SELECT id, account_id, folder_id, uid, subject, from_name, from_addr, date_ts,
+                seen, flagged, has_attachment, snippet, labels
+         FROM messages WHERE 1=1",
+    );
+    let mut args: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(a) = account_id {
+        sql.push_str(" AND account_id = ?");
+        args.push(rusqlite::types::Value::Integer(a));
+    }
+    if let Some(f) = folder_id {
+        sql.push_str(" AND folder_id = ?");
+        args.push(rusqlite::types::Value::Integer(f));
+    }
+    match kind {
+        "subject" => {
+            sql.push_str(" AND lower(subject) LIKE ?");
+            args.push(rusqlite::types::Value::Text(like));
+        }
+        "any" => {
+            sql.push_str(" AND (lower(subject) LIKE ? OR lower(from_addr || ' ' || from_name) LIKE ?)");
+            args.push(rusqlite::types::Value::Text(like.clone()));
+            args.push(rusqlite::types::Value::Text(like));
+        }
+        _ => {
+            sql.push_str(" AND lower(from_addr || ' ' || from_name) LIKE ?");
+            args.push(rusqlite::types::Value::Text(like));
+        }
+    }
+    sql.push_str(" ORDER BY date_ts DESC, id DESC LIMIT ?");
+    args.push(rusqlite::types::Value::Integer(limit.max(1)));
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
         Ok(MessageRow {
             id: r.get(0)?,
             account_id: r.get(1)?,
@@ -600,6 +781,7 @@ pub fn search_messages(
     folder_id: Option<i64>,
     query: &str,
     limit: i64,
+    offset: i64,
 ) -> Result<Vec<MessageRow>> {
     let mut sql = String::from(
         "SELECT id, account_id, folder_id, uid, subject, from_name, from_addr, date_ts,
@@ -680,8 +862,9 @@ pub fn search_messages(
             }
         }
     }
-    sql.push_str(" ORDER BY date_ts DESC, id DESC LIMIT ?");
+    sql.push_str(" ORDER BY date_ts DESC, id DESC LIMIT ? OFFSET ?");
     args.push(rusqlite::types::Value::Integer(limit));
+    args.push(rusqlite::types::Value::Integer(offset.max(0)));
 
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
@@ -893,6 +1076,7 @@ pub fn view_messages(
     view: &str,
     account: Option<i64>,
     limit: i64,
+    offset: i64,
 ) -> Result<Vec<MessageRow>> {
     let cond = view_cond(conn, view);
     let sql = format!(
@@ -900,10 +1084,13 @@ pub fn view_messages(
                 m.date_ts, m.seen, m.flagged, m.has_attachment, m.snippet, m.labels
            FROM messages m JOIN folders f ON f.id = m.folder_id
           WHERE ({cond}) AND (?2 = 0 OR m.account_id = ?2)
-          ORDER BY m.date_ts DESC, m.id DESC LIMIT ?1"
+          ORDER BY m.date_ts DESC, m.id DESC LIMIT ?1 OFFSET ?3"
     );
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params![limit, account.unwrap_or(0)], map_message_row)?;
+    let rows = stmt.query_map(
+        params![limit, account.unwrap_or(0), offset.max(0)],
+        map_message_row,
+    )?;
     let mut out = Vec::new();
     for row in rows {
         out.push(row?);
@@ -1119,7 +1306,8 @@ pub fn set_account_oauth(conn: &Connection, id: i64, refresh: &str) -> Result<()
 pub fn account_by_id(conn: &Connection, id: i64) -> Result<Option<Account>> {
     let mut stmt = conn.prepare(
         "SELECT id, email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port,
-                smtp_ssl, starttls, username, secret, oauth, color, signature, sync_days, oauth_secret
+                smtp_ssl, starttls, username, secret, oauth, color, signature, sync_days, oauth_secret,
+                COALESCE(proxy,'')
            FROM accounts WHERE id = ?1",
     )?;
     let acc = stmt
@@ -1142,6 +1330,7 @@ pub fn account_by_id(conn: &Connection, id: i64) -> Result<Option<Account>> {
                 signature: r.get(14)?,
                 sync_days: r.get::<_, i64>(15)? as i32,
                 oauth_secret: r.get(16)?,
+                proxy: r.get(17)?,
             })
         })
         .optional()?;
@@ -1161,6 +1350,38 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
         params![key, value],
     )?;
     Ok(())
+}
+
+/// 修一次「列表摘要里是 CSS / HTML 代码」的老邮件。
+///
+/// 早期只给 HTML 正文的邮件取摘要时只去了标签、没先扔掉 `<style>`/`<script>`，
+/// 于是 `.fix_media,.netease_mail_readhtml{display:block!important}` 这种 CSS
+/// 就跑到列表第二行去了（用户报的乱码）。只挑明显是代码的行重算，正常摘要不碰。
+pub fn repair_bad_snippets(conn: &Connection) -> Result<usize> {
+    let mut stmt = conn.prepare(
+        "SELECT id, COALESCE(body_text,''), COALESCE(body_html,'') FROM messages
+          WHERE snippet LIKE '%{%' OR snippet LIKE '%<%'
+             OR snippet LIKE '%!important%' OR snippet LIKE '%@media%'
+             OR snippet LIKE '%display:%' OR snippet LIKE '%font-family%'
+             OR snippet LIKE '%[cid:%' OR snippet LIKE '%mailto:%'
+             OR snippet LIKE '%HTML%' OR snippet LIKE '%.css%'",
+    )?;
+    let rows: Vec<(i64, String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+    let mut fixed = 0usize;
+    for (id, body_text, body_html) in rows {
+        let plain = crate::mime::best_plain(&body_text, &body_html);
+        let sn = crate::mime::make_snippet(&plain);
+        // 换一路还是代码/空的：宁可不动，别写回同样的垃圾
+        if sn.trim().is_empty() || crate::mime::looks_like_code(&sn) {
+            continue;
+        }
+        conn.execute("UPDATE messages SET snippet=?1 WHERE id=?2", params![sn, id])?;
+        fixed += 1;
+    }
+    Ok(fixed)
 }
 
 /// 删掉的 uid 记成墓碑，下一轮同步不会再把它拉回来（Python 版踩过的坑）
@@ -1447,7 +1668,7 @@ pub fn recent_viewed_rows(conn: &Connection, limit: i64) -> Result<Vec<RecentRow
     Ok(out)
 }
 /// 有备注/待办/标签的邮件（侧栏「备注」「待办」视图用）
-pub fn view_extra(conn: &Connection, kind: &str, limit: i64) -> Result<Vec<MessageRow>> {
+pub fn view_extra(conn: &Connection, kind: &str, limit: i64, offset: i64) -> Result<Vec<MessageRow>> {
     let cond = match kind {
         "notes" => "TRIM(COALESCE(m.note,'')) <> ''",
         "todos" => "m.todo = 1 AND m.todo_done = 0",
@@ -1457,10 +1678,10 @@ pub fn view_extra(conn: &Connection, kind: &str, limit: i64) -> Result<Vec<Messa
         "SELECT m.id, m.account_id, m.folder_id, m.uid, m.subject, m.from_name, m.from_addr,
                 m.date_ts, m.seen, m.flagged, m.has_attachment, m.snippet, m.labels
            FROM messages m WHERE {cond}
-          ORDER BY m.date_ts DESC, m.id DESC LIMIT ?1"
+          ORDER BY m.date_ts DESC, m.id DESC LIMIT ?1 OFFSET ?2"
     );
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params![limit], map_message_row)?;
+    let rows = stmt.query_map(params![limit, offset.max(0)], map_message_row)?;
     let mut out = Vec::new();
     for row in rows {
         out.push(row?);
@@ -1504,7 +1725,7 @@ pub fn archive_messages(conn: &Connection, ids: &[i64]) -> Result<usize> {
             .query_row("SELECT account_id FROM messages WHERE id=?1", params![id], |r| r.get(0))
             .optional()?;
         let Some(acc) = acc else { continue };
-        let fid = ensure_folder(conn, acc, "Archive", "归档", "archive")?;
+        let fid = ensure_role_folder(conn, acc, "archive", "Archive", "归档")?;
         conn.execute("UPDATE messages SET folder_id=?2 WHERE id=?1", params![id, fid])?;
         n += 1;
     }
@@ -1526,7 +1747,6 @@ pub fn move_messages(conn: &Connection, ids: &[i64], folder_id: i64) -> Result<u
     Ok(n)
 }
 
-/// 找/建一个按角色定位的文件夹
 /// 单个文件夹（按 id）
 pub fn folder_by_id(conn: &Connection, id: i64) -> Result<Option<Folder>> {
     let out = conn
@@ -1587,6 +1807,29 @@ pub fn ensure_folder(
         params![account_id, name, display, role],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// 找/建一个按角色定位的文件夹：
+/// 先按 role 认（服务器上同一种夹可能有两个名字，163 就有「垃圾邮件」和 Junk），
+/// 认到就直接用，认不到才按给定的名字建，免得规则动作又凿出第三个同名夹。
+pub fn ensure_role_folder(
+    conn: &Connection,
+    account_id: i64,
+    role: &str,
+    name: &str,
+    display: &str,
+) -> Result<i64> {
+    if let Some(id) = conn
+        .query_row(
+            "SELECT id FROM folders WHERE account_id=?1 AND role=?2 ORDER BY id LIMIT 1",
+            params![account_id, role],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+    {
+        return Ok(id);
+    }
+    ensure_folder(conn, account_id, name, display, role)
 }
 
 /// 服务器改名成功后改本地：这条夹子换名字，挂在它下面的子夹前缀也跟着换。
@@ -2085,6 +2328,30 @@ mod tests {
     }
 
     #[test]
+    fn 发信加密方式跟着端口走_587走starttls() {
+        let conn = mem();
+        // Outlook 只能走 587 STARTTLS，落库后不能还被当成隐式 TLS
+        upsert_account(&conn, &NewAccount::with_defaults("me@outlook.com", "p")).unwrap();
+        let a = account_by_email(&conn, "me@outlook.com").unwrap().unwrap();
+        assert_eq!(a.smtp_port, 587);
+        assert!(a.starttls, "587 必须标成 STARTTLS");
+        assert!(!a.smtp_ssl, "587 不能同时标成隐式 TLS");
+
+        // 老服务商仍是 465 隐式 TLS
+        upsert_account(&conn, &NewAccount::with_defaults("me@163.com", "p")).unwrap();
+        let b = account_by_email(&conn, "me@163.com").unwrap().unwrap();
+        assert_eq!(b.smtp_port, 465);
+        assert!(b.smtp_ssl && !b.starttls);
+
+        // 改端口再存一次，加密方式要跟着改
+        let mut na = NewAccount::with_defaults("me@outlook.com", "p");
+        na.smtp_port = 465;
+        upsert_account(&conn, &na).unwrap();
+        let c = account_by_email(&conn, "me@outlook.com").unwrap().unwrap();
+        assert!(c.smtp_ssl && !c.starttls, "改回 465 要回到隐式 TLS");
+    }
+
+    #[test]
     fn 同一封邮件重复落库不会变两条() {
         let conn = mem();
         let id = upsert_account(&conn, &NewAccount::with_defaults("a@b.com", "p")).unwrap();
@@ -2099,7 +2366,7 @@ mod tests {
         let m2 = upsert_message(&conn, id, fid, 7, 120, true, false, &m).unwrap();
         assert_eq!(m1, m2);
         refresh_counts(&conn, fid).unwrap();
-        let rows = recent_messages(&conn, fid, 10).unwrap();
+        let rows = recent_messages(&conn, fid, 10, 0).unwrap();
         assert_eq!(rows.len(), 1);
         assert!(rows[0].seen);
     }

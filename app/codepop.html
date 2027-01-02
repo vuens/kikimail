@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>KikiMail 验证码</title>
+<style>
+  /* 桌面右下角的验证码卡：跟新邮件小窗一样是独立窗口（无边框、透明底、置顶、不进任务栏）。
+     之所以不画在主窗口里——主窗口可能被最小化或缩在角落，验证码是要抬头就看见的东西。 */
+  :root {
+    --bg: #ffffff;
+    --border: #dfe6f2;
+    --text: #1b2230;
+    --text-sub: #7b8698;
+    --accent: #2f6fed;
+    --accent-soft: #eaf1ff;
+  }
+  body.dark {
+    --bg: #1f232c;
+    --border: #38414f;
+    --text: #e8edf6;
+    --text-sub: #96a1b4;
+    --accent: #5b8cff;
+    --accent-soft: #26344f;
+  }
+  html, body { margin: 0; padding: 0; height: 100%; background: transparent; overflow: hidden; }
+  .card {
+    height: 100%;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    padding: 11px 14px 12px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, .28);
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    color: var(--text);
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .head { display: flex; align-items: center; }
+  .head b { font-size: 13px; font-weight: 600; }
+  .grow { flex: 1; }
+  .x { border: 0; background: transparent; color: var(--text-sub); font-size: 14px; line-height: 1; cursor: pointer; padding: 3px 5px; border-radius: 7px; }
+  .x:hover { background: var(--accent-soft); color: var(--text); }
+  .code { font-size: 31px; font-weight: 700; letter-spacing: 2px; color: var(--accent); line-height: 1.28; margin: 1px 0 1px; }
+  .meta { font-size: 11.5px; color: var(--text-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 10px; }
+  .btns { display: flex; gap: 8px; }
+  .btns button {
+    flex: 1;
+    font-family: inherit;
+    font-size: 12.5px;
+    padding: 8px 0;
+    border-radius: 9px;
+    cursor: pointer;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text);
+  }
+  .btns button:hover { filter: brightness(.97); }
+  .btns #copy { background: var(--accent-soft); border-color: var(--accent-soft); color: var(--accent); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="head"><b>收到验证码</b><span class="grow"></span><button class="x" id="x" title="收起">✕</button></div>
+  <div class="code" id="codeVal"></div>
+  <div class="meta" id="meta"></div>
+  <div class="btns">
+    <button id="copy">复制验证码</button>
+    <button id="open">看这封邮件</button>
+  </div>
+</div>
+<script>
+  const call = (cmd, args) => {
+    const t = window.__TAURI__;
+    if (t?.core?.invoke) return t.core.invoke(cmd, args || {});
+    return Promise.resolve();
+  };
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  let cur = { code: '', id: 0 };
+
+  function applyTheme(pref, variant) {
+    const dark = pref === 'dark' || (pref !== 'light' && (window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false));
+    document.body.className = dark ? 'dark' : 'light';
+    const accents = {
+      classic: ['#2f6fed', '#eaf1ff', '#5b8cff', '#26344f'],
+      violet: ['#7c5cff', '#f1ecff', '#9a80ff', '#2e2749'],
+      teal: ['#0f9d8a', '#e4f8f4', '#2bc0a8', '#163a35'],
+      amber: ['#e08b1f', '#fdf2e2', '#f0a63c', '#3b2c17'],
+      rose: ['#e0447a', '#fdedf3', '#f06a98', '#3d1d2a'],
+    };
+    const a = accents[variant] || accents.classic;
+    document.body.style.setProperty('--accent', a[dark ? 2 : 0]);
+    document.body.style.setProperty('--accent-soft', a[dark ? 3 : 1]);
+  }
+
+  window.kmCode = (n) => {
+    if (!n) return;
+    cur = { code: String(n.code || ''), id: Number(n.id) || 0 };
+    applyTheme(n.theme || 'system', n.variant || 'classic');
+    document.getElementById('codeVal').textContent = cur.code;
+    const meta = [n.from, n.subject].filter(Boolean).join(' · ');
+    document.getElementById('meta').textContent = meta;
+    document.getElementById('copy').textContent = '复制验证码';
+  };
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* 兜底 */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  document.getElementById('copy').addEventListener('click', async () => {
+    if (!cur.code) return;
+    const ok = await copyText(cur.code);
+    const b = document.getElementById('copy');
+    b.textContent = ok ? '已复制' : '复制失败，手选一下';
+    setTimeout(() => { b.textContent = '复制验证码'; }, 1600);
+  });
+
+  document.getElementById('open').addEventListener('click', () => {
+    if (cur.id) call('code_pop_open', { id: cur.id });
+    else call('code_pop_hide', {});
+  });
+
+  document.getElementById('x').addEventListener('click', () => call('code_pop_hide', {}));
+
+  // 窗口是提前建好藏着的，页面 ready 可能晚于第一次弹，自己取一次
+  call('code_pop_note').then((s) => {
+    if (!s) return;
+    try { window.kmCode(JSON.parse(s)); } catch { /* 内容不对就不画 */ }
+  });
+</script>
+</body>
+</html>

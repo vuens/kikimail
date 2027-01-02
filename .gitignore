@@ -8,3 +8,6 @@ app/dist/
 .idea/
 .vscode/
 dist/
+
+# 换图标前的旧图备份，不进仓库
+backup-before-coral/

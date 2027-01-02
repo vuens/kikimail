@@ -39,7 +39,12 @@ impl ImapConfig {
             user: if a.username.is_empty() { a.email.clone() } else { a.username.clone() },
             pass: if refresh.is_some() { String::new() } else { a.secret.clone() },
             refresh,
-            proxy: crate::proxyconn::active_proxy(),
+            // 这个账户自己填了代理就用自己的，没填才跟系统代理
+            proxy: if a.proxy.trim().is_empty() {
+                crate::proxyconn::active_proxy()
+            } else {
+                Some(a.proxy.trim().to_string())
+            },
         }
     }
 }
@@ -69,6 +74,16 @@ impl async_imap::Authenticator for Xoauth2 {
     }
 }
 
+/// 亮明身份：网易（163 / 126 / yeah）这类服务商不认没声明客户端身份的连接——
+/// 登录能过，但一 SELECT 就回 "Unsafe Login. Please contact kefu@…"，
+/// 表现就是「添加账户成功、收件箱却永远空着」。ID 只是报个名字，
+/// 不支持的服务器会回 BAD，忽略即可。
+async fn declare_client(session: &mut async_imap::Session<TlsStream>) {
+    let _ = session
+        .run_command_and_check_ok("ID (\"name\" \"KikiMail\" \"version\" \"1.5\" \"vendor\" \"KikiMail\")")
+        .await;
+}
+
 /// 连上并登录；OAuth 账号走 XOAUTH2，其余走普通的 LOGIN
 pub(crate) async fn login(cfg: &ImapConfig, stream: TlsStream) -> Result<async_imap::Session<TlsStream>> {
     let client = Client::new(stream);
@@ -77,19 +92,23 @@ pub(crate) async fn login(cfg: &ImapConfig, stream: TlsStream) -> Result<async_i
         let payload = crate::oauth::xoauth2_string(&cfg.user, &token.access_token);
         let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let auth = Xoauth2 { payload, sent: false, said: said.clone() };
-        return client.authenticate("XOAUTH2", auth).await.map_err(|(e, _)| {
+        let mut session = client.authenticate("XOAUTH2", auth).await.map_err(|(e, _)| {
             let extra = said.lock().map(|s| s.trim().to_string()).unwrap_or_default();
             if extra.is_empty() {
                 Error::Imap(format!("OAuth 认证失败：{e}（token 没通过服务器校验，重新授权一次）"))
             } else {
                 Error::Imap(format!("OAuth 认证失败：服务器说 {extra}"))
             }
-        });
+        })?;
+        declare_client(&mut session).await;
+        return Ok(session);
     }
-    client
+    let mut session = client
         .login(cfg.user.clone(), cfg.pass.clone())
         .await
-        .map_err(|(e, _)| Error::Imap(format!("登录失败：{e}")))
+        .map_err(|(e, _)| Error::Imap(format!("登录失败：{e}")))?;
+    declare_client(&mut session).await;
+    Ok(session)
 }
 
 pub(crate) async fn connect(cfg: &ImapConfig) -> Result<TlsStream> {
@@ -117,7 +136,9 @@ pub(crate) async fn connect(cfg: &ImapConfig) -> Result<TlsStream> {
     let mut tls = connector
         .connect(server_name, tcp)
         .await
-        .map_err(|e| Error::Imap(format!("TLS 握手失败：{e}（证书/网络问题）")))?;
+        .map_err(|e| Error::Imap(format!(
+            "TLS 握手失败：{e}（多半是网络或代理这一下抖了，隔几秒再收一次通常就好）"
+        )))?;
     // 先把服务器问候语（`* OK ...`）读掉再交给 async-imap。
     // 微软的服务器会把问候语和 `+` 续行挤在同一个 TLS 记录里发，async-imap 自己没先读问候语，
     // 一上来就发 AUTHENTICATE，收到这一坨以后解析就乱了，最后只能看到「连接被关掉」。

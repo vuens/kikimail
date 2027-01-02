@@ -92,11 +92,11 @@ where
     }
 }
 
-/// 调试日志：IDLE 收到什么推送都记一笔，出问题时看 `%APPDATA%\KikiMail\idle_debug.log`。
+/// 调试日志：IDLE 收到什么推送都记一笔，出问题时看 `<数据目录>\logs\idle_debug.log`。
 /// 只写几行短文本，平时几乎不产生 IO。
 fn dbg_log(msg: &str) {
     use std::io::Write;
-    let p = crate::home_dir().join("idle_debug.log");
+    let p = crate::logs_dir().join("idle_debug.log");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
         let _ = writeln!(f, "{} {}", chrono::Local::now().format("%m-%d %H:%M:%S"), msg);
     }

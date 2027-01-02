@@ -159,10 +159,11 @@ fn messages(
     state: tauri::State<'_, App>,
     folder_id: Option<i64>,
     limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<MessageRow>, String> {
     let Some(fid) = folder_id else { return Ok(Vec::new()) };
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    db::recent_messages(&conn, fid, limit.unwrap_or(500))
+    db::recent_messages(&conn, fid, limit.unwrap_or(500), offset.unwrap_or(0))
         .map_err(|e| e.to_string())
 }
 
@@ -173,19 +174,22 @@ fn search(
     folder_id: Option<i64>,
     q: String,
     limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<MessageRow>, String> {
     // 不带 folder_id 就是全库搜：网易邮箱大师那种「在所有邮件里搜」的体验
     let _ = folder_id;
+    let off = offset.unwrap_or(0);
     if q.trim().is_empty() {
         let conn = state.conn.lock().map_err(|e| e.to_string())?;
         if let Some(fid) = folder_id {
-            return db::recent_messages(&conn, fid, limit.unwrap_or(500))
+            return db::recent_messages(&conn, fid, limit.unwrap_or(500), off)
                 .map_err(|e| e.to_string());
         }
         return Ok(Vec::new());
     }
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    db::search_messages(&conn, folder_id, &q, limit.unwrap_or(500)).map_err(|e| e.to_string())
+    db::search_messages(&conn, folder_id, &q, limit.unwrap_or(500), off)
+        .map_err(|e| e.to_string())
 }
 
 /// 「正在收信」的闸门：定时同步（每分钟一次）和手动「收全部 / 全量收取」很容易撞在一起，
@@ -217,11 +221,11 @@ impl Drop for SyncGuard {
 }
 
 /// 「已读推回服务器」这条链跑在后台线程里、调用处是 `let _ =`，失败本来是静默的。
-/// 落一行到 `<home>/push_seen.log`，出问题（token 过期、代理断线、SELECT 被拒）
+/// 落一行到 `<数据目录>\logs\push_seen.log`，出问题（token 过期、代理断线、SELECT 被拒）
 /// 时能直接看出是哪个账号哪个邮箱、错在哪，不用靠猜。
 fn log_push_seen(line: &str) {
     use std::io::Write;
-    let home = km_core::home_dir();
+    let home = km_core::logs_dir();
     let _ = std::fs::create_dir_all(&home);
     let path = home.join("push_seen.log");
     if let Ok(meta) = std::fs::metadata(&path) {
@@ -516,7 +520,7 @@ fn sync_folder_blocking(app: &tauri::AppHandle, folder_id: i64) -> Result<String
             // 新邮件提示：优先弹「桌面右下角的小窗」（独立无边框窗口，置顶、不进任务栏，
             // 样式跟主界面同一套），不弹 Windows 系统通知——系统会把它挂到宿主进程名下
             // （从脚本起就是「Windows PowerShell」），名字图标都不归程序管。
-            let latest = db::recent_messages(&conn, folder_id, 3).unwrap_or_default();
+            let latest = db::recent_messages(&conn, folder_id, 40, 0).unwrap_or_default();
             let get = |k: &str| db::get_setting(&conn, k).ok().flatten();
             let notify_on = get("notify_new_mail").as_deref() != Some("0");
             let only_inbox = get("notify_only_inbox").as_deref() == Some("1");
@@ -527,7 +531,16 @@ fn sync_folder_blocking(app: &tauri::AppHandle, folder_id: i64) -> Result<String
             );
             let dnd = get("dnd").as_deref() == Some("1");
             let want = notify_on && (!only_inbox || folder.role == "inbox") && !quiet && !dnd;
-            let mut items: Vec<NoteItem> = latest.iter().take(3).map(note_item).collect();
+            // 卡片里只列这一轮真新到的（最多 3 行），别把文件夹里最近的老信都算进来
+            let mut items: Vec<NoteItem> = latest
+                .iter()
+                .filter(|m| report.new_ids.contains(&m.id))
+                .take(3)
+                .map(note_item)
+                .collect();
+            if items.is_empty() {
+                items = latest.iter().take(report.inserted.min(3)).map(note_item).collect();
+            }
             attach_codes(&mut items, &hits);
             let mut payload = NewMailNote {
                 title: format!("{} · {} 封新邮件", folder.display, report.inserted),
@@ -549,7 +562,7 @@ fn sync_folder_blocking(app: &tauri::AppHandle, folder_id: i64) -> Result<String
                 let _ = app.emit("km-codes", &hits);
             }
             if payload.sound {
-                play_notify_sound();
+                play_notify_sound(&get("notify_sound_name").unwrap_or_default());
             }
             let _ = app.emit("km-newmail", &payload);
         }
@@ -577,6 +590,28 @@ fn sync_folder_blocking(app: &tauri::AppHandle, folder_id: i64) -> Result<String
 static IDLE_PENDING: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 /// 总控只启动一次
 static IDLE_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 测速互斥：手动点「测一下各通道速度」和后台自动测速不能同时打接口，
+/// 两边一起冲只会把免费通道打进限流。
+static BENCH_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 自动测速总控只启动一次
+static BENCH_LOOP_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 拿到测速权，用完（包括提前 return / 出错）自动还回去
+struct BenchLease;
+impl BenchLease {
+    fn try_take() -> Option<BenchLease> {
+        if BENCH_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            None
+        } else {
+            Some(BenchLease)
+        }
+    }
+}
+impl Drop for BenchLease {
+    fn drop(&mut self) {
+        BENCH_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 fn idle_push_on() -> bool {
     km_core::open_db()
@@ -740,9 +775,10 @@ fn view(
     kind: String,
     account_id: Option<i64>,
     limit: Option<i64>,
+    offset: Option<i64>,
 ) -> Result<Vec<MessageRow>, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    db::view_messages(&conn, &kind, account_id, limit.unwrap_or(500))
+    db::view_messages(&conn, &kind, account_id, limit.unwrap_or(500), offset.unwrap_or(0))
         .map_err(|e| e.to_string())
 }
 
@@ -864,9 +900,13 @@ fn add_account(
     smtp_host: Option<String>,
     smtp_port: Option<u16>,
     oauth_refresh: Option<String>,
+    proxy: Option<String>,
 ) -> Result<i64, String> {
     let email = email.trim().to_string();
     let mut na = km_core::model::NewAccount::with_defaults(&email, secret.trim());
+    if let Some(p) = proxy {
+        na.proxy = p.trim().to_string();
+    }
     if let Some(d) = display_name {
         if !d.trim().is_empty() {
             na.display_name = d.trim().to_string();
@@ -913,7 +953,12 @@ fn add_account(
         // 后台线程跑，不占界面这把锁，添加账户的弹窗立刻就能关掉
         let handle = app.clone();
         std::thread::spawn(move || {
-            let _ = run_full_sync(&handle, Some(id));
+            // 这一轮的结果得让用户看见：失败也要说出来，别只显示「拉取完了」却是 0 封
+            let msg = run_full_sync(&handle, Some(id));
+            let _ = handle.emit(
+                "km-acct-fullsync",
+                serde_json::json!({ "accountId": id, "msg": msg }),
+            );
         });
     }
     Ok(id)
@@ -1052,6 +1097,107 @@ async fn refresh_folders(app: tauri::AppHandle, account_id: i64) -> Result<usize
     .map_err(|e| e.to_string())?
 }
 
+/// 测试连接：拿界面里刚填的那几个值真连一次 IMAP（只列文件夹，不落库、不建账号）
+#[tauri::command]
+async fn probe_imap(
+    email: String,
+    secret: String,
+    imap_host: String,
+    imap_port: Option<u16>,
+    proxy: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = imap_host.trim().to_string();
+        if host.is_empty() {
+            return Err("先填 IMAP 服务器".to_string());
+        }
+        let email = email.trim().to_string();
+        if email.is_empty() {
+            return Err("先填邮箱地址".to_string());
+        }
+        if secret.trim().is_empty() {
+            return Err("先填密码 / 授权码".to_string());
+        }
+        // 造一个不落库的临时账号，走跟正常收信完全同一条连接路径
+        let acc = km_core::model::Account {
+            id: 0,
+            display_name: email.clone(),
+            email: email.clone(),
+            provider: String::new(),
+            imap_host: host.clone(),
+            imap_port: imap_port.unwrap_or(993),
+            smtp_host: String::new(),
+            smtp_port: 465,
+            smtp_ssl: true,
+            starttls: false,
+            username: email,
+            secret: secret.trim().to_string(),
+            oauth: String::new(),
+            oauth_secret: String::new(),
+            color: String::new(),
+            signature: String::new(),
+            sync_days: 30,
+            proxy: proxy.unwrap_or_default().trim().to_string(),
+        };
+        let cfg = km_core::imap::ImapConfig::from_account(&acc);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let remote = rt
+            .block_on(km_core::imap::list_folders(&cfg))
+            .map_err(|e| format!("{e}"))?;
+        let names: Vec<String> = remote.iter().take(5).map(|f| f.name.clone()).collect();
+        Ok(format!(
+            "连上了：{} 个文件夹（{}）",
+            remote.len(),
+            if names.is_empty() {
+                "没有可列出的文件夹".to_string()
+            } else {
+                names.join("、")
+            }
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 测试代理：只介质代理能不能打通到这台邮箱的 IMAP 端口（不登录、不建连接池）。
+/// 填了代理却连不上，用户一眼就知道是代理的问题还是账号的问题。
+#[tauri::command]
+async fn probe_proxy(proxy: String, host: String, port: Option<u16>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = proxy.trim().to_string();
+        if p.is_empty() {
+            return Err("先填代理地址，比如 http://127.0.0.1:7890".to_string());
+        }
+        if km_core::proxyconn::split_proxy(&p).is_none() {
+            return Err(format!("地址看不懂：{p}（写成 http://主机:端口，只支持 HTTP 代理）"));
+        }
+        let host = if host.trim().is_empty() { "imap.gmail.com".to_string() } else { host.trim().to_string() };
+        let port = port.unwrap_or(993);
+        let t0 = std::time::Instant::now();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        match rt.block_on(km_core::proxyconn::open(
+            Some(&p),
+            &host,
+            port,
+            std::time::Duration::from_secs(12),
+        )) {
+            Ok(_) => Ok(format!(
+                "代理能用：经 {p} 连到了 {host}:{port}（{} ms）",
+                t0.elapsed().as_millis()
+            )),
+            Err(e) => Err(format!("代理连不上：{e}")),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// 某封邮件的附件清单
 #[tauri::command]
 fn attachments(
@@ -1059,7 +1205,22 @@ fn attachments(
     message_id: i64,
 ) -> Result<Vec<km_core::model::AttachmentRow>, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    db::attachments(&conn, message_id).map_err(|e| e.to_string())
+    let rows = db::attachments(&conn, message_id).map_err(|e| e.to_string())?;
+    // 读到附件就顺手把邮件上的「有附件」补齐，修掉老版本抓完文件没打标记的那些
+    if !rows.is_empty() {
+        let _ = km_core::attfetch::mark_attached(&conn, message_id);
+    }
+    Ok(rows)
+}
+
+/// 这封邮件里 `cid:` 内嵌图（正文引用的图片附件）：读成 data URL 给 iframe 用
+#[tauri::command]
+fn message_images(
+    state: tauri::State<'_, App>,
+    message_id: i64,
+) -> Result<Vec<km_core::inlineimg::InlineImage>, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    km_core::inlineimg::inline_images(&conn, message_id).map_err(|e| e.to_string())
 }
 
 /// 用系统默认程序打开一个附件（异步执行，不阻塞界面）
@@ -1114,6 +1275,130 @@ fn save_attachment(state: tauri::State<'_, App>, id: i64, dest: String) -> Resul
 struct ExtractResult {
     dir: String,
     files: usize,
+}
+
+#[derive(Serialize)]
+struct SaveAllResult {
+    dir: String,
+    ok: usize,
+    fail: usize,
+}
+
+/// 系统「下载」目录；没有就退回用户主目录
+#[tauri::command]
+fn download_dir() -> String {
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
+    let dl = std::path::PathBuf::from(&home).join("Downloads");
+    if dl.is_dir() {
+        dl.to_string_lossy().to_string()
+    } else if std::path::Path::new(&home).is_dir() {
+        home
+    } else {
+        std::env::temp_dir().to_string_lossy().to_string()
+    }
+}
+
+/// 全部下载：把这封邮件的附件一次拷到某个文件夹（不传 dir 就存到「下载」）
+#[tauri::command]
+fn save_attachments_to_dir(
+    state: tauri::State<'_, App>,
+    message_id: i64,
+    dir: Option<String>,
+) -> Result<SaveAllResult, String> {
+    let dir = match dir.filter(|d| !d.trim().is_empty()) {
+        Some(d) => d,
+        None => download_dir(),
+    };
+    let base = std::path::PathBuf::from(&dir);
+    std::fs::create_dir_all(&base).map_err(|e| format!("这个文件夹建不出来：{e}"))?;
+    let rows: Vec<(String, String)> = {
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT name, path FROM attachments WHERE message_id=?1 ORDER BY id")
+            .map_err(|e| e.to_string())?;
+        let v = stmt
+            .query_map([message_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        v
+    };
+    if rows.is_empty() {
+        return Err("这封邮件没有能下载的附件".into());
+    }
+    let mut ok = 0usize;
+    let mut fail = 0usize;
+    for (name, path) in rows {
+        let src = std::path::Path::new(&path);
+        if !src.exists() {
+            fail += 1;
+            continue;
+        }
+        let mut dest = base.join(&name);
+        // 重名就加 (1)(2)，别把先下的那批覆盖掉
+        if dest.exists() {
+            let stem = std::path::Path::new(&name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file")
+                .to_string();
+            let ext = std::path::Path::new(&name)
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|e| format!(".{e}"))
+                .unwrap_or_default();
+            for i in 1..500 {
+                let cand = base.join(format!("{stem} ({i}){ext}"));
+                if !cand.exists() {
+                    dest = cand;
+                    break;
+                }
+            }
+        }
+        match std::fs::copy(src, &dest) {
+            Ok(_) => ok += 1,
+            Err(_) => fail += 1,
+        }
+    }
+    Ok(SaveAllResult { dir, ok, fail })
+}
+
+#[derive(Serialize)]
+struct FetchFilesResult {
+    added: Vec<km_core::model::AttachmentRow>,
+    note: String,
+}
+
+/// 「获取」：把正文里的下载链接抓下来，变成这封邮件的附件。
+/// 分三段跑：直链抓取（要数据库锁，很快）→ 网页里点下载（十几秒，不占锁，界面不卡）→ 入库。
+#[tauri::command]
+async fn fetch_mail_files(app: tauri::AppHandle, message_id: i64) -> Result<FetchFilesResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        let (mut out, pages) = {
+            let conn = state.conn.lock().map_err(|e| e.to_string())?;
+            km_core::attfetch::fetch_static(&conn, message_id).map_err(|e| e.to_string())?
+        };
+        if !pages.is_empty() {
+            // 这段开着无头浏览器点下载，绝不能攥着数据库锁
+            let files = km_core::attfetch::grab_pages(message_id, &pages);
+            let got = {
+                let conn = state.conn.lock().map_err(|e| e.to_string())?;
+                km_core::attfetch::save_pages(&conn, message_id, files).map_err(|e| e.to_string())?
+            };
+            if !got.is_empty() {
+                out.note = if out.note.is_empty() {
+                    format!("{} 个是从网页里点下载拿到的", got.len())
+                } else {
+                    format!("{}，{} 个是从网页里点下载拿到的", out.note, got.len())
+                };
+                out.added.extend(got);
+            }
+        }
+        Ok::<FetchFilesResult, String>(FetchFilesResult { added: out.added, note: out.note })
+    })
+    .await
+    .map_err(|e| format!("下载线程挂了：{e}"))?
 }
 
 fn count_files(dir: &std::path::Path) -> usize {
@@ -1203,7 +1488,7 @@ fn collect_todo_attachments(state: tauri::State<'_, App>) -> Result<String, Stri
     if rows.is_empty() {
         return Err("还没有标成待办的邮件".into());
     }
-    let base = km_core::home_dir().join("todo");
+    let base = km_core::todo_dir();
     std::fs::create_dir_all(&base).map_err(|e| format!("建目录失败：{e}"))?;
     let mut copied = 0usize;
     for (mid, subject) in rows {
@@ -1287,11 +1572,197 @@ async fn translate_mail(app: tauri::AppHandle, id: i64, lang: Option<String>) ->
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<App>();
         let conn = state.conn.lock().map_err(|e| e.to_string())?;
-        km_core::translate::translate_mail(&conn, id, &lang.unwrap_or_default())
+        let route = km_core::translate::route_from_settings(&conn);
+        km_core::translate::translate_mail_ex(&conn, id, &lang.unwrap_or_default(), &route)
             .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// 一次算好「每个聚合组多少封」，设置页几十上百条规则也只走一次
+#[derive(serde::Deserialize)]
+struct AggItemIn {
+    kind: String,
+    kw: String,
+}
+
+#[tauri::command]
+async fn agg_counts(
+    app: tauri::AppHandle,
+    account_id: Option<i64>,
+    folder_id: Option<i64>,
+    groups: Vec<Vec<AggItemIn>>,
+) -> Result<Vec<i64>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        let gs: Vec<Vec<(String, String)>> = groups
+            .into_iter()
+            .map(|g| g.into_iter().map(|i| (i.kind, i.kw)).collect())
+            .collect();
+        km_core::db::agg_group_counts(&conn, account_id, folder_id, &gs).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 一条聚合规则到底命中多少封（不受列表已经加载了几页影响）
+#[tauri::command]
+async fn agg_rows(
+    app: tauri::AppHandle,
+    account_id: Option<i64>,
+    folder_id: Option<i64>,
+    kind: String,
+    kw: String,
+    limit: Option<i64>,
+) -> Result<Vec<km_core::model::MessageRow>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        km_core::db::agg_messages(
+            &conn,
+            account_id,
+            folder_id,
+            &kind,
+            &kw,
+            limit.unwrap_or(200_000),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 译一段文字。「翻译直接落在原文位置」是一段一段改的，所以单独开一个按段翻的入口；
+/// 某一段翻不了就留着原文，不会整封失败。
+#[tauri::command]
+async fn translate_text(app: tauri::AppHandle, text: String, lang: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let want = lang.unwrap_or_default();
+        let target = km_core::translate::pick_target(&text, &want);
+        let state = app.state::<App>();
+        let route = {
+            let conn = state.conn.lock().map_err(|e| e.to_string())?;
+            km_core::translate::route_from_settings(&conn)
+        };
+        km_core::translate::translate_text_ex(&text, &target, &route).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 真跑一遍测速：界面点按钮、后台定时两边共用。跑完顺手把结果和时间写进设置表，
+/// 翻译通道选「最快通道」时就是按这张表从快到慢挑的。
+fn run_bench(state: &App, lang: Option<String>) -> Result<Vec<km_core::translate::BenchRow>, String> {
+    let route = {
+        let conn = state.conn.lock().map_err(|e| e.to_string())?;
+        km_core::translate::route_from_settings(&conn)
+    };
+    let probe = "Good morning. This is a translation speed test.";
+    let target = km_core::translate::pick_target(probe, &lang.unwrap_or_default());
+    let rows = km_core::translate::bench(&route, &target);
+    if let Ok(json) = serde_json::to_string(&rows) {
+        if let Ok(conn) = state.conn.lock() {
+            let _ = km_core::db::set_setting(&conn, "translate_bench", &json);
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = km_core::db::set_setting(&conn, "translate_bench_at", &at.to_string());
+        }
+    }
+    Ok(rows)
+}
+
+/// 设置表里存的上一份测速结果
+fn cached_bench(state: &App) -> Option<Vec<km_core::translate::BenchRow>> {
+    let conn = state.conn.lock().ok()?;
+    let json = km_core::db::get_setting(&conn, "translate_bench").ok().flatten()?;
+    let rows: Vec<km_core::translate::BenchRow> = serde_json::from_str(&json).ok()?;
+    if rows.is_empty() { None } else { Some(rows) }
+}
+
+/// 逐个通道测速：设置 → 翻译页点「测速」用。同时并发试一句，回每个通道的可用性与耗时。
+#[tauri::command]
+async fn translate_bench(app: tauri::AppHandle, lang: Option<String>) -> Result<Vec<km_core::translate::BenchRow>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        // 后台自动测速可能正好在跑（一次十几秒到半分钟）：等它测完，把那份结果交给界面。
+        // 两边各测一遍只会把免费通道一起打成限流。
+        for _ in 0..70 {
+            if let Some(_lease) = BenchLease::try_take() {
+                return run_bench(&state, lang.clone());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if let Some(rows) = cached_bench(&state) {
+                return Ok(rows);
+            }
+        }
+        cached_bench(&state).ok_or_else(|| "后台自动测速还没跑完，十几秒后再点一次".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 「每 x 分钟自动测速」：每 60 秒醒一次看是否到点，到点就跑一遍 bench 写回设置表。
+/// 「最快通道」完全按这张表排序，所以必须让它自己更新，否则用户永远在用第一次测的那份分量。
+fn start_bench_loop(app: tauri::AppHandle) {
+    if BENCH_LOOP_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("km-bench-loop".into()).spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        // 自己开一条连接读写，别占着主连接（设置窗可能正开着）
+        let Ok(conn) = km_core::open_db() else { continue };
+        let get = |k: &str| km_core::db::get_setting(&conn, k).ok().flatten().unwrap_or_default();
+        if get("translate_bench_auto") == "0" {
+            continue;
+        }
+        let every: u64 = get("translate_bench_every").trim().parse::<u64>().unwrap_or(30).clamp(1, 720);
+        let last: u64 = get("translate_bench_at").trim().parse::<u64>().unwrap_or(0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        // 上次测过且还没到点：什么也不做
+        if last > 0 && now.saturating_sub(last) < every * 60 {
+            continue;
+        }
+        let Some(_lease) = BenchLease::try_take() else { continue };
+        let route = km_core::translate::route_from_settings(&conn);
+        let probe = "Good morning. This is a translation speed test.";
+        let target = km_core::translate::pick_target(probe, "");
+        let rows = km_core::translate::bench(&route, &target);
+        if rows.is_empty() {
+            continue;
+        }
+        if let Ok(json) = serde_json::to_string(&rows) {
+            let _ = km_core::db::set_setting(&conn, "translate_bench", &json);
+            let _ = km_core::db::set_setting(&conn, "translate_bench_at", &now.to_string());
+        }
+        drop(conn);
+        // 设置窗正开着的话，界面能立刻看到「上次」和排序变了
+        let _ = app.emit("km-bench", &rows);
+    });
+}
+
+/// 这几种错基本都是一下子过去的事：TLS 握手、连接被掐、超时。
+/// 收信线程遇到它们先歇一秒再来一次，别直接报「失败」打扰用户。
+fn transient_net_error(msg: &str) -> bool {
+    [
+        "TLS 握手失败",
+        "连接被关掉",
+        "连不上",
+        "timed out",
+        "超时",
+        "eof",
+        "EOF",
+        "reset",
+        "connection closed",
+    ]
+    .iter()
+    .any(|k| msg.contains(k))
 }
 
 /// 收全部：所有账号、所有常规文件夹并发收一遍（多线程同步收取）
@@ -1347,7 +1818,13 @@ async fn sync_impl(app: tauri::AppHandle, pinned_inbox_only: bool) -> Result<Str
         let total_folders = jobs.len();
         let queue = std::sync::Arc::new(std::sync::Mutex::new(jobs));
         // (拉取数, 正常夹新增数, 垃圾/已删除夹新增数, 错误)
-        let stats = std::sync::Arc::new(std::sync::Mutex::new((0usize, 0usize, 0usize, Vec::<String>::new())));
+        let stats = std::sync::Arc::new(std::sync::Mutex::new((
+            0usize,
+            0usize,
+            0usize,
+            Vec::<String>::new(),
+            Vec::<i64>::new(),
+        )));
         let threads = std::cmp::min(4, total_folders);
 
         let mut handles = Vec::new();
@@ -1377,11 +1854,25 @@ async fn sync_impl(app: tauri::AppHandle, pinned_inbox_only: bool) -> Result<Str
                         stats.lock().unwrap().3.push(format!("账号 {account_id} 不见了"));
                         continue;
                     };
-                    match rt.block_on(sync::sync_folder(&conn, &account, &folder_name, limit)) {
+                    // 偶发的 TLS 握手失败 / 连接被掐（境外服务器在并发收信时比较常见）
+                    // 重试一次就基本能过；两次都失败才记成真失败
+                    let mut rep = rt
+                        .block_on(sync::sync_folder(&conn, &account, &folder_name, limit))
+                        .map_err(|e| e.to_string());
+                    if let Err(ref e) = rep {
+                        if transient_net_error(e) {
+                            std::thread::sleep(std::time::Duration::from_millis(1500));
+                            rep = rt
+                                .block_on(sync::sync_folder(&conn, &account, &folder_name, limit))
+                                .map_err(|e| e.to_string());
+                        }
+                    }
+                    match rep {
                         Ok(rep) => {
                             let junkish = role == "junk" || role == "trash";
                             let mut s = stats.lock().unwrap();
                             s.0 += rep.fetched;
+                            s.4.extend(rep.new_ids.iter().copied());
                             if junkish {
                                 s.2 += rep.inserted;
                             } else {
@@ -1399,9 +1890,9 @@ async fn sync_impl(app: tauri::AppHandle, pinned_inbox_only: bool) -> Result<Str
             let _ = h.join();
         }
 
-        let (fetched, inserted, noise, errors) = {
+        let (fetched, inserted, noise, errors, new_ids) = {
             let s = stats.lock().unwrap();
-            (s.0, s.1, s.2, s.3.clone())
+            (s.0, s.1, s.2, s.3.clone(), s.4.clone())
         };
         // 收完了给一次托盘/角标刷新；有验证码就一并推给前端弹窗
         show_unread(&app);
@@ -1416,8 +1907,17 @@ async fn sync_impl(app: tauri::AppHandle, pinned_inbox_only: bool) -> Result<Str
                         &get("quiet_to").unwrap_or_default(),
                         km_core::notify::local_minutes(),
                     );
-                let latest = db::view_messages(&conn, "inbox_all", None, 3).unwrap_or_default();
-                let mut items: Vec<NoteItem> = latest.iter().take(3).map(note_item).collect();
+                let latest = db::view_messages(&conn, "inbox_all", None, 40, 0).unwrap_or_default();
+                // 只列这一轮新到的（最多 3 行）；一封都没有（比如全是垃圾夹的）就退回旧的取最近几封
+                let mut items: Vec<NoteItem> = latest
+                    .iter()
+                    .filter(|m| new_ids.contains(&m.id))
+                    .take(3)
+                    .map(note_item)
+                    .collect();
+                if items.is_empty() {
+                    items = latest.iter().take(inserted.min(3)).map(note_item).collect();
+                }
                 attach_codes(&mut items, &hits);
                 let mut note = NewMailNote {
                     title: format!(
@@ -1441,7 +1941,7 @@ async fn sync_impl(app: tauri::AppHandle, pinned_inbox_only: bool) -> Result<Str
                     let _ = app.emit("km-codes", &hits);
                 }
                 if note.sound {
-                    play_notify_sound();
+                    play_notify_sound(&get("notify_sound_name").unwrap_or_default());
                 }
                 let _ = app.emit("km-newmail", &note);
             }
@@ -1470,15 +1970,20 @@ fn run_full_sync(app: &tauri::AppHandle, only_account: Option<i64>) -> String {
         Some(g) => g,
         None => return "正在收取中（等这一轮收完再点全量）".to_string(),
     };
-    // 垃圾箱 / 已删除 / 垃圾邮件不收：几万封没有留存价值，还特别拖时间
-    const ROLES: [&str; 4] = ["inbox", "sent", "archive", "drafts"];
+    // 垃圾箱 / 已删除 / 垃圾邮件不收：几万封没有留存价值，还特别拖时间。
+    // 其余全收 —— 包括自建的「我的文件夹」。原来只认 inbox/sent/archive/drafts 四类，
+    // 自定义文件夹里的历史邮件永远进不来，搜索出来就比别的客户端少一截（用户报的）。
     let folders = match km_core::open_db() {
         Ok(conn) => db::folders_all(&conn).unwrap_or_default(),
         Err(e) => return format!("打不开库：{e}"),
     };
     let jobs: Vec<(i64, String)> = folders
         .into_iter()
-        .filter(|f| ROLES.contains(&f.role.as_str()))
+        .filter(|f| f.role != "trash" && f.role != "junk")
+        .filter(|f| {
+            let n = f.name.to_lowercase();
+            !(n.contains("已删除") || n.contains("垃圾") || n.contains("trash") || n.contains("junk") || n.contains("deleted"))
+        })
         .filter(|f| !f.name.starts_with("[Gmail]") && !f.name.starts_with("[Google Mail]"))
         .filter(|f| only_account.map_or(true, |id| f.account_id == id))
         .map(|f| (f.account_id, f.name))
@@ -1516,16 +2021,28 @@ fn run_full_sync(app: &tauri::AppHandle, only_account: Option<i64>) -> String {
                 "fetched": fetched, "inserted": inserted, "running": true,
             }),
         );
-        match rt.block_on(sync::sync_folder_full(&conn, &account, folder_name, 0, |f, n| {
-            // 每 200 封报一次：文件夹级的进度 + 这个夹子已经拉了多少
-            let _ = app.emit(
-                "km-sync-progress",
-                serde_json::json!({
-                    "done": i, "total": total, "folder": folder_name,
-                    "fetched": fetched + f, "inserted": inserted + n, "running": true,
-                }),
-            );
-        })) {
+        // 同一夹子跑两次也安全（只拉本地缺的），所以碰上偶发断连就歇一秒重来
+        let run = |rt: &tokio::runtime::Runtime, base_f: usize, base_i: usize| {
+            rt.block_on(sync::sync_folder_full(&conn, &account, folder_name, 0, |f, n| {
+                // 每 200 封报一次：文件夹级的进度 + 这个夹子已经拉了多少
+                let _ = app.emit(
+                    "km-sync-progress",
+                    serde_json::json!({
+                        "done": i, "total": total, "folder": folder_name,
+                        "fetched": base_f + f, "inserted": base_i + n, "running": true,
+                    }),
+                );
+            }))
+            .map_err(|e| e.to_string())
+        };
+        let mut rep = run(&rt, fetched, inserted);
+        if let Err(ref e) = rep {
+            if transient_net_error(e) {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                rep = run(&rt, fetched, inserted);
+            }
+        }
+        match rep {
             Ok(rep) => {
                 fetched += rep.fetched;
                 inserted += rep.inserted;
@@ -1778,6 +2295,7 @@ fn account_update_full(
     smtp_ssl: Option<bool>,
     starttls: Option<bool>,
     secret: String,
+    proxy: Option<String>,
 ) -> Result<(), String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     db::update_account_full(
@@ -1795,7 +2313,12 @@ fn account_update_full(
         starttls.unwrap_or(false),
         &secret,
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    // 代理单独存：界面里留空就是「不走这个账户自己的代理」
+    if let Some(p) = proxy {
+        db::set_account_proxy(&conn, id, &p).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// 账户当前完整配置（邮箱设置窗要回填连接参数和加密方式）
@@ -1804,7 +2327,8 @@ fn account_detail(state: tauri::State<'_, App>, id: i64) -> Result<serde_json::V
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     conn.query_row(
         "SELECT email, display_name, color, signature, sync_days,
-                imap_host, imap_port, smtp_host, smtp_port, smtp_ssl, starttls, oauth
+                imap_host, imap_port, smtp_host, smtp_port, smtp_ssl, starttls, oauth,
+                COALESCE(proxy,'')
          FROM accounts WHERE id=?1",
         rusqlite_::params![id],
         |r| {
@@ -1821,6 +2345,7 @@ fn account_detail(state: tauri::State<'_, App>, id: i64) -> Result<serde_json::V
                 "smtp_ssl": r.get::<_, i64>(9)? != 0,
                 "starttls": r.get::<_, i64>(10)? != 0,
                 "oauth": r.get::<_, String>(11)?,
+                "proxy": r.get::<_, String>(12)?,
             }))
         },
     )
@@ -2104,12 +2629,18 @@ fn clear_recent(state: tauri::State<'_, App>) -> Result<usize, String> {
 
 /// 侧栏「备注 / 待办 / 最近查看」视图
 #[tauri::command]
-fn view_extra(state: tauri::State<'_, App>, kind: String, limit: Option<i64>) -> Result<Vec<MessageRow>, String> {
+fn view_extra(
+    state: tauri::State<'_, App>,
+    kind: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<Vec<MessageRow>, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     if kind == "recent" {
         return db::recent_viewed(&conn, limit.unwrap_or(60)).map_err(|e| e.to_string());
     }
-    db::view_extra(&conn, &kind, limit.unwrap_or(500)).map_err(|e| e.to_string())
+    db::view_extra(&conn, &kind, limit.unwrap_or(500), offset.unwrap_or(0))
+        .map_err(|e| e.to_string())
 }
 
 /// 归档 / 移动到某个文件夹
@@ -3268,7 +3799,8 @@ fn place_bottom_right(win: &tauri::WebviewWindow) -> bool {
         Some(m) => m,
         None => return false,
     };
-    let size = match win.outer_size() {
+    // 窗口还没 show 过时 outer_size 可能取不到，退回 inner_size，别因此摆不上位置
+    let size = match win.outer_size().or_else(|_| win.inner_size()) {
         Ok(s) => s,
         Err(_) => return false,
     };
@@ -3304,21 +3836,81 @@ fn pop_desktop_note(app: &tauri::AppHandle, note: &NewMailNote) -> bool {
     let _ = win.eval(format!("window.kmRender && window.kmRender({json})"));
     let _ = win.show();
     let _ = win.set_always_on_top(true);
-    // 11 秒没人理就自己收起来；这期间又来了新邮件（seq 变了）就留给新的那条
+    // 11 秒没人理就自己收起来；这期间又来了新邮件（seq 变了）就留给新的那条。
+    // 鼠标还停在小窗上（人在看）就一秒钟看一次、一直等下去，最多再留 10 分钟，
+    // 免得「正看到一半自己没了」。
     let seq = NOTE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let w = win.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(11));
-        if NOTE_SEQ.load(std::sync::atomic::Ordering::SeqCst) == seq {
+        let start = std::time::Instant::now();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            if NOTE_SEQ.load(std::sync::atomic::Ordering::SeqCst) != seq {
+                return;   // 已经有新的一条顶上来，交给它管
+            }
+            let secs = start.elapsed().as_secs();
+            if secs < 11 {
+                continue;
+            }
+            if secs > 11 + 600 {
+                let _ = w.hide();
+                return;
+            }
+            if cursor_over_window(&w) {
+                continue;   // 鼠标还在小窗上，继续留着
+            }
             let _ = w.hide();
+            return;
         }
     });
     true
 }
 
+/// 鼠标是不是正停在这个窗口上（四周各放宽 6 像素，贴边也算按在上面）
+#[cfg(windows)]
+fn cursor_over_window(win: &tauri::WebviewWindow) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorPos(p: *mut POINT) -> i32;
+        fn GetWindowRect(hwnd: isize, r: *mut RECT) -> i32;
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct POINT {
+        x: i32,
+        y: i32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct RECT {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    let Ok(h) = win.hwnd() else { return false };
+    unsafe {
+        let mut p = POINT::default();
+        if GetCursorPos(&mut p) == 0 {
+            return false;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(h.0 as isize, &mut r) == 0 {
+            return false;
+        }
+        p.x >= r.left - 6 && p.x <= r.right + 6 && p.y >= r.top - 6 && p.y <= r.bottom + 6
+    }
+}
+
+#[cfg(not(windows))]
+fn cursor_over_window(_win: &tauri::WebviewWindow) -> bool {
+    false
+}
+
 /// 点小窗里的某一封 / 点「去看看」：收起小窗，把主窗口叫到前面再让前端切过去
 #[tauri::command]
 fn toast_open(app: tauri::AppHandle, id: Option<i64>) {
+    NOTE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("km-toast") {
         let _ = w.hide();
     }
@@ -3335,6 +3927,9 @@ fn toast_open(app: tauri::AppHandle, id: Option<i64>) {
 
 #[tauri::command]
 fn toast_hide(app: tauri::AppHandle) {
+    // 序号往前走一格：正在等鼠标离开的那个计时线程一看序号变了就自己退出，
+    // 不会过一会儿又把窗口藏一次
+    NOTE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("km-toast") {
         let _ = w.hide();
     }
@@ -3352,14 +3947,23 @@ fn toast_todo(app: tauri::AppHandle, state: tauri::State<'_, App>, items: Vec<No
     if items.is_empty() {
         return;
     }
-    let (theme, variant, sound) = {
+    let (theme, variant, sound, sound_name) = {
         let Ok(conn) = state.conn.lock() else { return };
         let get = |k: &str| db::get_setting(&conn, k).ok().flatten();
         let dnd = get("dnd").as_deref() == Some("1");
+        // 待办提示音可以单独选：自己选了就用自己的那一声（也不再受新邮件提示音开关管），
+        // 留空＝跟新邮件提示音，那就连「新邮件提示音」的总开关一起跟
+        let own = get("todo_sound_name").unwrap_or_default().trim().to_string();
+        let inherit = own.is_empty();
         (
             get("theme").unwrap_or_else(|| "system".to_string()),
             get("theme_variant").unwrap_or_else(|| "classic".to_string()),
-            !dnd && get("notify_sound").as_deref() != Some("0"),
+            !dnd && (!inherit || get("notify_sound").as_deref() != Some("0")),
+            if inherit {
+                get("notify_sound_name").unwrap_or_default()
+            } else {
+                own
+            },
         )
     };
     let note = NewMailNote {
@@ -3374,13 +3978,14 @@ fn toast_todo(app: tauri::AppHandle, state: tauri::State<'_, App>, items: Vec<No
     };
     let _ = pop_desktop_note(&app, &note);
     if note.sound {
-        play_notify_sound();
+        play_notify_sound(&sound_name);
     }
 }
 
 /// 小窗里点「去看看」（待办版）：收起小窗，主窗口切到侧栏的「待办」
 #[tauri::command]
 fn toast_open_todo(app: tauri::AppHandle) {
+    NOTE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("km-toast") {
         let _ = w.hide();
     }
@@ -3405,6 +4010,7 @@ fn toast_seen(app: tauri::AppHandle, state: tauri::State<'_, App>, ids: Vec<i64>
 /// 小窗里点「稍后处理」：先收起来，到点把同一批邮件原样再弹一次
 #[tauri::command]
 fn toast_snooze(app: tauri::AppHandle, minutes: i64) {
+    NOTE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);   // 让等在鼠标离开的那个线程收工
     if let Some(w) = app.get_webview_window("km-toast") {
         let _ = w.hide();
     }
@@ -3418,6 +4024,137 @@ fn toast_snooze(app: tauri::AppHandle, minutes: i64) {
             let _ = pop_desktop_note(&handle, &note);
         }
     });
+}
+
+// ---------------- 桌面右下角的验证码卡 ----------------
+static CODE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_CODE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// 验证码专用小窗：独立窗口，摆到系统右下角。
+/// 以前这张卡画在主窗口里，主窗口一被挡住或缩到角落就看不见了。
+fn codepop_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(w) = app.get_webview_window("km-codepop") {
+        return Some(w);
+    }
+    tauri::WebviewWindowBuilder::new(app, "km-codepop", tauri::WebviewUrl::App("codepop.html".into()))
+        .title("KikiMail")
+        .inner_size(330.0, 156.0)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .visible(false)
+        .build()
+        .ok()
+}
+
+/// 弹一张验证码卡到系统右下角；返回 false 表示桌面小窗弹不出来（调用方退回主窗口里那张）
+/// 注意：这里必须是 async —— 同步命令跑在主线程上，主线程里建窗会把自己锁死（第一次弹卡就卡住）。
+#[tauri::command]
+async fn code_pop(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, App>,
+    code: String,
+    from: Option<String>,
+    subject: Option<String>,
+    id: Option<i64>,
+) -> Result<bool, String> {
+    let code = code.trim().to_string();
+    if code.is_empty() {
+        return Ok(false);
+    }
+    let win = match codepop_window(&app) {
+        Some(w) => w,
+        None => return Ok(false),
+    };
+    let (theme, variant) = {
+        let Ok(conn) = state.conn.lock() else { return Ok(false) };
+        let get = |k: &str| db::get_setting(&conn, k).ok().flatten();
+        (
+            get("theme").unwrap_or_else(|| "system".to_string()),
+            get("theme_variant").unwrap_or_else(|| "classic".to_string()),
+        )
+    };
+    let payload = serde_json::json!({
+        "code": code,
+        "from": from.unwrap_or_default(),
+        "subject": subject.unwrap_or_default(),
+        "id": id.unwrap_or(0),
+        "theme": theme,
+        "variant": variant,
+    });
+    if !place_bottom_right(&win) {
+        return Ok(false);
+    }
+    let json = payload.to_string();
+    if let Ok(mut slot) = LAST_CODE.lock() {
+        *slot = Some(json.clone());
+    }
+    let _ = win.eval(format!("window.kmCode && window.kmCode({json})"));
+    let _ = win.show();
+    // 这个窗是照 CSS 像素设计的（页面里 330×156），高 DPI 屏上必须换算成物理像素再设一次，
+    // 否则 WebView 按 DIP 排版、窗口却只有 CSS 那么多物理像素，卡片右下角会被裁掉。
+    let sf = win.scale_factor().unwrap_or(1.0);
+    let _ = win.set_size(tauri::PhysicalSize::new(
+        (330.0 * sf) as u32,
+        (156.0 * sf) as u32,
+    ));
+    let _ = place_bottom_right(&win);
+    let _ = win.set_always_on_top(true);
+    // 12 秒没人理就收起来；鼠标压在上面就一直留着（最多再留 10 分钟）
+    let seq = CODE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let w = win.clone();
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            if CODE_SEQ.load(std::sync::atomic::Ordering::SeqCst) != seq {
+                return;
+            }
+            let secs = start.elapsed().as_secs();
+            if secs < 12 {
+                continue;
+            }
+            if secs > 12 + 600 {
+                let _ = w.hide();
+                return;
+            }
+            if cursor_over_window(&w) {
+                continue;
+            }
+            let _ = w.hide();
+            return;
+        }
+    });
+    Ok(true)
+}
+
+/// 小窗页面加载完自己来取最后一张验证码（窗口提前建好藏着的，页面 ready 可能晚于第一次弹）
+#[tauri::command]
+fn code_pop_note() -> Option<String> {
+    LAST_CODE.lock().ok().and_then(|s| s.clone())
+}
+
+#[tauri::command]
+fn code_pop_hide(app: tauri::AppHandle) {
+    CODE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window("km-codepop") {
+        let _ = w.hide();
+    }
+}
+
+/// 小窗里点「看这封邮件」：收起小窗，把主窗口叫到前面并打开这封
+#[tauri::command]
+fn code_pop_open(app: tauri::AppHandle, id: i64) {
+    CODE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window("km-codepop") {
+        let _ = w.hide();
+    }
+    focus_main(&app);
+    let _ = app.emit("km-open-mail", id);
 }
 
 /// 无系统标题栏的窗口在 Win11 上默认是直角，这里让 DWM 按圆角裁剪
@@ -3557,9 +4294,30 @@ fn rebuild_tray_menu(app: &tauri::AppHandle) {
     let _ = built;
 }
 
-/// 新邮件提示音：直接放系统那声「邮件」音（SND_ASYNC 不阻塞收取），
-/// 找不到音频文件就退回系统提示音。放音放在 Rust 这边，不依赖网页能不能出声。
-fn play_notify_sound() {
+/// 提示音清单：key → C:\Windows\Media 里的文件名。
+/// 界面上的下拉菜单就是这几项，名字在 app.js 里也照这个顺序列一遍。
+const SOUND_FILES: &[(&str, &str)] = &[
+    ("email", "Windows Notify Email.wav"),
+    ("notify", "Windows Notify.wav"),
+    ("messaging", "Windows Notify Messaging.wav"),
+    ("calendar", "Windows Notify Calendar.wav"),
+    ("generic", "Windows Notify System Generic.wav"),
+    ("ding", "Windows Ding.wav"),
+    ("chord", "chord.wav"),
+    ("chime", "chimes.wav"),
+];
+
+fn sound_file_of(key: &str) -> &'static str {
+    SOUND_FILES
+        .iter()
+        .find(|(k, _)| *k == key.trim())
+        .map(|(_, f)| *f)
+        .unwrap_or("Windows Notify Email.wav")
+}
+
+/// 新邮件提示音：从设置的 notify_sound_name 里取那一声，直接放 Windows Media 里的 wav
+/// （SND_ASYNC 不阻塞收取）。放音放在 Rust 这边，不依赖网页能不能出声。
+fn play_notify_sound(key: &str) {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -3573,9 +4331,12 @@ fn play_notify_sound() {
         const SND_NODEFAULT: u32 = 0x0000_0002;
 
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        let media = std::path::Path::new(&root).join("Media");
+        // 先按用户选的那一声放；文件不在（精简过系统的机器）再顺着退到别的
         let mut played = false;
-        for name in ["Windows Notify Mail.wav", "Windows Notify.wav", "notify.wav", "Windows Ding.wav"] {
-            let path = std::path::Path::new(&root).join("Media").join(name);
+        let first = sound_file_of(key);
+        for name in [first, "Windows Notify Email.wav", "Windows Notify.wav", "notify.wav", "Windows Ding.wav"] {
+            let path = media.join(name);
             if !path.exists() {
                 continue;
             }
@@ -3593,15 +4354,72 @@ fn play_notify_sound() {
             }
         }
     }
+    #[cfg(not(windows))]
+    {
+        let _ = key;
+    }
+}
+
+/// 设置里「试听」按钮：按名字放一次，不写任何设置
+#[tauri::command]
+fn preview_sound(name: String) {
+    play_notify_sound(&name);
+}
+
+/// 托盘小气泡/卡片用的一组「最近未读」（点托盘时弹的那张）
+fn unread_note_of(app: &tauri::AppHandle) -> Option<NewMailNote> {
+    let state = app.state::<App>();
+    let conn = state.conn.lock().ok()?;
+    let n = unread_of(&conn);
+    if n <= 0 {
+        return None;
+    }
+    let rows = db::view_messages(&conn, "unread_all", None, 3, 0).unwrap_or_default();
+    let items: Vec<NoteItem> = rows.iter().take(3).map(note_item).collect();
+    let get = |k: &str| db::get_setting(&conn, k).ok().flatten();
+    Some(NewMailNote {
+        title: format!("{n} 封未读"),
+        count: n as usize,
+        sound: false,   // 点托盘是用户主动的动作，不用再响一声
+        show: true,
+        items,
+        theme: get("theme").unwrap_or_else(|| "system".to_string()),
+        variant: get("theme_variant").unwrap_or_else(|| "classic".to_string()),
+        kind: "mail".to_string(),
+    })
+}
+
+/// 数据目录（库 / 附件 / 日志 / 备份都在它下面），前端拼备份默认路径要用
+#[tauri::command]
+fn data_dir() -> String {
+    km_core::home_dir().to_string_lossy().to_string()
 }
 
 fn main() {
-    set_app_id();
-    // 启动时带过来的 mailto:（本进程第一个实例，或者第二个实例转发进来的）
+    set_app_id();    // 启动时带过来的 mailto:（本进程第一个实例，或者第二个实例转发进来的）
     if let Some(uri) = mailto_from_args() {
         stash_mailto(uri);
     }
+    // 老版本的数据（库、附件、日志）堆在 %APPDATA%\KikiMail 根上；现在统一收进程序目录
+    // data\ 下按 db/attachments/logs/backups/todo/cache 分好类，第一次启动自动搬一次
+    if let Some(msg) = km_core::migrate_layout() {
+        eprintln!("{msg}");
+    }
     let conn = km_core::open_db().expect("打不开数据库");
+    // 程序目录要是被整体挪过（或者老版本路径没跟上），附件路径按新目录自愈一次
+    let healed = km_core::heal_attachment_paths(&conn);
+    if healed > 0 {
+        eprintln!("自愈 {healed} 条附件路径");
+    }
+    // 一次性：把老邮件里「摘要是一段 CSS」的行按新解析重算一遍。
+    // 打过 snippet_fix_v1 标记就不再扫（库几千封，每次启动都全表 LIKE 没必要）
+    if db::get_setting(&conn, "snippet_fix_v5").ok().flatten().is_none() {
+        let n = db::repair_bad_snippets(&conn).unwrap_or(0);
+        let _ = db::set_setting(&conn, "snippet_fix_v5", "1");
+        if n > 0 {
+            eprintln!("修好 {n} 条 CSS 摘要");
+        }
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             // 已经有一个实例在跑：把窗口叫出来，链接递过去，然后这个进程退出
@@ -3613,6 +4431,8 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        // 附件名能按住拖到资源管理器里存下来（真文件拖出，不是走下载）
+        .plugin(tauri_plugin_drag::init())
         .manage(App { conn: Mutex::new(conn), speaking: Mutex::new(None) })
         .setup(|app| {
             // 托盘：左键显示主窗口，右键菜单里能收取、开关提示音/勿扰、退出
@@ -3660,7 +4480,20 @@ fn main() {
                         ..
                     } = ev
                     {
-                        focus_main(tray.app_handle());
+                        let app = tray.app_handle();
+                        // 先把角标 / 图标刷到最新的未读数
+                        show_unread(app);
+                        match unread_note_of(app) {
+                            // 有未读：图标是带角标那张，顺手把右下角那张未读卡片弹出来，
+                            // 不把主窗口拽到前台，免得打断手头的事
+                            Some(note) => {
+                                if !pop_desktop_note(app, &note) {
+                                    focus_main(app);
+                                }
+                            }
+                            // 没有未读：老老实实把主窗口叫出来
+                            None => focus_main(app),
+                        }
                     }
                 })
                 .build(app)?;
@@ -3718,6 +4551,8 @@ fn main() {
             let _ = toast_window(app.handle());
             // 即时收取（IMAP IDLE）：常用账户的收件箱挂长连接，服务器有新信就立刻收，不用等下一轮轮询
             start_idle_push(app.handle().clone());
+            // 翻译通道自动测速：设置里开着就按间隔在后台跑，「最快通道」的排序跟着换
+            start_bench_loop(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -3740,6 +4575,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             app_version,
+            data_dir,
             tree,
             set_account_order,
             pinned_accounts,
@@ -3758,18 +4594,33 @@ fn main() {
             toast_snooze,
             toast_todo,
             toast_open_todo,
+            code_pop,
+            code_pop_note,
+            code_pop_hide,
+            code_pop_open,
             mark_seen,
             view,
             delete_messages,
             set_flagged,
             send_mail,
             add_account,
+            probe_imap,
+            probe_proxy,
+            preview_sound,
             refresh_folders,
             attachments,
+            message_images,
             open_attachment,
             save_attachment,
+            save_attachments_to_dir,
+            download_dir,
+            fetch_mail_files,
             save_draft,
             translate_mail,
+    translate_text,
+    translate_bench,
+    agg_rows,
+    agg_counts,
             speak_mail,
             stop_speak,
             speak_running,
@@ -3867,68 +4718,68 @@ fn main() {
 
 
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
-// build-touch 20270101y
-// build-touch 20270101y
-// build-touch 20270101y
-// build-touch 20270101y
-// build-touch 20270101y
+// build-touch 2027010409
+// build-touch 2027010409
+// build-touch 2027010409
+// build-touch 2027010409
+// build-touch 2027010409
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
-// build-touch 20270101y
+// build-touch 2027010409
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
 
-// build-touch 20270101y
+// build-touch 2027010409
